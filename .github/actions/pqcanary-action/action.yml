@@ -8,9 +8,13 @@ inputs:
     required: false
     default: '.'
   fail-on:
-    description: 'Quality gate failure condition: critical, high, medium, new, or none'
+    description: 'Quality gate failure condition: critical, high, medium, low, new, findings, or none'
     required: false
-    default: 'new'
+    default: 'high'
+  baseline:
+    description: 'Optional baseline JSON or SARIF file (required when fail-on is new)'
+    required: false
+    default: ''
   sarif-output:
     description: 'Path to write OASIS SARIF 2.1.0 output file'
     required: false
@@ -38,17 +42,20 @@ runs:
     - name: Cache PQCanary binary
       uses: actions/cache@v4
       with:
-        path: ~/.cargo/bin/pqcanary
-        key: pqcanary-${{ runner.os }}-v0.1.0
+        path: ~/.cargo/bin/pqcanary*
+        key: pqcanary-${{ runner.os }}-1.0.0-${{ hashFiles('cli/src/main.rs', 'Cargo.lock') }}
 
     - name: Install PQCanary
       shell: bash
       run: |
         if ! command -v pqcanary &> /dev/null; then
-          echo "Building and installing PQCanary CLI..."
-          cargo install --path ./cli --bin pqcanary --locked || cargo build --release -p pqcanary-cli
-          if [ -f "./target/release/pqcanary" ]; then
-            sudo cp ./target/release/pqcanary /usr/local/bin/ || true
+          echo "Building and installing PQCanary CLI from action source..."
+          ACTION_ROOT="${{ github.action_path }}/../.."
+          cargo install --path "${ACTION_ROOT}/cli" --bin pqcanary --locked || cargo build --manifest-path "${ACTION_ROOT}/Cargo.toml" --release --bin pqcanary
+          if [ -f "${ACTION_ROOT}/target/release/pqcanary" ]; then
+            echo "${ACTION_ROOT}/target/release" >> "$GITHUB_PATH"
+          elif [ -f "${ACTION_ROOT}/target/release/pqcanary.exe" ]; then
+            echo "${ACTION_ROOT}/target/release" >> "$GITHUB_PATH"
           fi
         fi
 
@@ -56,9 +63,14 @@ runs:
       shell: bash
       run: |
         echo "Executing PQCanary audit on path: ${{ inputs.path }}"
+        BASELINE_ARGS=()
+        if [ -n "${{ inputs.baseline }}" ]; then
+          BASELINE_ARGS=(--baseline "${{ inputs.baseline }}")
+        fi
         pqcanary scan "${{ inputs.path }}" \
           --format sarif \
           --output "${{ inputs.sarif-output }}" \
+          "${BASELINE_ARGS[@]}" \
           --fail-on "${{ inputs.fail-on }}" || SCAN_EXIT=$?
         
         echo "Scan completed with status: ${SCAN_EXIT:-0}"

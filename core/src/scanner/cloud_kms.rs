@@ -57,25 +57,43 @@ impl CloudKmsAuditor {
         let mut keys = Vec::new();
 
         // 1. Check for AWS KMS DescribeKey or ListKeys JSON output
-        if content.contains("KeyMetadata") || (content.contains("KeySpec") && content.contains("{")) {
+        if (content.contains("KeyMetadata")
+            || content.contains("KeySpec")
+            || content.contains("CustomerMasterKeySpec"))
+            && (content.contains('{') || content.contains('['))
+        {
             keys.extend(Self::audit_aws_kms(content));
         }
 
-        // 2. Check for Azure Key Vault Key export JSON
-        if (content.contains("\"kty\"") || content.contains("keyUri")) && content.contains("{") {
+        // 2. Check for Azure Key Vault Key export / JWK / JWKS JSON
+        if (content.contains("\"kty\"") || content.contains("keyUri"))
+            && (content.contains('{') || content.contains('['))
+        {
             keys.extend(Self::audit_azure_keyvault(content));
         }
 
         // 3. Check for GCP Cloud KMS JSON
-        if (content.contains("cryptoKeyVersions") || content.contains("GOOGLE_SYMMETRIC_ENCRYPTION")) && content.contains("{") {
+        let has_gcp_marker = content.contains("cryptoKeyVersions")
+            || content.contains("GOOGLE_SYMMETRIC_ENCRYPTION")
+            || ((content.contains("\"algorithm\"") || content.contains("protectionLevel"))
+                && (content.contains("ASYMMETRIC")
+                    || content.contains("RSA_SIGN")
+                    || content.contains("RSA_DECRYPT")
+                    || content.contains("EC_SIGN")
+                    || content.contains("HMAC_SHA")
+                    || content.contains("PQ_SIGN")
+                    || content.contains("ML_DSA")
+                    || content.contains("ML_KEM")
+                    || content.contains("SLH_DSA")));
+        if has_gcp_marker && (content.contains('{') || content.contains('[')) {
             keys.extend(Self::audit_gcp_kms(content));
         }
 
         // 4. Terraform / HCL definitions (AWS, Azure, GCP, HashiCorp Vault)
-        if content.contains("resource \"aws_kms_key\"")
-            || content.contains("resource \"azurerm_key_vault_key\"")
-            || content.contains("resource \"google_kms_crypto_key\"")
-            || content.contains("resource \"vault_transit_secret_backend_key\"")
+        if content.contains("aws_kms_key")
+            || content.contains("azurerm_key_vault_key")
+            || content.contains("google_kms_crypto_key")
+            || content.contains("vault_transit_secret_backend_key")
         {
             keys.extend(Self::audit_terraform_hcl(content));
         }
@@ -133,65 +151,140 @@ impl CloudKmsAuditor {
         let mut results = Vec::new();
 
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(content) {
-            // Case A: Single KeyMetadata object
-            let meta_items = if let Some(meta) = val.get("KeyMetadata") {
-                vec![meta]
+            let mut meta_items: Vec<&serde_json::Value> = Vec::new();
+            if let Some(meta) = val.get("KeyMetadata") {
+                meta_items.push(meta);
             } else if let Some(arr) = val.get("Keys").and_then(|k| k.as_array()) {
-                arr.iter().collect()
+                for item in arr {
+                    if let Some(inner) = item.get("KeyMetadata") {
+                        meta_items.push(inner);
+                    } else {
+                        meta_items.push(item);
+                    }
+                }
+            } else if let Some(arr) = val.as_array() {
+                for item in arr {
+                    if let Some(inner) = item.get("KeyMetadata") {
+                        meta_items.push(inner);
+                    } else {
+                        meta_items.push(item);
+                    }
+                }
             } else {
-                vec![&val]
-            };
+                meta_items.push(&val);
+            }
 
             for item in meta_items {
-                let key_id = item.get("KeyId")
+                let has_aws_key_fields = item.get("KeySpec").is_some()
+                    || item.get("CustomerMasterKeySpec").is_some()
+                    || item.get("KeyId").is_some()
+                    || item.get("Arn").is_some()
+                    || item.get("KeyArn").is_some();
+                if !has_aws_key_fields {
+                    continue;
+                }
+
+                let key_id = item
+                    .get("KeyId")
+                    .or_else(|| item.get("Arn"))
+                    .or_else(|| item.get("KeyArn"))
                     .and_then(|v| v.as_str())
-                    .or_else(|| item.get("Arn").and_then(|v| v.as_str()))
                     .unwrap_or("arn:aws:kms:us-east-1:123456789012:key/default");
 
-                let key_spec = item.get("KeySpec")
+                let explicit_spec = item
+                    .get("KeySpec")
                     .or_else(|| item.get("CustomerMasterKeySpec"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("SYMMETRIC_DEFAULT");
+                    .and_then(|v| v.as_str());
+                let key_spec = explicit_spec.unwrap_or("UNKNOWN (describe-key required)");
 
-                let key_usage = item.get("KeyUsage")
+                let key_usage = item
+                    .get("KeyUsage")
                     .and_then(|v| v.as_str())
                     .unwrap_or("ENCRYPT_DECRYPT");
 
-                let is_rsa = key_spec.contains("RSA");
-                let is_ecc = key_spec.contains("ECC");
-                let is_aes_256 = key_spec == "SYMMETRIC_DEFAULT" || key_spec.contains("AES_256");
+                let spec_upper = key_spec.to_ascii_uppercase();
+                let is_pqc = spec_upper.contains("ML_DSA")
+                    || spec_upper.contains("ML-DSA")
+                    || spec_upper.contains("ML_KEM")
+                    || spec_upper.contains("ML-KEM")
+                    || spec_upper.contains("SLH_DSA")
+                    || spec_upper.contains("SLH-DSA")
+                    || spec_upper.contains("HYBRID");
+                let is_classical_asym = !is_pqc
+                    && (spec_upper.contains("RSA")
+                        || spec_upper.contains("ECC")
+                        || spec_upper.contains("ECDSA")
+                        || spec_upper.contains("SM2")
+                        || spec_upper.contains("ED25519")
+                        || spec_upper.contains("DSA"));
+                let is_weak_sym = spec_upper.contains("AES_128")
+                    || spec_upper.contains("HMAC_224")
+                    || spec_upper.contains("HMAC_SHA_1")
+                    || spec_upper.contains("HMAC_SHA1");
+                let is_sym_safe = !is_weak_sym
+                    && (spec_upper == "SYMMETRIC_DEFAULT"
+                        || spec_upper.contains("AES_256")
+                        || spec_upper == "HMAC_256"
+                        || spec_upper == "HMAC_384"
+                        || spec_upper == "HMAC_512"
+                        || spec_upper.starts_with("HMAC_SHA_256")
+                        || spec_upper.starts_with("HMAC_SHA_384")
+                        || spec_upper.starts_with("HMAC_SHA_512"));
 
-                let (quantum_risk, cnsa_compliant, desc, rec, remediation) = if is_rsa {
+                let (quantum_risk, cnsa_compliant, desc, rec, remediation) = if spec_upper.contains("RSA") {
                     (
                         "VULNERABLE".to_string(),
                         false,
                         format!("AWS KMS Key {} uses classical RSA ({}) which will be broken by Shor's algorithm.", key_id, key_spec),
                         "Migrate asymmetric signing and encryption keys to hybrid ML-KEM-768 or ML-DSA-65.".to_string(),
-                        format!("aws kms create-key --key-spec SYMMETRIC_DEFAULT --description 'Migrated quantum-resilient key for {}'", key_id)
+                        format!("aws kms create-key --key-spec SYMMETRIC_DEFAULT --description 'Migrated quantum-resilient key for {}'", key_id),
                     )
-                } else if is_ecc {
+                } else if is_classical_asym {
                     (
                         "VULNERABLE".to_string(),
                         false,
-                        format!("AWS KMS Key {} uses classical elliptic curve ({}) vulnerable to discrete logarithm quantum attacks.", key_id, key_spec),
+                        format!("AWS KMS Key {} uses classical elliptic curve / discrete-log scheme ({}) vulnerable to Shor's algorithm.", key_id, key_spec),
                         "Transition to CNSA 2.0 compliant post-quantum algorithms (ML-DSA-87 / SLH-DSA-256).".to_string(),
-                        format!("aws kms update-key-description --key-id {} --description 'DEPRECATED_QUANTUM_VULNERABLE'", key_id)
+                        format!("aws kms update-key-description --key-id {} --description 'DEPRECATED_QUANTUM_VULNERABLE'", key_id),
                     )
-                } else if is_aes_256 {
+                } else if is_weak_sym {
+                    (
+                        "PARTIAL".to_string(),
+                        false,
+                        format!("AWS KMS Key {} uses sub-256-bit symmetric/MAC primitive ({}), providing <128 bits of post-quantum security under Grover's algorithm.", key_id, key_spec),
+                        "Upgrade to SYMMETRIC_DEFAULT (AES-256) or HMAC_256 / HMAC_384 / HMAC_512 for >=128-bit post-quantum security.".to_string(),
+                        format!("aws kms create-key --key-spec SYMMETRIC_DEFAULT --description 'Upgraded 256-bit key replacing {}'", key_id),
+                    )
+                } else if is_sym_safe {
                     (
                         "SAFE".to_string(),
                         true,
-                        "AWS KMS SYMMETRIC_DEFAULT (AES-256-GCM) provides 128 bits of post-quantum security against Grover's algorithm.".to_string(),
+                        format!("AWS KMS {} (256-bit symmetric / HMAC) provides >=128 bits of post-quantum security against Grover's algorithm.", key_spec),
                         "Maintain annual key rotation and enforce TLS 1.3 hybrid key exchange for KMS API calls.".to_string(),
-                        format!("aws kms enable-key-rotation --key-id {}", key_id)
+                        format!("aws kms enable-key-rotation --key-id {}", key_id),
+                    )
+                } else if is_pqc {
+                    let is_cnsa_level = spec_upper.contains("87")
+                        || spec_upper.contains("1024")
+                        || spec_upper.contains("256");
+                    (
+                        "HYBRID".to_string(),
+                        is_cnsa_level,
+                        format!("AWS KMS Key {} ({}) provides post-quantum cryptographic protection.", key_id, key_spec),
+                        if is_cnsa_level {
+                            "Compliant with NIST PQC and CNSA 2.0 parameter guidelines.".to_string()
+                        } else {
+                            "Compliant with NIST PQC guidelines; consider Level-5 parameters (ML-DSA-87 / ML-KEM-1024) for CNSA 2.0.".to_string()
+                        },
+                        format!("aws kms get-key-rotation-status --key-id {}", key_id),
                     )
                 } else {
                     (
-                        "HYBRID".to_string(),
-                        true,
-                        format!("AWS KMS Key {} has post-quantum hybrid protection.", key_id),
-                        "Compliant with NIST PQC guidelines.".to_string(),
-                        format!("aws kms get-key-rotation-status --key-id {}", key_id)
+                        "UNKNOWN".to_string(),
+                        false,
+                        format!("AWS KMS Key {} uses unrecognized or omitted KeySpec '{}' — run aws kms describe-key for manual PQC compliance review.", key_id, key_spec),
+                        "Verify whether key specification meets NIST FIPS 203/204/205 or 256-bit symmetric criteria.".to_string(),
+                        format!("aws kms describe-key --key-id {}", key_id),
                     )
                 };
 
@@ -212,25 +305,140 @@ impl CloudKmsAuditor {
         results
     }
 
+    fn base64url_decoded_bitlen(s: &str) -> Option<u64> {
+        let len = s.trim_end_matches('=').len();
+        if len == 0 {
+            return None;
+        }
+        Some(((len * 3) / 4) as u64 * 8)
+    }
+
     fn audit_azure_keyvault(content: &str) -> Vec<KmsKeyAudit> {
         let mut results = Vec::new();
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(content) {
-            let kty = val.get("kty").and_then(|v| v.as_str()).unwrap_or("RSA");
-            let key_size = val.get("key_size").and_then(|v| v.as_u64()).unwrap_or(2048);
-            let kid = val.get("kid").and_then(|v| v.as_str()).unwrap_or("https://corp-vault.vault.azure.net/keys/main-key");
+            let mut key_objs: Vec<&serde_json::Value> = Vec::new();
+            if let Some(arr) = val.get("keys").and_then(|v| v.as_array()) {
+                key_objs.extend(arr.iter());
+            } else if let Some(arr) = val.get("value").and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let Some(inner) = item.get("key") {
+                        key_objs.push(inner);
+                    } else {
+                        key_objs.push(item);
+                    }
+                }
+            } else if let Some(inner) = val.get("key") {
+                key_objs.push(inner);
+            } else if let Some(arr) = val.as_array() {
+                for item in arr {
+                    if let Some(inner) = item.get("key") {
+                        key_objs.push(inner);
+                    } else {
+                        key_objs.push(item);
+                    }
+                }
+            } else {
+                key_objs.push(&val);
+            }
 
-            let is_vulnerable = kty == "RSA" || kty == "EC";
-            results.push(KmsKeyAudit {
-                key_id: kid.to_string(),
-                provider: CloudProvider::AzureKeyVault,
-                key_spec: format!("{}-{}", kty, key_size),
-                key_usage: "sign, verify, wrapKey, unwrapKey".to_string(),
-                quantum_risk: if is_vulnerable { "VULNERABLE".to_string() } else { "SAFE".to_string() },
-                cnsa_2_compliant: !is_vulnerable,
-                description: format!("Azure Key Vault key '{}' uses {}-{} which lacks quantum resistance.", kid, kty, key_size),
-                recommendation: "Deploy Azure Managed HSM with AES-256 or enroll composite post-quantum keys.".to_string(),
-                remediation_snippet: "az keyvault key create --vault-name corp-vault --name pq-safe-key --kty oct --size 256".to_string(),
-            });
+            for obj in key_objs {
+                let kty_opt = obj.get("kty").and_then(|v| v.as_str());
+                let kid_opt = obj.get("kid").and_then(|v| v.as_str());
+                if kty_opt.is_none() && kid_opt.is_none() {
+                    continue;
+                }
+                let kty = kty_opt.unwrap_or("UNKNOWN");
+                let kid = kid_opt.unwrap_or("https://corp-vault.vault.azure.net/keys/main-key");
+                let crv = obj.get("crv").and_then(|v| v.as_str()).unwrap_or("");
+                let explicit_size = obj
+                    .get("key_size")
+                    .and_then(|v| v.as_u64())
+                    .or_else(|| obj.get("n").and_then(|v| v.as_str()).and_then(Self::base64url_decoded_bitlen))
+                    .or_else(|| obj.get("k").and_then(|v| v.as_str()).and_then(Self::base64url_decoded_bitlen));
+
+                let kty_upper = kty.to_ascii_uppercase();
+                let crv_upper = crv.to_ascii_uppercase();
+                let is_pqc = kty_upper.contains("ML-")
+                    || kty_upper.contains("ML_")
+                    || kty_upper.contains("SLH-")
+                    || kty_upper.contains("SLH_");
+                let is_vulnerable = !is_pqc
+                    && (kty_upper.contains("RSA")
+                        || kty_upper == "EC"
+                        || kty_upper.starts_with("EC-")
+                        || kty_upper == "OKP"
+                        || crv_upper.contains("ED25519")
+                        || crv_upper.contains("ED448")
+                        || crv_upper.contains("X25519")
+                        || crv_upper.contains("X448")
+                        || kty_upper.contains("DH")
+                        || kty_upper.contains("DSA"));
+                let is_sym = !is_vulnerable
+                    && !is_pqc
+                    && (kty_upper == "OCT"
+                        || kty_upper.starts_with("OCT-")
+                        || kty_upper.contains("AES"));
+
+                let key_spec = match (explicit_size, crv.is_empty()) {
+                    (Some(sz), _) => format!("{}-{}", kty, sz),
+                    (None, false) => format!("{}-{}", kty, crv),
+                    (None, true) => kty.to_string(),
+                };
+
+                let (quantum_risk, cnsa_2_compliant, description, recommendation) = if is_vulnerable {
+                    (
+                        "VULNERABLE".to_string(),
+                        false,
+                        format!("Azure Key Vault key '{}' uses {} which is vulnerable to Shor's algorithm.", kid, key_spec),
+                        "Deploy Azure Managed HSM with AES-256 or enroll composite post-quantum keys.".to_string(),
+                    )
+                } else if is_pqc {
+                    let cnsa = kty_upper.contains("87") || kty_upper.contains("1024") || kty_upper.contains("256");
+                    (
+                        "SAFE".to_string(),
+                        cnsa,
+                        format!("Azure Key Vault key '{}' uses post-quantum key type {}.", kid, key_spec),
+                        "Verify key rotation policy and FIPS 203/204 parameter selection.".to_string(),
+                    )
+                } else if is_sym {
+                    let strong_sym = explicit_size.map(|s| s >= 256).unwrap_or(false)
+                        || kty_upper.contains("256");
+                    if strong_sym {
+                        (
+                            "SAFE".to_string(),
+                            true,
+                            format!("Azure Key Vault key '{}' uses symmetric {} (>=256-bit) providing >=128-bit post-quantum security.", kid, key_spec),
+                            "Maintain key rotation and Managed HSM TLS 1.3 hybrid transport security.".to_string(),
+                        )
+                    } else {
+                        (
+                            "PARTIAL".to_string(),
+                            false,
+                            format!("Azure Key Vault symmetric key '{}' ({}) has <256 bits or unspecified key_size, falling short of 128-bit Grover/CNSA 2.0 security.", kid, key_spec),
+                            "Recreate Managed HSM symmetric key with '--kty oct-HSM --size 256'.".to_string(),
+                        )
+                    }
+                } else {
+                    (
+                        "UNKNOWN".to_string(),
+                        false,
+                        format!("Azure Key Vault key '{}' uses unrecognized key type {} — manual PQC review required.", kid, key_spec),
+                        "Inspect Azure Key Vault key attributes via 'az keyvault key show'.".to_string(),
+                    )
+                };
+
+                results.push(KmsKeyAudit {
+                    key_id: kid.to_string(),
+                    provider: CloudProvider::AzureKeyVault,
+                    key_spec,
+                    key_usage: "sign, verify, wrapKey, unwrapKey".to_string(),
+                    quantum_risk,
+                    cnsa_2_compliant,
+                    description,
+                    recommendation,
+                    remediation_snippet: "az keyvault key create --vault-name corp-vault --name pq-safe-key --kty oct-HSM --size 256".to_string(),
+                });
+            }
         }
         results
     }
@@ -238,149 +446,452 @@ impl CloudKmsAuditor {
     fn audit_gcp_kms(content: &str) -> Vec<KmsKeyAudit> {
         let mut results = Vec::new();
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(content) {
-            let algo = val.get("algorithm").and_then(|v| v.as_str()).unwrap_or("GOOGLE_SYMMETRIC_ENCRYPTION");
-            let name = val.get("name").and_then(|v| v.as_str()).unwrap_or("projects/corp/locations/global/keyRings/ring/cryptoKeys/key1");
-            let is_safe = algo.contains("SYMMETRIC") || algo.contains("AES_256");
+            let mut items: Vec<&serde_json::Value> = Vec::new();
+            if let Some(arr) = val.get("cryptoKeyVersions").and_then(|v| v.as_array()) {
+                items.extend(arr.iter());
+            } else if let Some(arr) = val.as_array() {
+                items.extend(arr.iter());
+            } else {
+                items.push(&val);
+            }
 
-            results.push(KmsKeyAudit {
-                key_id: name.to_string(),
-                provider: CloudProvider::GcpCloudKms,
-                key_spec: algo.to_string(),
-                key_usage: "ENCRYPT_DECRYPT".to_string(),
-                quantum_risk: if is_safe { "SAFE".to_string() } else { "VULNERABLE".to_string() },
-                cnsa_2_compliant: is_safe,
-                description: format!("GCP Cloud KMS key '{}' algorithm: {}", name, algo),
-                recommendation: if is_safe { "Maintain automated 90-day key rotation schedule.".to_string() } else { "Upgrade asymmetric signing to hybrid post-quantum structure.".to_string() },
-                remediation_snippet: "gcloud kms keys update key1 --keyring=ring --location=global --rotation-period=7776000s".to_string(),
-            });
+            for item in items {
+                let primary = item.get("primary");
+                let algo_opt = item
+                    .get("algorithm")
+                    .or_else(|| primary.and_then(|p| p.get("algorithm")))
+                    .or_else(|| item.get("versionTemplate").and_then(|vt| vt.get("algorithm")))
+                    .and_then(|v| v.as_str());
+                let purpose = item.get("purpose").and_then(|v| v.as_str()).unwrap_or("");
+                if algo_opt.is_none() && purpose.is_empty() {
+                    continue;
+                }
+
+                let algo = algo_opt.unwrap_or(if !purpose.is_empty() { purpose } else { "UNKNOWN" });
+                let name = item
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("projects/corp/locations/global/keyRings/ring/cryptoKeys/key1");
+                let algo_upper = algo.to_ascii_uppercase();
+                let purpose_upper = purpose.to_ascii_uppercase();
+
+                let is_pqc = algo_upper.contains("ML_DSA")
+                    || algo_upper.contains("ML-DSA")
+                    || algo_upper.contains("ML_KEM")
+                    || algo_upper.contains("ML-KEM")
+                    || algo_upper.contains("SLH_DSA")
+                    || algo_upper.contains("SLH-DSA")
+                    || algo_upper.contains("PQ_SIGN");
+
+                let is_classical_asym = !is_pqc
+                    && (algo_upper.contains("ASYMMETRIC")
+                        || purpose_upper.contains("ASYMMETRIC")
+                        || algo_upper.contains("RSA_")
+                        || algo_upper.starts_with("EC_")
+                        || algo_upper.contains("ED25519")
+                        || algo_upper.contains("P256")
+                        || algo_upper.contains("P384"));
+
+                let is_weak_sym = algo_upper.contains("AES_128")
+                    || algo_upper == "HMAC_SHA1"
+                    || algo_upper == "HMAC_SHA224";
+
+                let is_sym_safe = !is_classical_asym
+                    && !is_pqc
+                    && !is_weak_sym
+                    && (algo_upper == "GOOGLE_SYMMETRIC_ENCRYPTION"
+                        || algo_upper.contains("AES_256")
+                        || algo_upper == "HMAC_SHA256"
+                        || algo_upper == "HMAC_SHA384"
+                        || algo_upper == "HMAC_SHA512");
+
+                let (quantum_risk, cnsa_2_compliant, recommendation) = if is_classical_asym {
+                    (
+                        "VULNERABLE".to_string(),
+                        false,
+                        "Upgrade asymmetric signing/decryption key to NIST FIPS 203/204/205 post-quantum scheme.".to_string(),
+                    )
+                } else if is_pqc {
+                    let cnsa = algo_upper.contains("87") || algo_upper.contains("1024") || algo_upper.contains("256");
+                    (
+                        "SAFE".to_string(),
+                        cnsa,
+                        "Maintain automated key rotation and review CNSA 2.0 parameter level.".to_string(),
+                    )
+                } else if is_sym_safe {
+                    (
+                        "SAFE".to_string(),
+                        true,
+                        "Maintain automated 90-day key rotation schedule.".to_string(),
+                    )
+                } else if is_weak_sym {
+                    (
+                        "PARTIAL".to_string(),
+                        false,
+                        "Upgrade key algorithm to AES-256 or HMAC_SHA256/384/512 for >=128-bit post-quantum strength.".to_string(),
+                    )
+                } else {
+                    (
+                        "UNKNOWN".to_string(),
+                        false,
+                        "Unrecognized GCP KMS key algorithm — manual post-quantum compliance review required.".to_string(),
+                    )
+                };
+
+                let key_usage = if !purpose.is_empty() {
+                    purpose.to_string()
+                } else if is_classical_asym || algo_upper.contains("SIGN") {
+                    "ASYMMETRIC_SIGN".to_string()
+                } else {
+                    "ENCRYPT_DECRYPT".to_string()
+                };
+
+                results.push(KmsKeyAudit {
+                    key_id: name.to_string(),
+                    provider: CloudProvider::GcpCloudKms,
+                    key_spec: algo.to_string(),
+                    key_usage,
+                    quantum_risk,
+                    cnsa_2_compliant,
+                    description: format!("GCP Cloud KMS key '{}' algorithm: {}", name, algo),
+                    recommendation,
+                    remediation_snippet: "gcloud kms keys update key1 --keyring=ring --location=global --rotation-period=7776000s".to_string(),
+                });
+            }
         }
         results
     }
 
-    fn audit_terraform_hcl(content: &str) -> Vec<KmsKeyAudit> {
-        let mut results = Vec::new();
+    fn strip_hcl_comments(input: &str) -> String {
+        let mut out = String::with_capacity(input.len());
+        let bytes = input.as_bytes();
+        let mut i = 0;
+        let mut in_string = false;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if in_string {
+                out.push(b as char);
+                if b == b'\\' && i + 1 < bytes.len() {
+                    i += 1;
+                    out.push(bytes[i] as char);
+                } else if b == b'"' {
+                    in_string = false;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'"' {
+                in_string = true;
+                out.push('"');
+                i += 1;
+                continue;
+            }
+            if b == b'#' || (b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/') {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    if bytes[i] == b'\n' {
+                        out.push('\n');
+                    }
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+                continue;
+            }
+            out.push(b as char);
+            i += 1;
+        }
+        out
+    }
 
-        // 1. AWS KMS Key
-        if content.contains("resource \"aws_kms_key\"") {
-            let has_rotation = content.lines().any(|line| {
-                let trimmed = line.trim();
-                trimmed.starts_with("enable_key_rotation") && trimmed.contains("true")
-            });
-            let is_asymmetric = content.lines().any(|line| {
-                let trimmed = line.trim();
-                trimmed.contains("customer_master_key_spec") && (trimmed.contains("RSA") || trimmed.contains("ECC"))
-            });
+    fn extract_hcl_resources(content: &str) -> Vec<(String, String, String)> {
+        let clean = Self::strip_hcl_comments(content);
+        let mut resources = Vec::new();
+        let bytes = clean.as_bytes();
+        let mut search_from = 0usize;
 
-            if is_asymmetric {
-                results.push(KmsKeyAudit {
-                    key_id: "terraform:resource.aws_kms_key".to_string(),
-                    provider: CloudProvider::AwsKms,
-                    key_spec: "ASYMMETRIC (RSA / ECC)".to_string(),
-                    key_usage: "SIGN_VERIFY".to_string(),
-                    quantum_risk: "VULNERABLE".to_string(),
-                    cnsa_2_compliant: false,
-                    description: "Terraform AWS KMS key is configured with classical asymmetric spec vulnerable to Shor's algorithm.".to_string(),
-                    recommendation: "Migrate key to SYMMETRIC_DEFAULT (AES-256) or enroll hybrid ML-KEM/ML-DSA credentials.".to_string(),
-                    remediation_snippet: "customer_master_key_spec = \"SYMMETRIC_DEFAULT\"\nenable_key_rotation      = true".to_string(),
-                });
-            } else {
-                results.push(KmsKeyAudit {
-                    key_id: "terraform:resource.aws_kms_key".to_string(),
-                    provider: CloudProvider::AwsKms,
-                    key_spec: "SYMMETRIC_DEFAULT".to_string(),
-                    key_usage: "ENCRYPT_DECRYPT".to_string(),
-                    quantum_risk: if has_rotation { "SAFE".to_string() } else { "HYBRID".to_string() },
-                    cnsa_2_compliant: true,
-                    description: "Terraform AWS KMS Key definition evaluated for quantum agility and automatic rotation.".to_string(),
-                    recommendation: if !has_rotation { "Add 'enable_key_rotation = true' to Terraform resource block.".to_string() } else { "Configuration adheres to NIST guidelines.".to_string() },
-                    remediation_snippet: "resource \"aws_kms_key\" \"app_kms\" {\n  description             = \"Quantum-Resilient Master Key\"\n  deletion_window_in_days = 30\n  enable_key_rotation     = true\n  customer_master_key_spec = \"SYMMETRIC_DEFAULT\"\n}".to_string(),
-                });
+        while let Some(rel_idx) = clean[search_from..].find("resource") {
+            let start = search_from + rel_idx;
+            let prev_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric() && bytes[start - 1] != b'_';
+            if !prev_ok {
+                search_from = start + 8;
+                continue;
+            }
+            let after_kw = &clean[start + 8..];
+            if !after_kw.starts_with(char::is_whitespace) {
+                search_from = start + 8;
+                continue;
+            }
+            let Some(brace_rel) = after_kw.find('{') else {
+                break;
+            };
+            let header = after_kw[..brace_rel].trim();
+            let parts: Vec<&str> = header
+                .split('"')
+                .enumerate()
+                .filter(|(idx, _)| idx % 2 == 1)
+                .map(|(_, s)| s)
+                .collect();
+            if parts.len() < 2 {
+                search_from = start + 8 + brace_rel + 1;
+                continue;
+            }
+            let rtype = parts[0].to_string();
+            let rname = parts[1].to_string();
+            let body_start = start + 8 + brace_rel + 1;
+
+            let mut depth = 1i32;
+            let mut in_string = false;
+            let mut idx = body_start;
+            while idx < bytes.len() && depth > 0 {
+                let b = bytes[idx];
+                if in_string {
+                    if b == b'\\' && idx + 1 < bytes.len() {
+                        idx += 2;
+                        continue;
+                    }
+                    if b == b'"' {
+                        in_string = false;
+                    }
+                } else {
+                    match b {
+                        b'"' => in_string = true,
+                        b'{' => depth += 1,
+                        b'}' => depth -= 1,
+                        _ => {}
+                    }
+                }
+                idx += 1;
+            }
+            let body_end = if depth == 0 { idx - 1 } else { bytes.len() };
+            resources.push((rtype, rname, clean[body_start..body_end].to_string()));
+            search_from = idx;
+        }
+        resources
+    }
+
+    fn hcl_attr_value<'a>(body: &'a str, key: &str) -> Option<&'a str> {
+        for line in body.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix(key) {
+                let rest_trim = rest.trim_start();
+                if let Some(after_eq) = rest_trim.strip_prefix('=') {
+                    let val = after_eq.trim().trim_matches('"');
+                    return Some(val);
+                }
             }
         }
+        None
+    }
 
-        // 2. Azure Key Vault Key
-        if content.contains("resource \"azurerm_key_vault_key\"") {
-            let key_type = content.lines().find_map(|line| {
-                let trimmed = line.trim();
-                if trimmed.starts_with("key_type") {
-                    Some(trimmed.to_string())
-                } else {
-                    None
+    fn audit_terraform_hcl(content: &str) -> Vec<KmsKeyAudit> {
+        let mut results = Vec::new();
+        for (rtype, rname, body) in Self::extract_hcl_resources(content) {
+            match rtype.as_str() {
+                "aws_kms_key" => {
+                    let has_rotation = Self::hcl_attr_value(&body, "enable_key_rotation")
+                        .map(|v| v.eq_ignore_ascii_case("true"))
+                        .unwrap_or(false);
+                    let spec = Self::hcl_attr_value(&body, "customer_master_key_spec")
+                        .or_else(|| Self::hcl_attr_value(&body, "key_spec"))
+                        .unwrap_or("SYMMETRIC_DEFAULT");
+                    let spec_upper = spec.to_ascii_uppercase();
+                    let is_pqc = spec_upper.contains("ML_DSA")
+                        || spec_upper.contains("ML_KEM")
+                        || spec_upper.contains("SLH_DSA");
+                    let is_asymmetric = !is_pqc
+                        && (spec_upper.contains("RSA")
+                            || spec_upper.contains("ECC")
+                            || spec_upper.contains("SM2")
+                            || spec_upper.contains("DSA"));
+                    let is_weak_hmac = spec_upper.contains("HMAC_224");
+                    let key_id = format!("terraform:resource.aws_kms_key.{}", rname);
+
+                    if is_asymmetric {
+                        results.push(KmsKeyAudit {
+                            key_id,
+                            provider: CloudProvider::AwsKms,
+                            key_spec: spec.to_string(),
+                            key_usage: "SIGN_VERIFY".to_string(),
+                            quantum_risk: "VULNERABLE".to_string(),
+                            cnsa_2_compliant: false,
+                            description: "Terraform AWS KMS key is configured with classical asymmetric spec vulnerable to Shor's algorithm.".to_string(),
+                            recommendation: "Migrate key to SYMMETRIC_DEFAULT (AES-256) or enroll hybrid ML-KEM/ML-DSA credentials.".to_string(),
+                            remediation_snippet: "customer_master_key_spec = \"SYMMETRIC_DEFAULT\"\nenable_key_rotation      = true".to_string(),
+                        });
+                    } else if is_weak_hmac {
+                        results.push(KmsKeyAudit {
+                            key_id,
+                            provider: CloudProvider::AwsKms,
+                            key_spec: spec.to_string(),
+                            key_usage: "GENERATE_VERIFY_MAC".to_string(),
+                            quantum_risk: "PARTIAL".to_string(),
+                            cnsa_2_compliant: false,
+                            description: "Terraform AWS KMS HMAC_224 key provides <128 bits of post-quantum strength.".to_string(),
+                            recommendation: "Upgrade key_spec to HMAC_256 or SYMMETRIC_DEFAULT.".to_string(),
+                            remediation_snippet: "customer_master_key_spec = \"HMAC_256\"".to_string(),
+                        });
+                    } else {
+                        results.push(KmsKeyAudit {
+                            key_id,
+                            provider: CloudProvider::AwsKms,
+                            key_spec: spec.to_string(),
+                            key_usage: "ENCRYPT_DECRYPT".to_string(),
+                            quantum_risk: if has_rotation || is_pqc { "SAFE".to_string() } else { "HYBRID".to_string() },
+                            cnsa_2_compliant: true,
+                            description: "Terraform AWS KMS Key definition evaluated for quantum agility and automatic rotation.".to_string(),
+                            recommendation: if !has_rotation && !is_pqc {
+                                "Add 'enable_key_rotation = true' to Terraform resource block.".to_string()
+                            } else {
+                                "Configuration adheres to NIST guidelines.".to_string()
+                            },
+                            remediation_snippet: "resource \"aws_kms_key\" \"app_kms\" {\n  description             = \"Quantum-Resilient Master Key\"\n  deletion_window_in_days = 30\n  enable_key_rotation     = true\n  customer_master_key_spec = \"SYMMETRIC_DEFAULT\"\n}".to_string(),
+                        });
+                    }
                 }
-            }).unwrap_or_else(|| "key_type = \"RSA\"".to_string());
+                "azurerm_key_vault_key" => {
+                    let key_type = Self::hcl_attr_value(&body, "key_type").unwrap_or("RSA");
+                    let key_size: Option<u64> = Self::hcl_attr_value(&body, "key_size").and_then(|v| v.parse().ok());
+                    let kty_upper = key_type.to_ascii_uppercase();
+                    let is_vulnerable = kty_upper.contains("RSA")
+                        || kty_upper == "EC"
+                        || kty_upper.starts_with("EC-")
+                        || kty_upper == "OKP";
+                    let is_weak_sym = (kty_upper == "OCT" || kty_upper.starts_with("OCT-"))
+                        && key_size.map(|s| s < 256).unwrap_or(false);
+                    let key_id = format!("terraform:resource.azurerm_key_vault_key.{}", rname);
+                    let (key_spec, risk, cnsa, rec) = if is_vulnerable {
+                        (
+                            format!("Classical Asymmetric ({})", key_type),
+                            "VULNERABLE".to_string(),
+                            false,
+                            "Replace classical RSA/EC/OKP key_type with Managed HSM AES-256 (oct-HSM) or composite hybrid post-quantum certificates.".to_string(),
+                        )
+                    } else if is_weak_sym {
+                        (
+                            format!("{}-{}", key_type, key_size.unwrap_or(128)),
+                            "PARTIAL".to_string(),
+                            false,
+                            "Increase Azure Key Vault symmetric key_size from 128/192 to 256 bits for 128-bit post-quantum security.".to_string(),
+                        )
+                    } else {
+                        (
+                            format!("{} ({})", key_type, key_size.unwrap_or(256)),
+                            "SAFE".to_string(),
+                            true,
+                            "Azure Key Vault symmetric key configuration meets post-quantum criteria.".to_string(),
+                        )
+                    };
+                    results.push(KmsKeyAudit {
+                        key_id,
+                        provider: CloudProvider::AzureKeyVault,
+                        key_spec,
+                        key_usage: "sign, verify, wrapKey, unwrapKey".to_string(),
+                        quantum_risk: risk,
+                        cnsa_2_compliant: cnsa,
+                        description: "Terraform Azure Key Vault key definition evaluated for post-quantum resistance.".to_string(),
+                        recommendation: rec,
+                        remediation_snippet: "resource \"azurerm_key_vault_key\" \"pq_key\" {\n  name         = \"pq-symmetric-key\"\n  key_vault_id = azurerm_key_vault.vault.id\n  key_type     = \"oct-HSM\"\n  key_size     = 256\n}".to_string(),
+                    });
+                }
+                "google_kms_crypto_key" => {
+                    let has_rotation = Self::hcl_attr_value(&body, "rotation_period").is_some();
+                    let purpose = Self::hcl_attr_value(&body, "purpose").unwrap_or("ENCRYPT_DECRYPT");
+                    let template_algo = Self::hcl_attr_value(&body, "algorithm").unwrap_or("");
+                    let algo_upper = template_algo.to_ascii_uppercase();
+                    let purpose_upper = purpose.to_ascii_uppercase();
+                    let is_pqc = algo_upper.contains("ML_DSA")
+                        || algo_upper.contains("ML_KEM")
+                        || algo_upper.contains("SLH_DSA")
+                        || algo_upper.contains("PQ_SIGN");
+                    let is_asymmetric = !is_pqc
+                        && (purpose_upper.contains("ASYMMETRIC")
+                            || algo_upper.contains("RSA_")
+                            || algo_upper.starts_with("EC_"));
+                    let key_id = format!("terraform:resource.google_kms_crypto_key.{}", rname);
 
-            let is_vulnerable = key_type.contains("RSA") || key_type.contains("EC");
-            results.push(KmsKeyAudit {
-                key_id: "terraform:resource.azurerm_key_vault_key".to_string(),
-                provider: CloudProvider::AzureKeyVault,
-                key_spec: if is_vulnerable { "Classical Asymmetric (RSA/EC)".to_string() } else { "oct (AES-256)".to_string() },
-                key_usage: "sign, verify, wrapKey, unwrapKey".to_string(),
-                quantum_risk: if is_vulnerable { "VULNERABLE".to_string() } else { "SAFE".to_string() },
-                cnsa_2_compliant: !is_vulnerable,
-                description: "Terraform Azure Key Vault key definition evaluated for post-quantum resistance.".to_string(),
-                recommendation: if is_vulnerable {
-                    "Replace classical RSA/EC key_type with Managed HSM AES-256 (oct) or composite hybrid post-quantum certificates.".to_string()
-                } else {
-                    "Azure Key Vault symmetric key configuration meets post-quantum criteria.".to_string()
-                },
-                remediation_snippet: "resource \"azurerm_key_vault_key\" \"pq_key\" {\n  name         = \"pq-symmetric-key\"\n  key_vault_id = azurerm_key_vault.vault.id\n  key_type     = \"oct\"\n  key_size     = 256\n}".to_string(),
-            });
+                    results.push(KmsKeyAudit {
+                        key_id,
+                        provider: CloudProvider::GcpCloudKms,
+                        key_spec: if !template_algo.is_empty() {
+                            template_algo.to_string()
+                        } else if is_asymmetric {
+                            purpose.to_string()
+                        } else {
+                            "GOOGLE_SYMMETRIC_ENCRYPTION".to_string()
+                        },
+                        key_usage: purpose.to_string(),
+                        quantum_risk: if is_asymmetric {
+                            "VULNERABLE".to_string()
+                        } else if has_rotation || is_pqc {
+                            "SAFE".to_string()
+                        } else {
+                            "HYBRID".to_string()
+                        },
+                        cnsa_2_compliant: !is_asymmetric,
+                        description: "Terraform GCP Cloud KMS CryptoKey evaluated for quantum risk and automatic rotation.".to_string(),
+                        recommendation: if is_asymmetric {
+                            "Migrate asymmetric CryptoKey to NIST FIPS 203/204 hybrid signing architecture.".to_string()
+                        } else if !has_rotation && !is_pqc {
+                            "Configure 'rotation_period = \"7776000s\"' (90 days) for optimal post-quantum defense in depth.".to_string()
+                        } else {
+                            "GCP CryptoKey adheres to CNSA 2.0 and NIST quantum resilience guidelines.".to_string()
+                        },
+                        remediation_snippet: "resource \"google_kms_crypto_key\" \"pq_key\" {\n  name            = \"app-encryption-key\"\n  key_ring        = google_kms_key_ring.keyring.id\n  rotation_period = \"7776000s\"\n  purpose         = \"ENCRYPT_DECRYPT\"\n}".to_string(),
+                    });
+                }
+                "vault_transit_secret_backend_key" => {
+                    let key_type = Self::hcl_attr_value(&body, "type").unwrap_or("aes256-gcm96");
+                    let kt_lower = key_type.to_ascii_lowercase();
+                    let is_pqc = kt_lower.contains("ml-dsa")
+                        || kt_lower.contains("ml_dsa")
+                        || kt_lower.contains("slh-dsa");
+                    let is_classical = !is_pqc
+                        && (kt_lower.contains("rsa")
+                            || kt_lower.contains("ecdsa")
+                            || kt_lower.contains("ed25519"));
+                    let is_weak_sym = kt_lower.contains("aes128");
+                    let key_id = format!("terraform:resource.vault_transit_secret_backend_key.{}", rname);
+                    let (risk, cnsa, rec) = if is_classical {
+                        (
+                            "VULNERABLE".to_string(),
+                            false,
+                            "Migrate Transit key type to 'aes256-gcm96' or 'chacha20-poly1305' for 128-bit quantum security.".to_string(),
+                        )
+                    } else if is_weak_sym {
+                        (
+                            "PARTIAL".to_string(),
+                            false,
+                            "Upgrade Vault Transit key type from 'aes128-gcm96' to 'aes256-gcm96'.".to_string(),
+                        )
+                    } else {
+                        (
+                            "SAFE".to_string(),
+                            true,
+                            "HashiCorp Vault Transit key configuration is quantum-resilient against Grover's algorithm.".to_string(),
+                        )
+                    };
+
+                    results.push(KmsKeyAudit {
+                        key_id,
+                        provider: CloudProvider::HashiCorpVault,
+                        key_spec: key_type.to_string(),
+                        key_usage: if is_classical || is_pqc { "SIGN_VERIFY".to_string() } else { "ENCRYPT_DECRYPT".to_string() },
+                        quantum_risk: risk,
+                        cnsa_2_compliant: cnsa,
+                        description: "Terraform HashiCorp Vault Transit Engine cryptographic key specification.".to_string(),
+                        recommendation: rec,
+                        remediation_snippet: "resource \"vault_transit_secret_backend_key\" \"key\" {\n  backend = vault_mount.transit.path\n  name    = \"pqc-safe-key\"\n  type    = \"aes256-gcm96\"\n}".to_string(),
+                    });
+                }
+                _ => {}
+            }
         }
-
-        // 3. GCP Cloud KMS CryptoKey
-        if content.contains("resource \"google_kms_crypto_key\"") {
-            let has_rotation = content.lines().any(|line| {
-                let trimmed = line.trim();
-                trimmed.starts_with("rotation_period")
-            });
-            let is_asymmetric = content.lines().any(|line| {
-                let trimmed = line.trim();
-                trimmed.starts_with("purpose") && (trimmed.contains("ASYMMETRIC_SIGN") || trimmed.contains("ASYMMETRIC_DECRYPT"))
-            });
-
-            results.push(KmsKeyAudit {
-                key_id: "terraform:resource.google_kms_crypto_key".to_string(),
-                provider: CloudProvider::GcpCloudKms,
-                key_spec: if is_asymmetric { "ASYMMETRIC_SIGN / DECRYPT".to_string() } else { "GOOGLE_SYMMETRIC_ENCRYPTION".to_string() },
-                key_usage: if is_asymmetric { "SIGN_VERIFY".to_string() } else { "ENCRYPT_DECRYPT".to_string() },
-                quantum_risk: if is_asymmetric { "VULNERABLE".to_string() } else if has_rotation { "SAFE".to_string() } else { "HYBRID".to_string() },
-                cnsa_2_compliant: !is_asymmetric,
-                description: "Terraform GCP Cloud KMS CryptoKey evaluated for quantum risk and automatic rotation.".to_string(),
-                recommendation: if is_asymmetric {
-                    "Migrate asymmetric CryptoKey to NIST FIPS 203/204 hybrid signing architecture.".to_string()
-                } else if !has_rotation {
-                    "Configure 'rotation_period = \"7776000s\"' (90 days) for optimal post-quantum defense in depth.".to_string()
-                } else {
-                    "GCP CryptoKey adheres to CNSA 2.0 and NIST quantum resilience guidelines.".to_string()
-                },
-                remediation_snippet: "resource \"google_kms_crypto_key\" \"pq_key\" {\n  name            = \"app-encryption-key\"\n  key_ring        = google_kms_key_ring.keyring.id\n  rotation_period = \"7776000s\"\n  purpose         = \"ENCRYPT_DECRYPT\"\n}".to_string(),
-            });
-        }
-
-        // 4. HashiCorp Vault Transit Secret Engine Key
-        if content.contains("resource \"vault_transit_secret_backend_key\"") {
-            let is_classical = content.lines().any(|line| {
-                let trimmed = line.trim();
-                trimmed.starts_with("type") && (trimmed.contains("rsa") || trimmed.contains("ecdsa") || trimmed.contains("ed25519"))
-            });
-
-            results.push(KmsKeyAudit {
-                key_id: "terraform:resource.vault_transit_secret_backend_key".to_string(),
-                provider: CloudProvider::HashiCorpVault,
-                key_spec: if is_classical { "Classical Asymmetric (RSA/ECDSA/Ed25519)".to_string() } else { "aes256-gcm96".to_string() },
-                key_usage: "ENCRYPT_DECRYPT".to_string(),
-                quantum_risk: if is_classical { "VULNERABLE".to_string() } else { "SAFE".to_string() },
-                cnsa_2_compliant: !is_classical,
-                description: "Terraform HashiCorp Vault Transit Engine cryptographic key specification.".to_string(),
-                recommendation: if is_classical {
-                    "Migrate Transit key type to 'aes256-gcm96' or 'chacha20-poly1305' for 128-bit quantum security.".to_string()
-                } else {
-                    "HashiCorp Vault Transit key configuration is quantum-resilient against Grover's algorithm.".to_string()
-                },
-                remediation_snippet: "resource \"vault_transit_secret_backend_key\" \"key\" {\n  backend = vault_mount.transit.path\n  name    = \"pqc-safe-key\"\n  type    = \"aes256-gcm96\"\n}".to_string(),
-            });
-        }
-
         results
     }
 
@@ -507,5 +1018,43 @@ mod tests {
         assert_eq!(empty_report.total_keys_inspected, 0);
         assert_eq!(empty_report.overall_posture, "NO_KMS_KEYS_DETECTED");
         assert!(empty_report.keys.is_empty());
+    }
+
+    #[test]
+    fn test_gcp_asymmetric_and_azure_okp_and_multi_hcl() {
+        let gcp_asym = r#"{"name": "projects/p/locations/global/keyRings/r/cryptoKeys/k/cryptoKeyVersions/1", "algorithm": "RSA_SIGN_PSS_2048_SHA256", "purpose": "ASYMMETRIC_SIGN"}"#;
+        let gcp_rep = CloudKmsAuditor::audit_raw_content(gcp_asym);
+        assert_eq!(gcp_rep.total_keys_inspected, 1);
+        assert_eq!(gcp_rep.vulnerable_count, 1);
+        assert_eq!(gcp_rep.keys[0].quantum_risk, "VULNERABLE");
+
+        let azure_jwks = r#"{"keys": [{"kty": "OKP", "crv": "Ed25519", "kid": "k1"}, {"kty": "oct", "key_size": 128, "kid": "k2"}, {"kty": "oct-HSM", "key_size": 256, "kid": "k3"}]}"#;
+        let az_rep = CloudKmsAuditor::audit_raw_content(azure_jwks);
+        assert_eq!(az_rep.total_keys_inspected, 3);
+        assert_eq!(az_rep.keys[0].quantum_risk, "VULNERABLE");
+        assert_eq!(az_rep.keys[1].quantum_risk, "PARTIAL");
+        assert_eq!(az_rep.keys[2].quantum_risk, "SAFE");
+
+        let aws_keys = r#"{"Keys": [{"KeyId": "k-unknown"}, {"KeyId": "k-hmac", "KeySpec": "HMAC_224"}, {"KeyId": "k-mldsa", "CustomerMasterKeySpec": "ML_DSA_87"}]}"#;
+        let aws_rep = CloudKmsAuditor::audit_raw_content(aws_keys);
+        assert_eq!(aws_rep.total_keys_inspected, 3);
+        assert_eq!(aws_rep.keys[0].quantum_risk, "UNKNOWN");
+        assert_eq!(aws_rep.keys[1].quantum_risk, "PARTIAL");
+        assert_eq!(aws_rep.keys[2].quantum_risk, "HYBRID");
+        assert!(aws_rep.keys[2].cnsa_2_compliant);
+
+        let multi_tf = r#"
+        # resource "aws_kms_key" "commented_out" { enable_key_rotation = true }
+        resource "aws_kms_key" "rotated_sym" {
+            enable_key_rotation = true
+        }
+        resource "aws_kms_key" "legacy_rsa" {
+            key_spec = "RSA_3072"
+        }
+        "#;
+        let tf_rep = CloudKmsAuditor::audit_raw_content(multi_tf);
+        assert_eq!(tf_rep.total_keys_inspected, 2);
+        assert_eq!(tf_rep.keys[0].quantum_risk, "SAFE");
+        assert_eq!(tf_rep.keys[1].quantum_risk, "VULNERABLE");
     }
 }

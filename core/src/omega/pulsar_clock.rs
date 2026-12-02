@@ -7,8 +7,8 @@ use std::collections::HashMap;
 /// Speed of light in vacuum (m/s)
 pub const C_LIGHT: f64 = 299_792_458.0;
 
-/// Speed of light in optical fiber (m/s) — roughly 2/3 of c
-pub const C_FIBER: f64 = C_LIGHT * 0.667;
+/// Speed of light in standard single-mode optical fiber (m/s): c / n_g (Corning SMF-28e, n_g = 1.4682)
+pub const C_FIBER: f64 = C_LIGHT / 1.4682;
 
 /// Earth's mean radius (meters)
 pub const EARTH_RADIUS_M: f64 = 6_371_000.0;
@@ -29,8 +29,8 @@ pub struct PulsarRecord {
 
 /// Interstellar dispersion delay coefficient (seconds per MHz² per pc/cm³)
 /// Derived from the cold plasma dispersion law: Δt = DM * K_DM / f²
-/// K_DM = 4.148808 × 10⁻³ s·MHz²·pc⁻¹·cm³ (IPTA standard)
-const K_DM_S_MHZ2_PC_CM3: f64 = 4.148808e-3;
+/// K_DM = 4.148808 × 10³ s·MHz²·pc⁻¹·cm³ (IPTA standard: 4148.808 MHz² pc⁻¹ cm³ s)
+const K_DM_S_MHZ2_PC_CM3: f64 = 4.148808e3;
 
 pub fn get_pulsar_catalog() -> Vec<PulsarRecord> {
     vec![
@@ -143,6 +143,9 @@ impl PulsarTimingModel {
     /// This delay must be subtracted from the observed Time of Arrival (TOA) to get
     /// the barycentric TOA at the Solar System Barycenter.
     pub fn dispersion_delay_s(&self, frequency_mhz: f64) -> f64 {
+        if !frequency_mhz.is_finite() || frequency_mhz <= 0.0 {
+            return 0.0;
+        }
         K_DM_S_MHZ2_PC_CM3 * self.record.dispersion_measure / (frequency_mhz * frequency_mhz)
     }
 
@@ -171,13 +174,13 @@ pub fn vincenty_distance(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     let lat1 = lat1.clamp(-89.999999, 89.999999);
     let lat2 = lat2.clamp(-89.999999, 89.999999);
 
-    if (lat1 - lat2).abs() < 1e-12 && (lon1 - lon2).abs() < 1e-12 {
+    let l = ((lon2 - lon1 + 180.0).rem_euclid(360.0) - 180.0).to_radians();
+    if (lat1 - lat2).abs() < 1e-12 && l.abs() < 1e-12 {
         return 0.0;
     }
 
     let phi1 = lat1.to_radians();
     let phi2 = lat2.to_radians();
-    let l = (lon2 - lon1).to_radians();
 
     let u1 = ((1.0 - WGS84_F) * phi1.tan()).atan();
     let u2 = ((1.0 - WGS84_F) * phi2.tan()).atan();
@@ -200,10 +203,10 @@ pub fn vincenty_distance(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
         let a = (cos_u2 * sin_lambda).powi(2);
         let b = (cos_u1 * sin_u2 - sin_u1 * cos_u2 * cos_lambda).powi(2);
         sin_sigma = (a + b).sqrt();
-        if sin_sigma == 0.0 {
-            return 0.0;
-        }
         cos_sigma = sin_u1 * sin_u2 + cos_u1 * cos_u2 * cos_lambda;
+        if sin_sigma == 0.0 {
+            return if cos_sigma > 0.0 { 0.0 } else { std::f64::consts::PI * 0.5 * (WGS84_A + WGS84_B) };
+        }
         sigma = sin_sigma.atan2(cos_sigma);
 
         let sin_alpha = cos_u1 * cos_u2 * sin_lambda / sin_sigma;
@@ -308,12 +311,13 @@ impl PulsarClock {
 
         let model = self.catalog.get(pulsar_id).ok_or("Unknown Pulsar ID: not in ATNF catalog")?;
 
-        // Correct claimed elapsed time for dispersion delay
-        let disp_delay = model.dispersion_delay_s(observing_frequency_mhz);
-        let corrected_elapsed = claimed_elapsed_seconds - disp_delay;
+        // Cold-plasma dispersion shifts individual TOAs at a single observing frequency identically
+        // at interval endpoints (Δt_DM(t2, f) - Δt_DM(t1, f) = 0), so elapsed duration does not
+        // lose pulses to dispersion; evaluate dispersion_delay_s for sanity/model validation.
+        let _disp_delay = model.dispersion_delay_s(observing_frequency_mhz);
 
-        // Expected pulses based on the timing model (accounts for spin-down)
-        let expected_pulses = model.expected_pulses_in_interval(corrected_elapsed);
+        // Expected pulses based on the timing model over claimed_elapsed_seconds (accounts for spin-down)
+        let expected_pulses = model.expected_pulses_in_interval(claimed_elapsed_seconds);
 
         // Statistical tolerance: 0.01% (1σ timing residual for MSPs is ~100ns)
         // For claimed times, we allow 0.05% deviation to account for signal processing

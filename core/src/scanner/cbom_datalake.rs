@@ -44,25 +44,75 @@ impl CbomDatalakeEngine {
     /// Generates complete enterprise DDL, batch ingestion SQL, and analytics queries for a CBOM
     pub fn plan_datalake_integration(repository_id: &str, cbom_json_or_text: &str) -> CbomDatalakePlan {
         let mut records = Vec::new();
-        let timestamp_now = "2026-10-10T00:00:00Z";
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let epoch_days = secs / 86400;
+        let secs_of_day = secs % 86400;
+        let hh = secs_of_day / 3600;
+        let mm = (secs_of_day % 3600) / 60;
+        let ss = secs_of_day % 60;
+        let mut y = 1970u64;
+        let mut d = epoch_days;
+        #[allow(clippy::manual_is_multiple_of)]
+        let is_leap_year = |year: u64| -> bool { (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 };
+        loop {
+            let days_in_year = if is_leap_year(y) { 366 } else { 365 };
+            if d < days_in_year { break; }
+            d -= days_in_year;
+            y += 1;
+        }
+        let month_days = [31u64, if is_leap_year(y) { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+        let mut month = 1u64;
+        for mdays in &month_days {
+            if d < *mdays { break; }
+            d -= mdays;
+            month += 1;
+        }
+        let day = d + 1;
+        let default_timestamp = format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", y, month, day, hh, mm, ss);
 
-        // Parse CBOM components or synthesize normalized records from findings
+        // Parse CBOM components cleanly across both Synapse/cbom.rs schema (`algorithmProperties`) and simplified CBOM fields
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(cbom_json_or_text) {
+            let timestamp_now = v
+                .get("metadata")
+                .and_then(|m| m.get("timestamp"))
+                .and_then(|t| t.as_str())
+                .filter(|t| !t.is_empty())
+                .unwrap_or(&default_timestamp)
+                .to_string();
+
             if let Some(components) = v.get("components").and_then(|c| c.as_array()) {
                 for comp in components {
                     let name = comp.get("name").and_then(|n| n.as_str()).unwrap_or("crypto-asset");
+                    let bom_ref = comp.get("bom-ref").and_then(|b| b.as_str()).unwrap_or("");
                     let cp = comp.get("cryptoProperties");
                     let ap = cp.and_then(|c| c.get("algorithmProperties"));
 
                     let algo = cp
                         .and_then(|c| c.get("algorithm"))
                         .and_then(|a| a.as_str())
+                        .or_else(|| cp.and_then(|c| c.get("oid")).and_then(|o| o.as_str()))
                         .unwrap_or(name);
 
                     let prim = ap
                         .and_then(|a| a.get("primitive"))
                         .and_then(|p| p.as_str())
                         .unwrap_or("cryptographic-primitive");
+
+                    let quantum_refinement = ap
+                        .and_then(|a| a.get("quantumRefinement"))
+                        .and_then(|q| q.as_str())
+                        .unwrap_or("");
+                    let nist_q_lvl = ap
+                        .and_then(|a| a.get("nistQuantumSecurityLevel"))
+                        .and_then(|n| n.as_u64())
+                        .unwrap_or(0);
+                    let classical_bits = ap
+                        .and_then(|a| a.get("classicalSecurityLevel"))
+                        .and_then(|n| n.as_u64())
+                        .unwrap_or(0) as u32;
 
                     let (file_path, line_no) = if let Some(loc) = ap
                         .and_then(|a| a.get("executionLocation"))
@@ -79,22 +129,45 @@ impl CbomDatalakeEngine {
                         ("unknown".to_string(), 1u32)
                     };
 
-                    let is_pqc = algo.to_lowercase().contains("mlkem")
-                        || algo.to_lowercase().contains("mldsa")
-                        || algo.to_lowercase().contains("slhdsa")
-                        || algo.to_lowercase().contains("falcon");
+                    let algo_norm = format!("{} {} {}", algo, name, bom_ref)
+                        .to_lowercase()
+                        .replace(['-', '_'], "");
+                    let is_pqc = nist_q_lvl >= 1
+                        || quantum_refinement == "post-quantum-safe"
+                        || quantum_refinement == "hybrid"
+                        || algo_norm.contains("mlkem")
+                        || algo_norm.contains("mldsa")
+                        || algo_norm.contains("slhdsa")
+                        || algo_norm.contains("falcon")
+                        || algo_norm.contains("kyber")
+                        || algo_norm.contains("dilithium")
+                        || algo_norm.contains("sntrup");
 
-                    let risk = if is_pqc { "QUANTUM_RESISTANT" } else { "VULNERABLE_SHOR" };
+                    let risk = if quantum_refinement == "classically-broken" {
+                        "CLASSICALLY_BROKEN"
+                    } else if is_pqc {
+                        "QUANTUM_RESISTANT"
+                    } else {
+                        "VULNERABLE_SHOR"
+                    };
+
+                    let key_bits = if classical_bits > 0 {
+                        classical_bits
+                    } else if is_pqc {
+                        768
+                    } else {
+                        2048
+                    };
 
                     records.push(DatalakeBatchRecord {
                         repository_id: repository_id.to_string(),
                         commit_hash: "HEAD".to_string(),
                         branch: "main".to_string(),
-                        scan_timestamp_utc: timestamp_now.to_string(),
+                        scan_timestamp_utc: timestamp_now.clone(),
                         component_name: name.to_string(),
                         algorithm_name: algo.to_string(),
                         primitive_type: prim.to_string(),
-                        key_size_bits: if is_pqc { 768 } else { 2048 },
+                        key_size_bits: key_bits,
                         quantum_risk: risk.to_string(),
                         is_post_quantum: is_pqc,
                         location_file: file_path,
@@ -103,7 +176,6 @@ impl CbomDatalakeEngine {
                 }
             }
         }
-
 
         // 1. PostgreSQL / TimescaleDB DDL
         let postgres_ddl = r#"
@@ -153,7 +225,12 @@ PARTITION BY toYYYYMM(scan_timestamp)
 ORDER BY (quantum_risk, repository_id, algorithm_name, scan_timestamp);
 "#.trim().to_string();
 
-        // 3. Batch INSERT SQL
+        // 3. Batch INSERT SQL (escape backslashes, NULs, and single quotes cleanly across Postgres/ClickHouse)
+        let esc_sql = |v: &str| -> String {
+            v.replace('\0', "")
+                .replace('\\', "\\\\")
+                .replace('\'', "''")
+        };
         let inserts = if records.is_empty() {
             "-- No cryptographic assets parsed from input CBOM.\n".to_string()
         } else {
@@ -161,10 +238,18 @@ ORDER BY (quantum_risk, repository_id, algorithm_name, scan_timestamp);
             for (i, r) in records.iter().enumerate() {
                 let line = format!(
                     "  ('{}', '{}', '{}', '{}', '{}', '{}', '{}', {}, '{}', {}, '{}', {}){}",
-                    r.repository_id, r.commit_hash, r.branch, r.scan_timestamp_utc,
-                    r.component_name, r.algorithm_name, r.primitive_type, r.key_size_bits,
-                    r.quantum_risk, if r.is_post_quantum { "true" } else { "false" },
-                    r.location_file, r.location_line,
+                    esc_sql(&r.repository_id),
+                    esc_sql(&r.commit_hash),
+                    esc_sql(&r.branch),
+                    esc_sql(&r.scan_timestamp_utc),
+                    esc_sql(&r.component_name),
+                    esc_sql(&r.algorithm_name),
+                    esc_sql(&r.primitive_type),
+                    r.key_size_bits,
+                    esc_sql(&r.quantum_risk),
+                    if r.is_post_quantum { 1 } else { 0 },
+                    esc_sql(&r.location_file),
+                    r.location_line,
                     if i + 1 == records.len() { ";" } else { ",\n" }
                 );
                 s.push_str(&line);
@@ -172,9 +257,9 @@ ORDER BY (quantum_risk, repository_id, algorithm_name, scan_timestamp);
             s
         };
 
-        // 4. Fleet CAS Aggregation Query
+        // 4. Fleet CAS Aggregation Query (PostgreSQL + ClickHouse variants)
         let fleet_cas_sql = r#"
--- Enterprise Fleet Cryptographic Agility Score (CAS) Aggregation
+-- PostgreSQL: Enterprise Fleet Cryptographic Agility Score (CAS) Aggregation
 SELECT
     repository_id,
     COUNT(*) AS total_assets,
@@ -184,6 +269,11 @@ FROM fleet_cbom_assets
 WHERE scan_timestamp >= NOW() - INTERVAL '30 days'
 GROUP BY repository_id
 ORDER BY cryptographic_agility_score ASC;
+
+-- ClickHouse: Enterprise Fleet CAS Aggregation (UInt8 / INTERVAL 30 DAY)
+-- SELECT repository_id, count() AS total_assets, sum(is_post_quantum) AS pqc_assets_count,
+--        round((sum(is_post_quantum) * 100.0) / count(), 2) AS cryptographic_agility_score
+-- FROM fleet_cbom_assets WHERE scan_timestamp >= now() - INTERVAL 30 DAY GROUP BY repository_id;
 "#.trim().to_string();
 
         // 5. Historical Downgrade Regression Query
@@ -200,7 +290,7 @@ WITH ranked_scans AS (
 )
 SELECT *
 FROM ranked_scans
-WHERE prev_is_pqc = true AND is_post_quantum = false
+WHERE prev_is_pqc AND NOT is_post_quantum
 ORDER BY scan_timestamp DESC;
 "#.trim().to_string();
 
@@ -209,8 +299,8 @@ ORDER BY scan_timestamp DESC;
 -- NSA CNSA 2.0 Compliance Timeline Verification
 SELECT
     repository_id,
-    SUM(CASE WHEN algorithm_name IN ('RSA-2048', 'RSA-3072', 'ECDSA-P256', 'ECDH-P256') THEN 1 ELSE 0 END) AS legacy_cnsa1_assets,
-    SUM(CASE WHEN algorithm_name IN ('ML-KEM-768', 'ML-KEM-1024', 'ML-DSA-65', 'ML-DSA-87', 'LMS', 'XMSS') THEN 1 ELSE 0 END) AS compliant_cnsa2_assets
+    SUM(CASE WHEN quantum_risk = 'VULNERABLE_SHOR' THEN 1 ELSE 0 END) AS legacy_cnsa1_assets,
+    SUM(CASE WHEN quantum_risk = 'QUANTUM_RESISTANT' THEN 1 ELSE 0 END) AS compliant_cnsa2_assets
 FROM fleet_cbom_assets
 GROUP BY repository_id;
 "#.trim().to_string();

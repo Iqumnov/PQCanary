@@ -25,7 +25,8 @@ PQCanary detects quantum-vulnerable cryptographic algorithms (RSA, ECC, Diffie-H
 ```lua
 {
   "Iqumnov/PQCanary",
-  config = function()
+  config = function(plugin)
+    vim.opt.rtp:append(plugin.dir .. "/extensions/neovim")
     require("pqcanary").setup({
       enable_realtime = true,
       debounce_ms = 200,
@@ -40,6 +41,7 @@ PQCanary detects quantum-vulnerable cryptographic algorithms (RSA, ECC, Diffie-H
 ```lua
 use {
   "Iqumnov/PQCanary",
+  rtp = "extensions/neovim",
   config = function()
     require("pqcanary").setup()
   end
@@ -48,7 +50,7 @@ use {
 
 ### [vim-plug](https://github.com/junegunn/vim-plug) (Vim & Neovim)
 ```vim
-Plug 'Iqumnov/PQCanary'
+Plug 'Iqumnov/PQCanary', { 'rtp': 'extensions/neovim' }
 ```
 
 ---

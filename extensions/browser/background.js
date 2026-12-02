@@ -7,6 +7,7 @@
 chrome.runtime.onInstalled.addListener(() => {
   chrome.storage.local.set({
     pqcanaryServerUrl: "http://localhost:3000",
+    pqcanaryMeshUrl: "http://localhost:8080",
     minSeverity: "LOW",
     autoScan: true
   });
@@ -39,8 +40,8 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
             return;
           }
 
-          const hasClassical = (response.webCryptoAlgos && response.webCryptoAlgos.some(a => /rsa|ec/i.test(a))) ||
-                               (response.librarySignatures && response.librarySignatures.some(s => s.includes("Classical")));
+          const hasClassical = (response.webCryptoAlgos && response.webCryptoAlgos.some(a => /\b(?:rsa|ecdsa|ecdh|ed25519|x25519|curve25519|p-256|p-384|p-521|md5|sha-?1|des|3des|rc4|aes-?128)\b/i.test(a))) ||
+                               (response.librarySignatures && response.librarySignatures.some(s => s.includes("Classical") || s.includes("SJCL")));
           if (hasClassical) {
             chrome.action.setBadgeText({ tabId, text: "C" });
             chrome.action.setBadgeBackgroundColor({ tabId, color: "#F97316" });
@@ -98,10 +99,22 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 });
 
 // --- PQMesh Fleet Synchronization Bus Client ---
-const MESH_API_BASE = "http://localhost:8080";
+const DEFAULT_MESH_API_BASE = "http://localhost:8080";
 let browserScansCount = 0;
 let browserFindingsCount = 0;
 let lastAuditedContext = "Active Browser Tab";
+
+async function getMeshApiBase() {
+  try {
+    const stored = await chrome.storage.local.get(["pqcanaryMeshUrl"]);
+    if (stored && stored.pqcanaryMeshUrl) {
+      return String(stored.pqcanaryMeshUrl).replace(/\/+$/, "");
+    }
+  } catch {
+    // Ignore storage read error
+  }
+  return DEFAULT_MESH_API_BASE;
+}
 
 function getBrowserNodeId() {
   const idStr = chrome.runtime.id ? chrome.runtime.id.substring(0, 8) : "chrome";
@@ -123,7 +136,8 @@ async function registerWithPQMesh(contextUrl) {
   };
 
   try {
-    await fetch(`${MESH_API_BASE}/mesh/register`, {
+    const meshBase = await getMeshApiBase();
+    await fetch(`${meshBase}/mesh/register`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -143,7 +157,8 @@ async function broadcastMeshEvent(title, details, severity = "INFO") {
   };
 
   try {
-    await fetch(`${MESH_API_BASE}/mesh/event`, {
+    const meshBase = await getMeshApiBase();
+    await fetch(`${meshBase}/mesh/event`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),

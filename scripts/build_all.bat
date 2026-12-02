@@ -24,7 +24,7 @@ call scripts\build_wasm.bat
 echo.
 echo [3/5] Building SolidStart Web UI Frontend...
 cd web
-call npm run build
+call pnpm run build
 if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] Failed to compile web application!
     cd ..
@@ -36,7 +36,7 @@ echo [✓] Web distribution generated at web\.output\public
 echo.
 echo [4/5] Building Tauri Desktop Application (MSI & NSIS EXE)...
 cd web
-call npm run tauri:build
+call pnpm dlx @tauri-apps/cli build
 if %ERRORLEVEL% NEQ 0 (
     echo [!] Tauri desktop installer build finished with code %ERRORLEVEL%.
 ) else (

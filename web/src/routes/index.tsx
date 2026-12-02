@@ -943,9 +943,8 @@ export default function Home() {
   // Dedicated Persistence Key
   const STORAGE_KEY = "pqcanary_app_state_v1";
 
-  // Landing Page Initial State:
-  // - First time a person joins (no previous session in localStorage): landing page is the first page.
-  // - Any subsequent visit or refresh: remember wherever the person was!
+  // Initialize SSR-safe defaults so server & client match on initial hydration;
+  // saved localStorage/matchMedia state is applied cleanly in onMount.
   const getInitialShowLandingPage = (): boolean => {
     if (typeof window === "undefined") return true;
     try {
@@ -963,14 +962,12 @@ export default function Home() {
     return true;
   };
 
-  const initialShowLanding = getInitialShowLandingPage();
-  const [showLandingPage, setShowLandingPage] = createSignal<boolean>(initialShowLanding);
-  const [isLandingMounted, setIsLandingMounted] = createSignal<boolean>(initialShowLanding);
-  const [isLandingExpanded, setIsLandingExpanded] = createSignal<boolean>(initialShowLanding);
-  const [isScannerMounted, setIsScannerMounted] = createSignal<boolean>(!initialShowLanding);
+  const [showLandingPage, setShowLandingPage] = createSignal<boolean>(true);
+  const [isLandingMounted, setIsLandingMounted] = createSignal<boolean>(true);
+  const [isLandingExpanded, setIsLandingExpanded] = createSignal<boolean>(true);
+  const [isScannerMounted, setIsScannerMounted] = createSignal<boolean>(false);
   let landingTransitionTimer: any = null;
 
-  // Dark Mode Signal: defaults to user's OS preference if not previously configured
   const getInitialDarkMode = (): boolean => {
     if (typeof window === "undefined") return false;
     try {
@@ -988,7 +985,7 @@ export default function Home() {
     return false;
   };
 
-  const [isDarkMode, setIsDarkMode] = createSignal<boolean>(getInitialDarkMode());
+  const [isDarkMode, setIsDarkMode] = createSignal<boolean>(false);
 
   const closeLandingPage = () => {
     clearTimeout(landingTransitionTimer);
@@ -1395,7 +1392,7 @@ export default function Home() {
         hasVisited: true,
         showLandingPage: showLandingPage(),
 
-        scrollPosition: window.scrollY || 0,
+        scrollPosition: mainScrollRef ? mainScrollRef.scrollTop : (window.scrollY || 0),
         settingsScrollTop: settingsScrollRef ? settingsScrollRef.scrollTop : 0,
         rulesScrollTop: rulesScrollRef ? rulesScrollRef.scrollTop : 0,
         meshScrollTop: meshScrollRef ? meshScrollRef.scrollTop : 0,
@@ -1497,11 +1494,7 @@ export default function Home() {
     }
   });
 
-  const [heroPaddingTop, setHeroPaddingTop] = createSignal(
-    typeof window !== "undefined"
-      ? Math.max(20, Math.round((window.innerHeight / 2) - 152 - 40 - 32))
-      : 180
-  );
+  const [heroPaddingTop, setHeroPaddingTop] = createSignal(180);
 
   const calculateHeroPaddingTop = () => {
     if (typeof window === "undefined") return 180;
@@ -1677,6 +1670,7 @@ export default function Home() {
           // Restore window scroll position seamlessly
           if (typeof saved.scrollPosition === "number" && saved.scrollPosition > 0) {
             setTimeout(() => {
+              if (mainScrollRef) mainScrollRef.scrollTop = saved.scrollPosition;
               window.scrollTo({ top: saved.scrollPosition, behavior: "instant" });
               if (mainLenis) mainLenis.scrollTo(saved.scrollPosition, { immediate: true });
             }, 60);
@@ -1724,6 +1718,9 @@ export default function Home() {
           setIsScannerMounted(!targetLanding);
         } else {
           // Absolute first visit
+          const initDark = getInitialDarkMode();
+          setIsDarkMode(initDark);
+          updateFaviconForTheme(initDark);
           setShowLandingPage(true);
           setIsLandingMounted(true);
           setIsLandingExpanded(true);
@@ -1731,6 +1728,24 @@ export default function Home() {
           if (textareaRef) {
             textareaRef.focus({ preventScroll: true });
           }
+        }
+
+        // Apply URL query parameters (?url=..., ?action=audit, ?tab=rules)
+        const queryParams = new URLSearchParams(window.location.search);
+        const qTab = queryParams.get("tab");
+        const qUrl = queryParams.get("url");
+        const qAction = queryParams.get("action");
+        if (qTab && ["settings", "rules", "mesh"].includes(qTab)) {
+          setActiveSidebarTab(qTab as "settings" | "rules" | "mesh");
+          setIsSidebarOpen(true);
+        }
+        if (qUrl && qUrl.trim().length > 0) {
+          closeLandingPage();
+          setUniversalInput(qUrl.trim());
+          autoResizeTextarea();
+          setTimeout(() => { void runUnifiedAudit(); }, 40);
+        } else if (qAction === "audit") {
+          closeLandingPage();
         }
 
         // Guarantee burger menu button visibility and pointer events are strictly in sync
@@ -1760,6 +1775,7 @@ export default function Home() {
       (window as any).__PQCANARY_API_URL__ = apiUrl();
       (window as any).__PQCANARY_API_TOKEN__ = apiToken();
       setWindowWidth(window.innerWidth);
+      setHeroPaddingTop(calculateHeroPaddingTop());
     }
 
     const handleScroll = () => {
@@ -1768,6 +1784,7 @@ export default function Home() {
     };
     const handleResize = () => {
       setWindowWidth(window.innerWidth);
+      setHeroPaddingTop(calculateHeroPaddingTop());
       updateMetrics();
       autoResizeTextarea();
     };
@@ -2072,34 +2089,40 @@ export default function Home() {
     if (!t) return "Empty";
 
     if (
-      t.includes("github.com") || t.includes("gitlab.com") || t.includes("bitbucket.org") ||
-      t.endsWith(".git") || t.startsWith("git@")
-    ) {
-      return "Git Repository (GitHub / GitLab / Bitbucket)";
-    }
-
-    if (
-      t.includes("resource \"aws_kms_key\"") || t.includes("aws_kms") || t.includes("azurerm_key_vault") ||
+      t.includes('resource "aws_kms_key"') || t.includes("aws_kms") || t.includes("azurerm_key_vault") ||
       t.includes("google_kms_crypto_key") || t.toLowerCase() === "kms" || t.toLowerCase() === "cloud-kms" ||
-      t.includes("\"KeyMetadata\"") || t.includes("\"KeySpec\"") || t.toLowerCase().startsWith("arn:aws:kms")
+      t.includes('"KeyMetadata"') || t.includes('"KeySpec"') || t.toLowerCase().startsWith("arn:aws:kms")
     ) {
       return "Cloud KMS Infrastructure";
     }
 
-    if (t.startsWith("http://") || t.startsWith("https://") || (/^[\w.-]+\.[a-zA-Z]{2,}(:\d+)?(\/.*)?$/.test(t) && !t.includes(" ") && !t.includes(";"))) {
-      return "Web Domain / Endpoint URL";
-    }
-
-    if (/^(ML-KEM|Kyber|Dilithium|Sphincs|Falcon|RSA|ECDSA|ECDH|AES|MD5|SHA1|SHA256|DES|RC4)$/i.test(t)) {
+    if (/^(ML-?KEM(-\d+)?|Kyber\d*|Dilithium\d*|ML-?DSA(-\d+)?|Sphincs\+?|SLH-?DSA(-\d+)?|Falcon(-\d+)?|FN-?DSA(-\d+)?|RSA(-?\d+)?|ECDSA|ECDH|AES(-?(128|192|256))?|MD5|SHA-?1|SHA-?256|SHA-?384|SHA-?512|SHA3(-\d+)?|DES|3DES|RC4|ChaCha20)$/i.test(t)) {
       return "Cryptographic Algorithm Name";
     }
 
     if (
       t.includes("\n") ||
-      /\b(const|let|var|function|fn|def|import|require|package|class|return|if|else|for|while|struct|type|export|public|private|crypto|new)\b/.test(t) ||
+      /\b(const|let|var|function|fn|def|import|require|package|class|return|if|else|for|while|struct|type|export|public|private|new)\b/.test(t) ||
       /[;{}()=>]/.test(t)
     ) {
       return "Source Code Snippet";
+    }
+
+    if (
+      /^https?:\/\/(github\.com|gitlab\.com|bitbucket\.org)\//i.test(t) ||
+      (/^(?:https?:\/\/|ssh:\/\/|git@)\S+\.git$/i.test(t) && !t.includes(" ")) ||
+      (t.startsWith("git@") && !t.includes(" "))
+    ) {
+      return "Git Repository (GitHub / GitLab / Bitbucket)";
+    }
+
+    if (
+      t.startsWith("http://") || t.startsWith("https://") ||
+      (/^[\w.-]+\.[a-zA-Z]{2,}(:\d+)?(\/.*)?$/.test(t) &&
+        !t.includes(" ") && !t.includes(";") &&
+        !/\.(rs|ts|tsx|js|jsx|py|go|c|cpp|h|hpp|java|cs|php|rb|swift|kt|json|yaml|yml|toml|pem|crt|key|env|rsa)$/i.test(t))
+    ) {
+      return "Web Domain / Endpoint URL";
     }
 
     if (
@@ -2263,56 +2286,16 @@ export default function Home() {
   };
 
 
-  // Master Unified Audit Execution Handler (100% Dynamic - Calls Rust Backend Core Engine)
-  const runUnifiedAudit = async () => {
-    const target = universalInput().trim();
+  const DEFAULT_SECURITY_GRADE = {
+    grade: "A+",
+    color: "#10b981",
+    status: "Post-Quantum Safe & Compliant",
+    recommendations: ["Maintain periodic AST scans and monitor NIST FIPS 203/204 updates."]
+  };
 
-    // Pressing Enter on empty field does nothing
-    if (!target) return;
+  let lastAuditConfigSignature = "";
 
-    // If input is unchanged from previous successful audit, do NOT refresh or clear screen
-    if (hasAudited() && target === lastAuditedTarget()) {
-      return;
-    }
-
-    // Multi-layer Sniffer: Check if universalInput is directly pasted or supplied report content
-    if (isReportContent(target)) {
-      try {
-        const bundle = parseReportFile(target, "Universal Input");
-        if (bundle && (bundle.findings.length > 0 || bundle.hostAuditReport || bundle.runtimeProcessReport || bundle.qrammScore)) {
-          applyImportedReportBundle(bundle, "Imported Audit Report");
-          return;
-        }
-      } catch (err: any) {
-        console.warn("Report parse attempt failed, proceeding to standard scanner:", err);
-      }
-    }
-
-    // Check if target is a remote URL pointing to a security report file
-    if ((target.startsWith("http://") || target.startsWith("https://")) && /\.(json|sarif|cbom|csv|html)$/i.test(target)) {
-      try {
-        const res = await fetch(target);
-        if (res.ok) {
-          const text = await res.text();
-          if (isReportContent(text, target)) {
-            const bundle = parseReportFile(text, target);
-            if (bundle) {
-              applyImportedReportBundle(bundle, target);
-              return;
-            }
-          }
-        }
-      } catch {
-        // Fall back to standard network probe / scanner
-      }
-    }
-
-    const auditStart = Date.now();
-    setIsScanning(true);
-    setLoadingProgressText("Running cryptographic audit...");
-    setError(null);
-    setAuditTimestamp(null);
-    setScanDurationMs(null);
+  const clearAllEngineReports = () => {
     setScanResults([]);
     setConcolicResult(null);
     setSandboxReport(null);
@@ -2367,6 +2350,102 @@ export default function Home() {
     setQrngEntropyReport(null);
     setCmvpFirmwareReport(null);
     setKmipWireResult(null);
+    setBinaryReport(null);
+    setHndlReport(null);
+    setRuntimeProcessReport(null);
+  };
+
+  const filterBySeverityAndIgnore = (items: ComprehensiveFinding[]): ComprehensiveFinding[] => {
+    const ranks: Record<string, number> = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1, INFO: 0 };
+    const minRank = ranks[minSeverity()] ?? 1;
+    const ignoredRules = ignoredRulesInput().split(",").map(s => s.trim().toUpperCase()).filter(Boolean);
+    return items.filter(f => {
+      if ((ranks[f.severity] ?? 0) < minRank) return false;
+      if (ignoredRules.length === 0) return true;
+      const rid = (f.rule_id || "").toUpperCase();
+      const pname = (f.pattern_name || "").toUpperCase();
+      return !ignoredRules.some(rule => {
+        if (rule.endsWith("*")) {
+          const prefix = rule.slice(0, -1);
+          return (Boolean(rid) && rid.startsWith(prefix)) || (Boolean(pname) && pname.startsWith(prefix));
+        }
+        return rid === rule || pname === rule;
+      });
+    });
+  };
+
+  const copyTextSafe = (text: string, setCopied?: (v: boolean) => void) => {
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      navigator.clipboard.writeText(text).then(() => {
+        if (setCopied) {
+          setCopied(true);
+          setTimeout(() => setCopied(false), 2000);
+        }
+      }).catch(() => {});
+    }
+  };
+
+  // Master Unified Audit Execution Handler (100% Dynamic - Calls Rust Backend Core Engine)
+  const runUnifiedAudit = async () => {
+    const target = universalInput().trim();
+
+    // Pressing Enter on empty field does nothing
+    if (!target) return;
+
+    const currentConfigSignature = JSON.stringify({
+      minSeverity: minSeverity(),
+      ignoredRules: ignoredRulesInput(),
+      apiUrl: apiUrl(),
+      qpuNumQubits: qpuNumQubits(),
+      qpuTargetBitstring: qpuTargetBitstring(),
+      thermoTempKelvin: thermoTempKelvin(),
+      z3TimeoutSec: z3TimeoutSec()
+    });
+
+    // If input and solver configuration are unchanged from previous successful audit, do NOT refresh or clear screen
+    if (hasAudited() && target === lastAuditedTarget() && currentConfigSignature === lastAuditConfigSignature) {
+      return;
+    }
+
+    // Multi-layer Sniffer: Check if universalInput is directly pasted or supplied report content
+    if (isReportContent(target)) {
+      try {
+        const bundle = parseReportFile(target, "Universal Input");
+        if (bundle && (bundle.findings.length > 0 || bundle.hostAuditReport || bundle.runtimeProcessReport || bundle.qrammScore)) {
+          applyImportedReportBundle(bundle, "Imported Audit Report");
+          return;
+        }
+      } catch (err: any) {
+        console.warn("Report parse attempt failed, proceeding to standard scanner:", err);
+      }
+    }
+
+    // Check if target is a remote URL pointing to a security report file
+    if ((target.startsWith("http://") || target.startsWith("https://")) && /\.(json|sarif|cbom|csv|html)$/i.test(target)) {
+      try {
+        const res = await fetch(target);
+        if (res.ok) {
+          const text = await res.text();
+          if (isReportContent(text, target)) {
+            const bundle = parseReportFile(text, target);
+            if (bundle) {
+              applyImportedReportBundle(bundle, target);
+              return;
+            }
+          }
+        }
+      } catch {
+        // Fall back to standard network probe / scanner
+      }
+    }
+
+    const auditStart = Date.now();
+    setIsScanning(true);
+    setLoadingProgressText("Running cryptographic audit...");
+    setError(null);
+    setAuditTimestamp(null);
+    setScanDurationMs(null);
+    clearAllEngineReports();
 
     (window as any).__PQCANARY_API_URL__ = apiUrl();
 
@@ -2375,6 +2454,8 @@ export default function Home() {
       try {
         const rep = await auditHostCryptography();
         setHostAuditReport(rep);
+        setLastAuditedTarget(target);
+        lastAuditConfigSignature = currentConfigSignature;
         setHasAudited(true);
         setIsScanning(false);
         setLoadingProgressText("");
@@ -2400,23 +2481,37 @@ export default function Home() {
     if (
       target.toLowerCase() === "kms" || target.toLowerCase() === "cloud-kms" || target.toLowerCase() === "audit-kms" ||
       target.includes("resource \"aws_kms_key\"") || target.includes("aws_kms") || target.includes("azurerm_key_vault") ||
-      target.includes("google_kms_crypto_key") || target.includes("\"KeyMetadata\"") || target.includes("\"KeySpec\"")
+      target.includes("google_kms_crypto_key") || target.includes("\"KeyMetadata\"") || target.includes("\"KeySpec\"") ||
+      target.toLowerCase().startsWith("arn:aws:kms")
     ) {
       try {
         const rep = await auditCloudKms(target);
         setCloudKmsReport(rep);
+        setLastAuditedTarget(target);
+        lastAuditConfigSignature = currentConfigSignature;
         setHasAudited(true);
         setIsScanning(false);
         setLoadingProgressText("");
         setDetectedTypeLabel("Cloud KMS Infrastructure");
-        const isSafe = rep.vulnerable_count === 0;
+        const allCnsa = rep.total_keys_inspected > 0 && rep.keys.every(k => k.cnsa_2_compliant);
+        const isSafe = rep.vulnerable_count === 0 && allCnsa;
+        const isPartial = rep.vulnerable_count === 0 && !isSafe && rep.total_keys_inspected > 0;
+        const nonCnsaCount = rep.keys.filter(k => !k.cnsa_2_compliant).length || 1;
         setSecurityGrade({
-          grade: isSafe ? "A+" : "C",
-          color: isSafe ? "#10b981" : "#ef4444",
-          status: isSafe ? "PASS: Cloud KMS Infrastructure CNSA 2.0 Compliant" : `WARNING: ${rep.vulnerable_count} Vulnerable Asymmetric Cloud Key(s)`,
+          grade: isSafe ? "A+" : isPartial ? "B" : rep.total_keys_inspected === 0 ? "B" : "C",
+          color: isSafe ? "#10b981" : isPartial || rep.total_keys_inspected === 0 ? "#f59e0b" : "#ef4444",
+          status: isSafe
+            ? "PASS: Cloud KMS Infrastructure CNSA 2.0 Compliant"
+            : isPartial
+              ? `WARNING: ${nonCnsaCount} Symmetric/Hybrid Key(s) Below CNSA 2.0 (256-bit) Floor`
+              : rep.total_keys_inspected === 0
+                ? "INFO: No Cloud KMS Key Definitions Parsed"
+                : `WARNING: ${rep.vulnerable_count} Vulnerable Asymmetric Cloud Key(s)`,
           recommendations: isSafe
             ? ["Cloud key definitions adhere to post-quantum key rotation standards."]
-            : ["Migrate asymmetric signing/wrapping keys to hybrid or NIST FIPS 204 structures (ML-DSA-65)."]
+            : isPartial
+              ? ["Upgrade AES-128 / HMAC-SHA224 / partial Cloud KMS keys to 256-bit CNSA 2.0 equivalents (AES_256 / HMAC_256+)."]
+              : ["Migrate asymmetric signing/wrapping keys to hybrid or NIST FIPS 204 structures (ML-DSA-65)."]
         });
         setAuditTimestamp(new Date().toUTCString());
         setScanDurationMs(Date.now() - auditStart);
@@ -2433,50 +2528,86 @@ export default function Home() {
     setDetectedTypeLabel(inputKind);
 
     let fetchedFindings: ComprehensiveFinding[] = [];
+    let actionableFilteredFindings: ComprehensiveFinding[] = [];
     const tasks: Promise<unknown>[] = [];
+    const finishAudit = () => {
+      setLastAuditedTarget(target);
+      lastAuditConfigSignature = currentConfigSignature;
+      setHasAudited(true);
+      setIsScanning(false);
+      setLoadingProgressText("");
+      setAuditTimestamp(new Date().toUTCString());
+      setScanDurationMs(Date.now() - auditStart);
+    };
 
     // Branch A: Cryptographic Algorithm Name Mode
     if (inputKind === "Cryptographic Algorithm Name") {
-      if (enableClassification() || enableHottProof()) {
+      clearAllEngineReports();
+      setScanResults([]);
+      if (enableClassification()) {
         tasks.push(
           classifyAlgorithm(target)
             .then((res) => setClassificationRes(res))
             .catch(() => { })
         );
+      }
+      if (enableHottProof()) {
         tasks.push(
           exportHottProof(target)
             .then((proof) => setLeanProof(proof))
             .catch(() => { })
         );
       }
-      // Dynamically compute grade: PQ-safe algorithms get A+, vulnerable ones get C
-      const isKnownSafe = /^(ML-KEM|Kyber|Dilithium|Sphincs|Falcon|AES|ChaCha20|SHA256|SHA-256|SHA3)/i.test(target);
+      tasks.push(
+        evaluateHndlRisk(migrationYears(), shelfLifeYears(), crqcHorizonYears())
+          .then((rep) => setHndlReport(rep))
+          .catch(() => { })
+      );
+      tasks.push(
+        analyzePqcMtu(target, mtuPacketSize())
+          .then((res) => setMtuResult(res))
+          .catch(() => { })
+      );
+      if (enableThermo()) {
+        tasks.push(
+          testThermodynamics(thermoTempKelvin())
+            .then((res) => setThermoReport(res))
+            .catch(() => { })
+        );
+      }
+      // Dynamically compute grade: PQ-safe algorithms get A+, vulnerable ones get C (AES-128/AES-192 do NOT reach 128-bit PQ security)
+      const isStandardNistSafe = /^(ML-KEM|SLH-?DSA|ML-?DSA|FN-?DSA|AES-?256(?:-|$)|ChaCha20|SHA-?256|SHA-?384|SHA-?512|SHA3)/i.test(target);
+      const isDraftOrLegacyPqc = /^(Kyber|Dilithium|Sphincs|Falcon)/i.test(target);
+      const isKnownSafe = strictNistMode() ? isStandardNistSafe : (isStandardNistSafe || isDraftOrLegacyPqc);
       setSecurityGrade({
-        grade: isKnownSafe ? "A+" : "C",
-        color: isKnownSafe ? "#10b981" : "#f97316",
+        grade: isKnownSafe ? "A+" : isDraftOrLegacyPqc ? "B" : "C",
+        color: isKnownSafe ? "#10b981" : isDraftOrLegacyPqc ? "#f59e0b" : "#f97316",
         status: isKnownSafe
           ? `PASS: Algorithm ${target} is Post-Quantum Safe`
-          : `WARNING: Algorithm ${target} is Quantum Vulnerable`,
+          : isDraftOrLegacyPqc
+            ? `TRANSITIONAL: ${target} requires NIST FIPS 203/204/205 standardized parameter naming`
+            : `WARNING: Algorithm ${target} is Quantum Vulnerable`,
         recommendations: [
           `Target algorithm ${target} classified against NIST FIPS 203/204 standard.`,
-          isKnownSafe ? "Formal HoTT Lean 4 proof generated." : `Migrate from ${target} to a NIST FIPS 203/204 compliant algorithm (ML-KEM-768, ML-DSA-65).`
+          isKnownSafe
+            ? "Formal HoTT Lean 4 proof generated."
+            : isDraftOrLegacyPqc
+              ? `Adopt finalized NIST parameter naming (ML-KEM / ML-DSA / SLH-DSA / FN-DSA) in strict NIST enforcement mode.`
+              : `Migrate from ${target} to a NIST FIPS 203/204 compliant algorithm (ML-KEM-768, ML-DSA-65).`
         ]
       });
+      await Promise.allSettled(tasks);
+      finishAudit();
+      return;
     }
     // Branch B: Code Snippet Mode
     else if (inputKind === "Source Code Snippet") {
+      clearAllEngineReports();
       const snippetFindings = scanFilesClientSide([{ path: "snippet.js", content: target }]);
-      const ranks: Record<string, number> = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1, INFO: 0 };
-      const minRank = ranks[minSeverity()] ?? 1;
-      let filteredSnippetFindings = snippetFindings.filter(r => (ranks[r.severity] ?? 0) >= minRank);
-
-      // Apply suppressed rule IDs if configured
-      const ignoredRules = ignoredRulesInput().split(",").map(s => s.trim().toUpperCase()).filter(Boolean);
-      if (ignoredRules.length > 0) {
-        filteredSnippetFindings = filteredSnippetFindings.filter(f => !ignoredRules.includes((f.rule_id || "").toUpperCase()));
-      }
+      const filteredSnippetFindings = filterBySeverityAndIgnore(snippetFindings);
       setScanResults(filteredSnippetFindings);
       fetchedFindings = filteredSnippetFindings;
+      actionableFilteredFindings = filteredSnippetFindings;
 
       tasks.push(
         calculateQramm(filteredSnippetFindings)
@@ -2508,11 +2639,27 @@ export default function Home() {
 
       if (enableCbom()) {
         tasks.push(
+          exportCbom(filteredSnippetFindings, "snippet.js")
+            .then((res) => {
+              setCbomJson(res);
+              setCbomAttestEnvelope(
+                attestCbomProvenanceClient(res, "snippet.js", "matvei@iqumnov.com")
+              );
+            })
+            .catch(() => { })
+        );
+        tasks.push(
           auditCbomPolicy(filteredSnippetFindings, "snippet.js")
             .then((res) => setCbomPolicyReport(res))
             .catch(() => { })
         );
       }
+
+      tasks.push(
+        Promise.resolve(auditCryptoAgilityClient(target, "snippet.js"))
+          .then((res) => setAgilityResult(res))
+          .catch(() => { })
+      );
 
       if (enableSandbox() && /malloc|free|alloc|pointer|unsafe|memcpy|strcpy/i.test(target)) {
         tasks.push(
@@ -2522,13 +2669,66 @@ export default function Home() {
         );
       }
 
+      if (enableThermo()) {
+        tasks.push(
+          testThermodynamics(thermoTempKelvin())
+            .then((res) => setThermoReport(res))
+            .catch(() => { })
+        );
+      }
+
+      if (target.includes("-----BEGIN CERTIFICATE-----") || target.includes("-----BEGIN X509 CERTIFICATE-----")) {
+        tasks.push(
+          Promise.resolve(validateCompositeCertClient("snippet.pem", target))
+            .then((res) => setCompositeCertReport(res))
+            .catch(() => { })
+        );
+      }
+      if (/\b(lms|xmss|hss|ots_index|merkle_tree)\b/i.test(target)) {
+        tasks.push(
+          Promise.resolve(auditHbsStateClient("snippet.rs", target))
+            .then((res) => setHbsReport(res))
+            .catch(() => { })
+        );
+      }
+      if (/(\[Interface\]|\[Peer\]|PresharedKey|ike\s*=|esp\s*=|tls-groups)/i.test(target)) {
+        tasks.push(
+          Promise.resolve(auditVpnConfigClient("vpn.conf", target))
+            .then((res) => setVpnReport(res))
+            .catch(() => { })
+        );
+      }
+      if (/(@Entity|@Column|CREATE\s+TABLE|AWS_KMS|EnvelopeKey)/i.test(target)) {
+        tasks.push(
+          Promise.resolve(auditDbEnvelopeClient("schema.sql", target))
+            .then((res) => setDbEnvelopePlan(res))
+            .catch(() => { })
+        );
+      }
+      if (/(\[libdefaults\]|pkinit_|enctypes|krb5)/i.test(target)) {
+        tasks.push(
+          Promise.resolve(auditKerberosPkinitClient("krb5.conf", target))
+            .then((res) => setKerberosReport(res))
+            .catch(() => { })
+        );
+      }
+      if (enableFfiTaint() && /\b(dlopen|dlsym|EVP_PKEY|RSA_generate_key|PKCS11|C_GetMechanismList)\b/.test(target)) {
+        tasks.push(
+          Promise.resolve(auditDynamicSymbolsClient("snippet.c", target))
+            .then((res) => setDynamicSymbolsReport(res))
+            .catch(() => { })
+        );
+      }
+
       const algoInSnippet = extractAlgorithmName(target, filteredSnippetFindings);
-      if (algoInSnippet && (enableClassification() || enableHottProof())) {
+      if (algoInSnippet && enableClassification()) {
         tasks.push(
           classifyAlgorithm(algoInSnippet)
             .then((res) => setClassificationRes(res))
             .catch(() => { })
         );
+      }
+      if (algoInSnippet && enableHottProof()) {
         tasks.push(
           exportHottProof(algoInSnippet)
             .then((proof) => setLeanProof(proof))
@@ -2540,7 +2740,9 @@ export default function Home() {
         setSecurityGrade(calculateGradeFromFindings("Source Code Snippet", filteredSnippetFindings, true));
       } else {
         const hasUnsafePattern = /md5|sha1|des|rc4|math\.random|ecb|jwt/i.test(target);
-        const isDetectedAlgoUnsafe = algoInSnippet ? !/^(ML-KEM|Kyber|Dilithium|Sphincs|Falcon|AES|ChaCha20|SHA256|SHA-256|SHA3)/i.test(algoInSnippet) : false;
+        const isStdSafe = /^(ML-KEM|SLH-?DSA|ML-?DSA|FN-?DSA|AES-?256(?:-|$)|ChaCha20|SHA256|SHA-256|SHA-?384|SHA-?512|SHA3)/i;
+        const isAnySafe = /^(ML-KEM|Kyber|Dilithium|SLH-?DSA|ML-?DSA|FN-?DSA|Sphincs|Falcon|AES-?256(?:-|$)|ChaCha20|SHA256|SHA-256|SHA-?384|SHA-?512|SHA3)/i;
+        const isDetectedAlgoUnsafe = algoInSnippet ? !(strictNistMode() ? isStdSafe : isAnySafe).test(algoInSnippet) : false;
         const hasUnsafe = hasUnsafePattern || isDetectedAlgoUnsafe;
         const hasCryptoKeywords = /\b(crypto|cipher|encrypt|decrypt|sign|verify|hash|key|digest|rsa|aes|des|rc4|sha|md5|hmac|ecc|ecdsa|ecdh|curve|kyber|dilithium|ml-kem|ml-dsa|sphincs|falcon|kdf)\b/i.test(target);
 
@@ -2575,9 +2777,14 @@ export default function Home() {
           });
         }
       }
+
+      await Promise.allSettled(tasks);
+      finishAudit();
+      return;
     }
     // Branch C: Arbitrary Text Input Mode (Gibberish, single non-code words, random strings)
     else if (inputKind === "Arbitrary Text Input") {
+      clearAllEngineReports();
       setScanResults([]);
       setSecurityGrade({
         grade: "N/A",
@@ -2588,6 +2795,8 @@ export default function Home() {
           "Paste source code, specify a local project directory, or enter a remote repository URL to perform post-quantum security analysis."
         ]
       });
+      finishAudit();
+      return;
     }
     // Branch D: Path / Git Repo / Web Domain URL Mode — Invokes Real Rust Backend Scanner Engine!
     else {
@@ -2597,24 +2806,33 @@ export default function Home() {
           // Execute real live Rust scanner engine (network GET for domains, Git clone for repos, AST for paths)
           fetchedFindings = await executeNativeScan(target);
 
-          // Apply suppressed rule IDs if configured
-          const ignoredRules = ignoredRulesInput().split(",").map(s => s.trim().toUpperCase()).filter(Boolean);
-          if (ignoredRules.length > 0) {
-            fetchedFindings = fetchedFindings.filter(f => !ignoredRules.includes((f.rule_id || "").toUpperCase()));
-          }
-
-          const ranks: Record<string, number> = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1, INFO: 0 };
-          const minRank = ranks[minSeverity()] ?? 1;
-
-          // Extract live Relativistic Light-Cone & Pulsar Clock finding directly from Rust backend response
-          const pulsarFinding = fetchedFindings.find(f => f.vulnerability_class === "Relativistic Light-Cone & Pulsar Clock");
-          if (pulsarFinding) {
+          // Extract live Optical-Fiber RTT Telemetry finding directly from Rust backend response
+          const pulsarFinding = fetchedFindings.find(f =>
+            f.vulnerability_class === "Relativistic Optical-Fiber RTT Telemetry" ||
+            f.vulnerability_class === "Relativistic Light-Cone & Pulsar Clock"
+          );
+          if (pulsarFinding && (enableRelativistic() || enablePulsarClock())) {
             setRelativityPulsarReport(pulsarFinding.description);
           }
 
-          // Filter security findings for diagnostics card
-          const actionableFindings = fetchedFindings.filter(f => f.vulnerability_class !== "Relativistic Light-Cone & Pulsar Clock");
-          const filtered = actionableFindings.filter(r => (ranks[r.severity] ?? 0) >= minRank);
+          // Filter security findings (severity + ignored rule IDs/pattern names, excluding telemetry notice and disabled engines)
+          const actionableFindings = fetchedFindings.filter(f => {
+            if (
+              f.vulnerability_class === "Relativistic Optical-Fiber RTT Telemetry" ||
+              f.vulnerability_class === "Relativistic Light-Cone & Pulsar Clock"
+            ) {
+              return false;
+            }
+            if (!enableDpa() && (f.rule_id === "PQC-DPA-SCA-001" || f.vulnerability_class.includes("DPA"))) {
+              return false;
+            }
+            if (!enableFfiTaint() && (f.rule_id?.startsWith("PQC-FFI-") || f.vulnerability_class.includes("FFI"))) {
+              return false;
+            }
+            return true;
+          });
+          const filtered = filterBySeverityAndIgnore(actionableFindings);
+          actionableFilteredFindings = filtered;
           setScanResults(filtered);
 
           // Calculate grade 100% dynamically from actual Rust scanner findings
@@ -2628,9 +2846,9 @@ export default function Home() {
         }
       }
 
-      // Compute QRAMM readiness score
+      // Compute QRAMM readiness score using filtered actionable findings
       tasks.push(
-        calculateQramm(fetchedFindings)
+        calculateQramm(actionableFilteredFindings)
           .then((q) => setQrammScore(q))
           .catch(() => { })
       );
@@ -2652,13 +2870,15 @@ export default function Home() {
         );
       }
 
-      const detectedAlgo = extractAlgorithmName(target, fetchedFindings);
-      if (detectedAlgo && (enableClassification() || enableHottProof())) {
+      const detectedAlgo = extractAlgorithmName(target, actionableFilteredFindings);
+      if (detectedAlgo && enableClassification()) {
         tasks.push(
           classifyAlgorithm(detectedAlgo)
             .then((res) => setClassificationRes(res))
             .catch(() => { })
         );
+      }
+      if (detectedAlgo && enableHottProof()) {
         tasks.push(
           exportHottProof(detectedAlgo)
             .then((proof) => setLeanProof(proof))
@@ -2668,23 +2888,30 @@ export default function Home() {
 
       if (enableCbom()) {
         tasks.push(
-          exportCbom(fetchedFindings, target)
-            .then((res) => setCbomJson(res))
+          exportCbom(actionableFilteredFindings, target)
+            .then((res) => {
+              setCbomJson(res);
+              setCbomAttestEnvelope(
+                attestCbomProvenanceClient(res, target.slice(0, 30) || "production-cbom", "matvei@iqumnov.com")
+              );
+            })
             .catch(() => { })
         );
         tasks.push(
-          auditCbomPolicy(fetchedFindings, target)
+          auditCbomPolicy(actionableFilteredFindings, target)
             .then((res) => setCbomPolicyReport(res))
             .catch(() => { })
         );
       }
 
-      if (enablePatchGen() && fetchedFindings.length > 0) {
-        // Generate contextual patch from the actual finding description (no fake sample code)
-        const topFinding = fetchedFindings[0];
-        const contextualSnippet = `// Auto-generated from finding: ${topFinding.vulnerability_class}\n// File: ${topFinding.file_path}:L${topFinding.line_number}\n// ${topFinding.description}\n// Remediation: ${topFinding.remediation}`;
+      if (enablePatchGen() && actionableFilteredFindings.length > 0) {
+        // Generate contextual patch from actual finding snippet lines when available
+        const topFinding = actionableFilteredFindings[0];
+        const rawSnippet = topFinding.snippet
+          ? topFinding.snippet.replace(/^\s*\d+\s*>?\s*\|\s?/gm, "")
+          : `// Auto-generated from finding: ${topFinding.vulnerability_class}\n// File: ${topFinding.file_path}:L${topFinding.line_number}\n// ${topFinding.description}\n// Remediation: ${topFinding.remediation}`;
         tasks.push(
-          generatePatch(topFinding.file_path, contextualSnippet)
+          generatePatch(topFinding.file_path, rawSnippet)
             .then((diff) => { if (diff && diff !== "(no changes)") setPatchDiff(diff); })
             .catch(() => { })
         );
@@ -2692,13 +2919,11 @@ export default function Home() {
     }
 
     if (enableThermo()) {
-      if (inputKind === "Source Code Snippet" || inputKind === "Cryptographic Algorithm Name") {
-        tasks.push(
-          testThermodynamics(thermoTempKelvin())
-            .then((res) => setThermoReport(res))
-            .catch(() => { })
-        );
-      }
+      tasks.push(
+        testThermodynamics(thermoTempKelvin())
+          .then((res) => setThermoReport(res))
+          .catch(() => { })
+      );
       tasks.push(
         simulateDecoherence(100.0, 80.0, 50.0)
           .then((res) => setDecoherenceReport(res))
@@ -2754,7 +2979,7 @@ export default function Home() {
     );
 
     tasks.push(
-      auditCryptoAgilityClient(target)
+      Promise.resolve(auditCryptoAgilityClient(target))
         .then((res) => setAgilityResult(res))
         .catch(() => { })
     );
@@ -2766,7 +2991,7 @@ export default function Home() {
     );
 
     tasks.push(
-      generateMigrationRoadmap(target.slice(0, 40) || "System Audit", (typeof fetchedFindings !== 'undefined' && fetchedFindings.length > 0) ? fetchedFindings : scanResults())
+      generateMigrationRoadmap(target.slice(0, 40) || "System Audit", actionableFilteredFindings)
         .then((res) => setMigrationRoadmap(res))
         .catch(() => { })
     );
@@ -2790,7 +3015,7 @@ export default function Home() {
     );
 
     tasks.push(
-      Promise.resolve(exportOscalComplianceClient(target.slice(0, 40) || "Production Target", (typeof fetchedFindings !== 'undefined' && fetchedFindings.length > 0) ? fetchedFindings : scanResults()))
+      Promise.resolve(exportOscalComplianceClient(target.slice(0, 40) || "Production Target", actionableFilteredFindings))
         .then((res) => setOscalReport(res))
         .catch(() => { })
     );
@@ -2810,11 +3035,13 @@ export default function Home() {
         .catch(() => { })
     );
 
-    tasks.push(
-      Promise.resolve(generateAutonomousPrClient(target.slice(0, 30) || "production-repo", "main", "c0ffee12", "PQCanaryBot", (typeof fetchedFindings !== 'undefined' && fetchedFindings.length > 0) ? fetchedFindings : scanResults()))
-        .then((res) => setAutonomousPr(res))
-        .catch(() => { })
-    );
+    if (enablePrGuardrail()) {
+      tasks.push(
+        Promise.resolve(generateAutonomousPrClient(target.slice(0, 30) || "production-repo", "main", "c0ffee12", "PQCanaryBot", actionableFilteredFindings))
+          .then((res) => setAutonomousPr(res))
+          .catch(() => { })
+      );
+    }
 
     tasks.push(
       Promise.resolve(simulateQuantumDowngradeClient(target.slice(0, 40) || "gateway.internal", true))
@@ -2828,14 +3055,17 @@ export default function Home() {
         .catch(() => { })
     );
 
+    const certInputPem = target.includes("-----BEGIN CERTIFICATE-----")
+      ? target
+      : "No X.509 PEM certificate provided in audit input";
     tasks.push(
-      Promise.resolve(validateCompositeCertClient(target.slice(0, 40) || "pki.internal.corp", "-----BEGIN CERTIFICATE-----\nCOMPOSITE_ML_DSA_65_TEST_CHAIN\n-----END CERTIFICATE-----"))
+      Promise.resolve(validateCompositeCertClient(target.slice(0, 40) || "pki.internal.corp", certInputPem))
         .then((res) => setCompositeCertReport(res))
         .catch(() => { })
     );
 
     tasks.push(
-      Promise.resolve(exportOtelCryptographyClient((typeof fetchedFindings !== 'undefined' && fetchedFindings.length > 0) ? fetchedFindings : scanResults(), "pqcanary-scanner-agent", "https://otel-collector.internal:4318/v1/logs"))
+      Promise.resolve(exportOtelCryptographyClient(actionableFilteredFindings, "pqcanary-scanner-agent", "https://otel-collector.internal:4318/v1/logs"))
         .then((res) => setOtelBatch(res))
         .catch(() => { })
     );
@@ -2846,11 +3076,13 @@ export default function Home() {
         .catch(() => { })
     );
 
-    tasks.push(
-      Promise.resolve(attestCbomProvenanceClient(cbomJson() || "{\"bomFormat\":\"CycloneDX\",\"specVersion\":\"1.6\",\"components\":[]}", target.slice(0, 30) || "production-cbom", "matvei@iqumnov.com"))
-        .then((res) => setCbomAttestEnvelope(res))
-        .catch(() => { })
-    );
+    if (!enableCbom() || (inputKind !== "Local Filesystem Path" && inputKind !== "Git Repository (GitHub / GitLab / Bitbucket)" && inputKind !== "Web Domain / Endpoint URL")) {
+      tasks.push(
+        Promise.resolve(attestCbomProvenanceClient(cbomJson() || "{\"bomFormat\":\"CycloneDX\",\"specVersion\":\"1.6\",\"components\":[]}", target.slice(0, 30) || "production-cbom", "matvei@iqumnov.com"))
+          .then((res) => setCbomAttestEnvelope(res))
+          .catch(() => { })
+      );
+    }
 
     tasks.push(
       Promise.resolve(auditHbsStateClient(target.slice(0, 40) || "hbs-state.json", target))
@@ -2871,7 +3103,7 @@ export default function Home() {
     );
 
     tasks.push(
-      Promise.resolve(evaluateWatchDeltaClient(target.slice(0, 40) || "workspace", (typeof fetchedFindings !== 'undefined' && fetchedFindings.length > 0) ? fetchedFindings : scanResults()))
+      Promise.resolve(evaluateWatchDeltaClient(target.slice(0, 40) || "workspace", actionableFilteredFindings))
         .then((res) => setWatchDeltaReport(res))
         .catch(() => { })
     );
@@ -2915,11 +3147,13 @@ export default function Home() {
         .catch(() => { })
     );
 
-    tasks.push(
-      Promise.resolve(auditDynamicSymbolsClient(target.slice(0, 40) || "service.c", target))
-        .then((res) => setDynamicSymbolsReport(res))
-        .catch(() => { })
-    );
+    if (enableFfiTaint()) {
+      tasks.push(
+        Promise.resolve(auditDynamicSymbolsClient(target.slice(0, 40) || "service.c", target))
+          .then((res) => setDynamicSymbolsReport(res))
+          .catch(() => { })
+      );
+    }
 
     tasks.push(
       Promise.resolve(planPqcAcmeEnrollmentClient(target.slice(0, 40) || "api.enterprise.internal", "ML-DSA-65", "https://acme-v02.api.pqc-ca.internal/directory", "dns-01"))
@@ -2947,6 +3181,7 @@ export default function Home() {
 
     await Promise.allSettled(tasks);
     setLastAuditedTarget(target);
+    lastAuditConfigSignature = currentConfigSignature;
     setHasAudited(true);
     setIsScanning(false);
     setLoadingProgressText("");
@@ -3119,13 +3354,11 @@ export default function Home() {
       }
       const base64 = btoa(binary);
       const rep = await scanBinaryFile(file.name, (file as any).path || file.name, base64);
+      clearAllEngineReports();
       setBinaryReport(rep);
       setHasAudited(true);
       setDetectedTypeLabel(`Compiled Binary (${rep.format})`);
-
-      if (rep.findings && rep.findings.length > 0) {
-        setScanResults(prev => [...prev, ...rep.findings]);
-      }
+      setScanResults(rep.findings || []);
 
       let binGrade = "F";
       let binColor = "#ef4444";
@@ -3192,11 +3425,12 @@ export default function Home() {
     }
   };
 
-  const copyPlaybookConfig = async (content: string, index: number) => {
+  const copyPlaybookConfig = (content: string, index: number) => {
     if (typeof navigator !== "undefined" && navigator.clipboard) {
-      await navigator.clipboard.writeText(content);
-      setCopiedPlaybookIndex(index);
-      setTimeout(() => setCopiedPlaybookIndex(null), 2000);
+      navigator.clipboard.writeText(content).then(() => {
+        setCopiedPlaybookIndex(index);
+        setTimeout(() => setCopiedPlaybookIndex(null), 2000);
+      }).catch(() => {});
     }
   };
 
@@ -3238,8 +3472,12 @@ export default function Home() {
   // Universal Report Importer (restores complete audit state from any supported report format)
   const applyImportedReportBundle = (bundle: ImportedReportBundle, sourceName?: string) => {
     setError(null);
-    setScanResults(bundle.findings || []);
-    if (bundle.securityGrade) setSecurityGrade(bundle.securityGrade);
+    clearAllEngineReports();
+    const findings = bundle.findings || [];
+    setScanResults(findings);
+    setSecurityGrade(
+      bundle.securityGrade ?? calculateGradeFromFindings(bundle.target || sourceName || "Imported Audit Report", findings)
+    );
     setHostAuditReport(bundle.hostAuditReport ?? null);
     setRuntimeProcessReport(bundle.runtimeProcessReport ?? null);
     setQrammScore(bundle.qrammScore ?? null);
@@ -3264,7 +3502,7 @@ export default function Home() {
     reader.onload = async () => {
       const content = String(reader.result || "");
       try {
-        if (!hasAudited() || scanResults().length === 0) {
+        if (!hasAudited()) {
           // If no active scan exists to compare against, intelligently import and display the report!
           const bundle = parseReportFile(content, file.name);
           if (bundle) {
@@ -3406,13 +3644,15 @@ export default function Home() {
         const results = await scanFileEntries(entries, (progress) => {
           setLoadingProgressText(progress.message);
         });
-        const ranks: Record<string, number> = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1, INFO: 0 };
-        const minRank = ranks[minSeverity()] ?? 1;
-        const filtered = results.filter(r => (ranks[r.severity] ?? 0) >= minRank);
+        const filtered = filterBySeverityAndIgnore(results);
+        clearAllEngineReports();
         setScanResults(filtered);
         setSecurityGrade(calculateGradeFromFindings(`${entries.length} Selected Files`, filtered));
         setLastAuditedTarget(`${entries.length} Selected Files`);
+        lastAuditConfigSignature = "";
         setHasAudited(true);
+        setAuditTimestamp(new Date().toUTCString());
+        setScanDurationMs(0);
         if (enableCbom()) {
           exportCbom(filtered, `${entries.length} Selected Files`)
             .then((res) => setCbomJson(res))
@@ -3443,18 +3683,20 @@ export default function Home() {
       const results = await scanDirectoryWithBrowserPicker((progress) => {
         setLoadingProgressText(progress.message);
       });
-      if (!results || results.length === 0) {
-        // User cancelled picker or folder had no supported files
+      if (results === null) {
+        // User cancelled picker
         return;
       }
       setLoadingProgressText("Analyzing cryptographic findings...");
-      const ranks: Record<string, number> = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1, INFO: 0 };
-      const minRank = ranks[minSeverity()] ?? 1;
-      const filtered = results.filter(r => (ranks[r.severity] ?? 0) >= minRank);
+      const filtered = filterBySeverityAndIgnore(results);
+      clearAllEngineReports();
       setScanResults(filtered);
       setSecurityGrade(calculateGradeFromFindings("Selected Local Folder", filtered));
       setLastAuditedTarget("Browser Picked Folder");
+      lastAuditConfigSignature = "";
       setHasAudited(true);
+      setAuditTimestamp(new Date().toUTCString());
+      setScanDurationMs(0);
       if (enableCbom()) {
         exportCbom(filtered, "Selected Local Folder")
           .then((res) => setCbomJson(res))
@@ -3523,14 +3765,16 @@ export default function Home() {
           return;
         }
         setLoadingProgressText("Analyzing cryptographic findings...");
-        const ranks: Record<string, number> = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1, INFO: 0 };
-        const minRank = ranks[minSeverity()] ?? 1;
-        const filtered = outcome.findings.filter(r => (ranks[r.severity] ?? 0) >= minRank);
+        const filtered = filterBySeverityAndIgnore(outcome.findings);
+        clearAllEngineReports();
         setScanResults(filtered);
         setSecurityGrade(calculateGradeFromFindings("Dropped Project Folder", filtered));
         setLastAuditedTarget("Dropped Project Folder");
+        lastAuditConfigSignature = "";
         setDetectedTypeLabel("Dropped Project Folder");
         setHasAudited(true);
+        setAuditTimestamp(new Date().toUTCString());
+        setScanDurationMs(0);
         if (enableCbom()) {
           exportCbom(filtered, "Dropped Project Folder")
             .then((res) => setCbomJson(res))
@@ -3551,23 +3795,11 @@ export default function Home() {
   const resetAudit = () => {
     setUniversalInput("");
     setLastAuditedTarget("");
+    lastAuditConfigSignature = "";
     setHasAudited(false);
-    setScanResults([]);
     setError(null);
-    setConcolicResult(null);
-    setSandboxReport(null);
-    setCognitiveReport(null);
-    setThermoReport(null);
-    setPatchDiff(null);
-    setLeanProof(null);
-    setClassificationRes(null);
-    setCbomJson(null);
-    setQpuQasmReport(null);
-    setBioPartsReport(null);
-    setRelativityPulsarReport(null);
-    setBinaryReport(null);
-    setHndlReport(null);
-    setRuntimeProcessReport(null);
+    clearAllEngineReports();
+    setSecurityGrade(DEFAULT_SECURITY_GRADE);
     setAuditTimestamp(null);
     setScanDurationMs(null);
     setDetectedTypeLabel("Idle");
@@ -3652,7 +3884,16 @@ export default function Home() {
     triggerFileDownload(content, "CycloneDX_CBOM_1.6.json", "application/json;charset=utf-8");
   };
 
-  const downloadCbomExport = exportCbomReport;
+  const downloadCbomExport = async () => {
+    const fmt = exportFormat();
+    if (fmt === "sarif") {
+      await exportSarifReport();
+    } else if (fmt === "markdown") {
+      exportMarkdownReport();
+    } else {
+      await exportCbomReport();
+    }
+  };
 
   // Signal tracking expanded step-by-step code tutorial index in diagnostics
   const [expandedTutorialIndex, setExpandedTutorialIndex] = createSignal<number | null>(null);
@@ -3780,6 +4021,10 @@ export default function Home() {
   const themeCloudyGlassBg = () => isDarkMode()
     ? "rgba(0, 0, 0, 0.82)"
     : "rgba(255, 255, 255, 0.68)";
+  const themeCardBg = themeCloudyGlassBg;
+  const themeBorder = () => isDarkMode()
+    ? "1px solid rgba(255, 255, 255, 0.08)"
+    : "1px solid rgba(0, 0, 0, 0.08)";
 
   const themeCloudyGlassStyle = () => ({
     "background-color": themeCloudyGlassBg(),
@@ -3829,10 +4074,6 @@ export default function Home() {
         overflow: "hidden"
       }}
     >
-      <h1 style={{ position: "absolute", width: "1px", height: "1px", padding: "0", margin: "-1px", overflow: "hidden", clip: "rect(0, 0, 0, 0)", "white-space": "nowrap", border: "0" }}>
-        PQCanary Post-Quantum Cryptographic Scanner
-      </h1>
-
       {/* Comprehensive SEO Meta Tags */}
       <Title>PQCanary | Enterprise Post-Quantum Cryptographic Security Platform</Title>
       <Meta name="description" content="Universal enterprise post-quantum cryptographic security scanner, NIST FIPS 203/204 audit engine, Z3 concolic solver, Landauer thermodynamic analyzer, and CycloneDX 1.6 CBOM generator." />
@@ -3843,9 +4084,9 @@ export default function Home() {
 
       {/* Canonical Link & Favicons */}
       <Link rel="canonical" href="https://pqcanary.iqumnov.com/" />
-      <Link rel="manifest" href="/manifest.json" />
+      <Link rel="manifest" href="/manifest.webmanifest" />
       <Link rel="icon" type="image/svg+xml" href={isDarkMode() ? "/PQCanary-dark.svg" : "/PQCanary.svg"} />
-      <Link rel="alternate icon" href="/favicon.ico" />
+      <Link rel="alternate icon" type="image/png" href="/favicon.png" />
 
       {/* Open Graph Protocol (1200x630 Optimized Social Preview) */}
       <Meta property="og:type" content="website" />
@@ -5285,6 +5526,7 @@ export default function Home() {
                 <button id="btn-export-html" class="pq-export-btn" onClick={exportHtmlReport} style={{ ...themeCloudyGlassStyle(), padding: "0.38rem 0.75rem", "font-size": "0.75rem", "border-radius": "9999px", color: isDarkMode() ? "#FBBF24" : "#B45309", cursor: "pointer", "font-weight": "400" }}>HTML Report</button>
                 <button id="btn-export-pdf" class="pq-export-btn" onClick={exportPdfReport} style={{ ...themeCloudyGlassStyle(), padding: "0.38rem 0.75rem", "font-size": "0.75rem", "border-radius": "9999px", color: isDarkMode() ? "#F59E0B" : "#B45309", cursor: "pointer", "font-weight": "400" }}>PDF Report</button>
                 <button id="btn-export-markdown" class="pq-export-btn" onClick={exportMarkdownReport} style={{ ...themeCloudyGlassStyle(), padding: "0.38rem 0.75rem", "font-size": "0.75rem", "border-radius": "9999px", color: themeSubTextColor(), cursor: "pointer", "font-weight": "400" }}>Markdown</button>
+                <button id="btn-export-default" class="pq-export-btn" onClick={downloadCbomExport} title="Export using selected CBOM Export Standard in Settings" style={{ ...themeCloudyGlassStyle(), padding: "0.38rem 0.75rem", "font-size": "0.75rem", "border-radius": "9999px", color: isDarkMode() ? "#34D399" : "#047857", cursor: "pointer", "font-weight": "500" }}>Export Default ({exportFormat() === "sarif" ? "SARIF" : exportFormat() === "markdown" ? "MD" : "CBOM"})</button>
                 <button id="btn-export-cbom" class="pq-export-btn" onClick={exportCbomReport} style={{ ...themeCloudyGlassStyle(), padding: "0.38rem 0.75rem", "font-size": "0.75rem", "border-radius": "9999px", color: isDarkMode() ? "#2DD4BF" : "#0F766E", cursor: "pointer", "font-weight": "400" }}>CycloneDX CBOM</button>
                 <button id="btn-export-sarif" class="pq-export-btn" onClick={exportSarifReport} style={{ ...themeCloudyGlassStyle(), padding: "0.38rem 0.75rem", "font-size": "0.75rem", "border-radius": "9999px", color: isDarkMode() ? "#A78BFA" : "#6D28D9", cursor: "pointer", "font-weight": "400" }}>SARIF</button>
                 <button id="btn-export-csv" class="pq-export-btn" onClick={exportCsvReport} style={{ ...themeCloudyGlassStyle(), padding: "0.38rem 0.75rem", "font-size": "0.75rem", "border-radius": "9999px", color: isDarkMode() ? "#38BDF8" : "#0369A1", cursor: "pointer", "font-weight": "400" }}>CSV</button>
@@ -6079,7 +6321,7 @@ export default function Home() {
                         <div style={{ display: "flex", "justify-content": "space-between", "font-size": "0.78rem" }}>
                           <span style={{ color: themeSubTextColor() }}>Operating System: <strong style={{ color: themeTextColor() }}>{hostAuditReport()!.os_name} ({hostAuditReport()!.arch})</strong></span>
                           <span style={{ color: hostAuditReport()!.openssl_pqc_ready ? "#10b981" : "#ef4444" }}>
-                            OpenSSL: <strong>{hostAuditReport()!.openssl_version}</strong>
+                            OpenSSL: <strong>{hostAuditReport()!.openssl_detected ? (hostAuditReport()!.openssl_version || "Detected") : "Not found in PATH"}</strong>
                           </span>
                         </div>
                         <div style={{ "font-size": "0.72rem", color: themeSubTextColor() }}>
@@ -7068,6 +7310,7 @@ export default function Home() {
                 {(() => {
                   const alg = mtuAlgorithm();
                   const mtu = mtuPacketSize();
+                  const liveMtu = mtuResult();
                   let pkBytes = 1184;
                   let ctBytes = 1088;
                   if (alg === "ML-KEM-512") { pkBytes = 800; ctBytes = 768; }
@@ -7081,11 +7324,17 @@ export default function Home() {
                   else if (alg === "RSA-2048") { pkBytes = 256; ctBytes = 256; }
                   else if (alg === "X25519") { pkBytes = 32; ctBytes = 32; }
 
-                  const mss = mtu - 40;
-                  const totalWire = pkBytes + ctBytes;
-                  const packetCount = Math.max(1, Math.ceil(totalWire / mss));
-                  const dropProb = (packetCount > 1 ? (packetCount - 1) * 1.8 : 0.2).toFixed(1);
-                  const latencyMs = (packetCount > 1 ? (packetCount - 1) * 4.2 : 0).toFixed(1);
+                  const matchesLive = liveMtu && liveMtu.mtu_bytes === mtu;
+                  const mss = matchesLive ? liveMtu.max_segment_size_bytes : Math.max(64, mtu - 40);
+                  const totalWire = matchesLive ? liveMtu.full_handshake_payload_bytes : (pkBytes + ctBytes + 1200);
+                  const packetCount = matchesLive ? liveMtu.packets_required : Math.max(1, Math.ceil(totalWire / mss));
+                  const dropProbNum = matchesLive
+                    ? liveMtu.middlebox_drop_probability_percent
+                    : (packetCount > 1 ? Math.min(95, (packetCount - 1) * 1.8) : 0.2);
+                  const dropProb = dropProbNum.toFixed(1);
+                  const latencyMs = matchesLive
+                    ? ((Math.max(1, liveMtu.latency_multiplier) - 1) * 4.2).toFixed(1)
+                    : (packetCount > 1 ? ((packetCount - 1) * 4.2).toFixed(1) : "0.0");
 
                   return (
                     <div>
@@ -7122,7 +7371,7 @@ export default function Home() {
                           <For each={Array.from({ length: packetCount })}>
                             {(_, idx) => {
                               const isLast = idx() === packetCount - 1;
-                              const segBytes = isLast ? (totalWire - (idx() * mss)) : mss;
+                              const segBytes = isLast ? Math.max(1, totalWire - (idx() * mss)) : mss;
                               return (
                                 <div style={{
                                   padding: "0.5rem 0.85rem",
@@ -7301,27 +7550,27 @@ export default function Home() {
                       "border-radius": "9999px",
                       "font-size": "0.78rem",
                       "font-weight": "600",
-                      background: agilityResult()!.score >= 80 ? "rgba(16, 185, 129, 0.15)" : agilityResult()!.score >= 50 ? "rgba(245, 158, 11, 0.15)" : "rgba(239, 68, 68, 0.15)",
-                      color: agilityResult()!.score >= 80 ? "#10b981" : agilityResult()!.score >= 50 ? "#f59e0b" : "#ef4444"
+                      background: agilityResult()!.agility_score >= 80 ? "rgba(16, 185, 129, 0.15)" : agilityResult()!.agility_score >= 50 ? "rgba(245, 158, 11, 0.15)" : "rgba(239, 68, 68, 0.15)",
+                      color: agilityResult()!.agility_score >= 80 ? "#10b981" : agilityResult()!.agility_score >= 50 ? "#f59e0b" : "#ef4444"
                     }}>
-                      {agilityResult()!.verdict} ({agilityResult()!.score}/100 CAS)
+                      {agilityResult()!.agility_level} ({agilityResult()!.agility_score}/100 CAS)
                     </span>
                   </div>
 
                   <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(280px, 1fr))", gap: "1rem", "margin-bottom": "1.25rem" }}>
                     <div style={{ ...themeSidebarCardStyle(), padding: "1rem 1.15rem" }}>
                       <div style={{ "font-size": "0.75rem", color: themeSubTextColor(), "margin-bottom": "0.25rem" }}>Decoupled Factory Providers</div>
-                      <div style={{ "font-size": "1.25rem", "font-weight": "600", color: "#10b981" }}>{agilityResult()!.breakdown.decoupled_provider_count}</div>
+                      <div style={{ "font-size": "1.25rem", "font-weight": "600", color: "#10b981" }}>{agilityResult()!.agile_abstractions}</div>
                       <div style={{ "font-size": "0.7rem", color: themeSubTextColor(), "margin-top": "0.2rem" }}>Dynamic crypto factories and abstractions</div>
                     </div>
                     <div style={{ ...themeSidebarCardStyle(), padding: "1rem 1.15rem" }}>
                       <div style={{ "font-size": "0.75rem", color: themeSubTextColor(), "margin-bottom": "0.25rem" }}>Hardcoded Primitive Calls</div>
-                      <div style={{ "font-size": "1.25rem", "font-weight": "600", color: agilityResult()!.breakdown.hardcoded_primitive_count > 0 ? "#ef4444" : "#10b981" }}>{agilityResult()!.breakdown.hardcoded_primitive_count}</div>
+                      <div style={{ "font-size": "1.25rem", "font-weight": "600", color: agilityResult()!.hardcoded_calls > 0 ? "#ef4444" : "#10b981" }}>{agilityResult()!.hardcoded_calls}</div>
                       <div style={{ "font-size": "0.7rem", color: themeSubTextColor(), "margin-top": "0.2rem" }}>Static cipher instantiations lacking abstraction</div>
                     </div>
                     <div style={{ ...themeSidebarCardStyle(), padding: "1rem 1.15rem" }}>
                       <div style={{ "font-size": "0.75rem", color: themeSubTextColor(), "margin-bottom": "0.25rem" }}>Config-Driven Cipher Ratio</div>
-                      <div style={{ "font-size": "1.25rem", "font-weight": "600", color: "#38bdf8" }}>{agilityResult()!.breakdown.config_driven_ratio}%</div>
+                      <div style={{ "font-size": "1.25rem", "font-weight": "600", color: "#38bdf8" }}>{agilityResult()!.agility_score}%</div>
                       <div style={{ "font-size": "0.7rem", color: themeSubTextColor(), "margin-top": "0.2rem" }}>Externalized cryptographic configuration</div>
                     </div>
                   </div>
@@ -7337,7 +7586,7 @@ export default function Home() {
                       NIST SP 800-227 Agility Remediation Guidelines:
                     </div>
                     <div style={{ display: "flex", "flex-direction": "column", gap: "0.35rem" }}>
-                      <For each={agilityResult()!.recommendations}>
+                      <For each={agilityResult()!.migration_guidance}>
                         {(rec) => (
                           <div style={{ "font-size": "0.74rem", color: themeSubTextColor(), display: "flex", "align-items": "center", gap: "0.4rem" }}>
                             <span style={{ color: "#f59e0b" }}>&bull;</span>
@@ -7441,7 +7690,7 @@ export default function Home() {
                               ? reencryptPlaybook()!.phase2_batch_worker_script
                               : reencryptPlaybook()!.phase3_cutover_terraform;
                           if (typeof navigator !== "undefined" && navigator.clipboard) {
-                            navigator.clipboard.writeText(content);
+                            copyTextSafe(content);
                             setCopiedPlaybookText(`phase-${reencryptActivePhase()}`);
                             setTimeout(() => setCopiedPlaybookText(null), 2000);
                           }
@@ -7563,7 +7812,7 @@ export default function Home() {
                         type="button"
                         onClick={() => {
                           if (k8sRemediation()) {
-                            navigator.clipboard.writeText(k8sRemediation()!.manifest_yaml);
+                            copyTextSafe(k8sRemediation()!.manifest_yaml);
                             setCopiedK8sYaml(true);
                             setTimeout(() => setCopiedK8sYaml(false), 2000);
                           }
@@ -7832,7 +8081,7 @@ export default function Home() {
                         <button
                           type="button"
                           onClick={() => {
-                            navigator.clipboard.writeText(ebpfCProbe()!);
+                            copyTextSafe(ebpfCProbe()!);
                             setCopiedEbpfProbe(true);
                             setTimeout(() => setCopiedEbpfProbe(false), 2000);
                           }}
@@ -7929,7 +8178,7 @@ export default function Home() {
                       <button
                         type="button"
                         onClick={() => {
-                          navigator.clipboard.writeText(runtimeShimPayload()!.c_source);
+                          copyTextSafe(runtimeShimPayload()!.c_source);
                           setCopiedShimCode(true);
                           setTimeout(() => setCopiedShimCode(false), 2000);
                         }}
@@ -8007,10 +8256,22 @@ export default function Home() {
                       "border-radius": "9999px",
                       "font-size": "0.72rem",
                       "font-weight": "600",
-                      background: "rgba(16, 185, 129, 0.15)",
-                      color: isDarkMode() ? "#10b981" : "#059669"
+                      background: autonomousPr()!.quality_gate_passed
+                        ? "rgba(16, 185, 129, 0.15)"
+                        : autonomousPr()!.lean4_formal_proof.includes("Client JS fallback")
+                          ? "rgba(245, 158, 11, 0.15)"
+                          : "rgba(239, 68, 68, 0.15)",
+                      color: autonomousPr()!.quality_gate_passed
+                        ? (isDarkMode() ? "#10b981" : "#059669")
+                        : autonomousPr()!.lean4_formal_proof.includes("Client JS fallback")
+                          ? (isDarkMode() ? "#f59e0b" : "#d97706")
+                          : (isDarkMode() ? "#ef4444" : "#dc2626")
                     }}>
-                      {autonomousPr()!.quality_gate_passed ? "FORMALLY VERIFIED (LEAN 4)" : "AUDIT FAILED"}
+                      {autonomousPr()!.quality_gate_passed
+                        ? "FORMALLY VERIFIED (LEAN 4)"
+                        : autonomousPr()!.lean4_formal_proof.includes("Client JS fallback")
+                          ? "PREVIEW (CLIENT FALLBACK)"
+                          : "AUDIT FAILED"}
                     </span>
                   </div>
 
@@ -8039,7 +8300,7 @@ export default function Home() {
                         <button
                           type="button"
                           onClick={() => {
-                            navigator.clipboard.writeText(autonomousPr()!.patch_diff);
+                            copyTextSafe(autonomousPr()!.patch_diff);
                             setCopiedPrDiff(true);
                             setTimeout(() => setCopiedPrDiff(false), 2000);
                           }}
@@ -8059,7 +8320,7 @@ export default function Home() {
                         <button
                           type="button"
                           onClick={() => {
-                            navigator.clipboard.writeText(autonomousPr()!.github_api_payload_json);
+                            copyTextSafe(autonomousPr()!.github_api_payload_json);
                             setCopiedPrJson(true);
                             setTimeout(() => setCopiedPrJson(false), 2000);
                           }}
@@ -8132,19 +8393,27 @@ export default function Home() {
                         "border-radius": "9999px",
                         "font-size": "0.72rem",
                         "font-weight": "600",
-                        background: downgradeReport()!.vulnerable_count === 0 ? "rgba(16, 185, 129, 0.15)" : "rgba(239, 68, 68, 0.15)",
-                        color: downgradeReport()!.vulnerable_count === 0 ? (isDarkMode() ? "#10b981" : "#059669") : (isDarkMode() ? "#ef4444" : "#dc2626")
+                        background: downgradeReport()!.overall_quantum_downgrade_resilience.includes("OFFLINE")
+                          ? "rgba(245, 158, 11, 0.15)"
+                          : downgradeReport()!.vulnerable_count === 0
+                            ? "rgba(16, 185, 129, 0.15)"
+                            : "rgba(239, 68, 68, 0.15)",
+                        color: downgradeReport()!.overall_quantum_downgrade_resilience.includes("OFFLINE")
+                          ? (isDarkMode() ? "#f59e0b" : "#d97706")
+                          : downgradeReport()!.vulnerable_count === 0
+                            ? (isDarkMode() ? "#10b981" : "#059669")
+                            : (isDarkMode() ? "#ef4444" : "#dc2626")
                       }}>
-                        {downgradeReport()!.vulnerable_count === 0 ? "CNSA 2.0 FAIL-CLOSED COMPLIANT" : "DOWNGRADE ATTACK VULNERABLE"}
+                        {downgradeReport()!.overall_quantum_downgrade_resilience.includes("OFFLINE")
+                          ? "STRICT POLICY MODELED (OFFLINE)"
+                          : downgradeReport()!.vulnerable_count === 0
+                            ? "CNSA 2.0 FAIL-CLOSED COMPLIANT"
+                            : "DOWNGRADE ATTACK VULNERABLE"}
                       </span>
 
                       <button
                         type="button"
-                        onClick={() => {
-                          navigator.clipboard.writeText(JSON.stringify(downgradeReport(), null, 2));
-                          setCopiedDowngradeJson(true);
-                          setTimeout(() => setCopiedDowngradeJson(false), 2000);
-                        }}
+                        onClick={() => copyTextSafe(JSON.stringify(downgradeReport(), null, 2), setCopiedDowngradeJson)}
                         style={{
                           padding: "0.3rem 0.75rem",
                           "border-radius": "6px",
@@ -8267,7 +8536,7 @@ export default function Home() {
                       <button
                         type="button"
                         onClick={() => {
-                          navigator.clipboard.writeText(JSON.stringify(katReport(), null, 2));
+                          copyTextSafe(JSON.stringify(katReport(), null, 2));
                           setCopiedKatJson(true);
                           setTimeout(() => setCopiedKatJson(false), 2000);
                         }}
@@ -8390,7 +8659,7 @@ export default function Home() {
                       <button
                         type="button"
                         onClick={() => {
-                          navigator.clipboard.writeText(JSON.stringify(compositeCertReport(), null, 2));
+                          copyTextSafe(JSON.stringify(compositeCertReport(), null, 2));
                           setCopiedCompositeCertJson(true);
                           setTimeout(() => setCopiedCompositeCertJson(false), 2000);
                         }}
@@ -8512,7 +8781,7 @@ export default function Home() {
                       <button
                         type="button"
                         onClick={() => {
-                          navigator.clipboard.writeText(otelBatch()!.otlp_json);
+                          copyTextSafe(otelBatch()!.otlp_json);
                           setCopiedOtelJson(true);
                           setTimeout(() => setCopiedOtelJson(false), 2000);
                         }}
@@ -8601,10 +8870,22 @@ export default function Home() {
                       "border-radius": "9999px",
                       "font-size": "0.72rem",
                       "font-weight": "600",
-                      background: constantTimeReport()!.overall_constant_time_status === "CONSTANT_TIME_VERIFIED_DUDECT_PASS" ? "rgba(16, 185, 129, 0.15)" : "rgba(239, 68, 68, 0.15)",
-                      color: constantTimeReport()!.overall_constant_time_status === "CONSTANT_TIME_VERIFIED_DUDECT_PASS" ? (isDarkMode() ? "#10b981" : "#059669") : (isDarkMode() ? "#ef4444" : "#dc2626")
+                      background: constantTimeReport()!.overall_constant_time_status === "CONSTANT_TIME_VERIFIED_DUDECT_PASS"
+                        ? "rgba(16, 185, 129, 0.15)"
+                        : constantTimeReport()!.overall_constant_time_status.includes("UNVERIFIED")
+                          ? "rgba(245, 158, 11, 0.15)"
+                          : "rgba(239, 68, 68, 0.15)",
+                      color: constantTimeReport()!.overall_constant_time_status === "CONSTANT_TIME_VERIFIED_DUDECT_PASS"
+                        ? (isDarkMode() ? "#10b981" : "#059669")
+                        : constantTimeReport()!.overall_constant_time_status.includes("UNVERIFIED")
+                          ? (isDarkMode() ? "#f59e0b" : "#d97706")
+                          : (isDarkMode() ? "#ef4444" : "#dc2626")
                     }}>
-                      {constantTimeReport()!.overall_constant_time_status === "CONSTANT_TIME_VERIFIED_DUDECT_PASS" ? "DUDECT VERIFIED (|t| < 4.5)" : "TIMING LEAKAGE DETECTED"}
+                      {constantTimeReport()!.overall_constant_time_status === "CONSTANT_TIME_VERIFIED_DUDECT_PASS"
+                        ? "DUDECT VERIFIED (|t| < 4.5)"
+                        : constantTimeReport()!.overall_constant_time_status.includes("UNVERIFIED")
+                          ? "UNVERIFIED (REQUIRES NATIVE/WASM)"
+                          : "TIMING LEAKAGE DETECTED"}
                     </span>
                   </div>
 
@@ -8732,7 +9013,7 @@ export default function Home() {
                         <button
                           type="button"
                           onClick={() => {
-                            navigator.clipboard.writeText(cbomAttestEnvelope()!.cosign_verification_command);
+                            copyTextSafe(cbomAttestEnvelope()!.cosign_verification_command);
                             setCopiedCosignCmd(true);
                             setTimeout(() => setCopiedCosignCmd(false), 2000);
                           }}
@@ -8752,7 +9033,7 @@ export default function Home() {
                         <button
                           type="button"
                           onClick={() => {
-                            navigator.clipboard.writeText(cbomAttestEnvelope()!.dsse_envelope_json);
+                            copyTextSafe(cbomAttestEnvelope()!.dsse_envelope_json);
                             setCopiedAttestJson(true);
                             setTimeout(() => setCopiedAttestJson(false), 2000);
                           }}
@@ -8833,7 +9114,7 @@ export default function Home() {
                       <button
                         type="button"
                         onClick={() => {
-                          navigator.clipboard.writeText(JSON.stringify(hbsReport(), null, 2));
+                          copyTextSafe(JSON.stringify(hbsReport(), null, 2));
                           setCopiedHbsJson(true);
                           setTimeout(() => setCopiedHbsJson(false), 2000);
                         }}
@@ -8954,7 +9235,7 @@ export default function Home() {
                       <button
                         type="button"
                         onClick={() => {
-                          navigator.clipboard.writeText(JSON.stringify(vpnReport(), null, 2));
+                          copyTextSafe(JSON.stringify(vpnReport(), null, 2));
                           setCopiedVpnJson(true);
                           setTimeout(() => setCopiedVpnJson(false), 2000);
                         }}
@@ -9059,7 +9340,7 @@ export default function Home() {
                       <button
                         type="button"
                         onClick={() => {
-                          navigator.clipboard.writeText(dbEnvelopePlan()!.generated_sql_cursor_migration);
+                          copyTextSafe(dbEnvelopePlan()!.generated_sql_cursor_migration);
                           setCopiedDbSql(true);
                           setTimeout(() => setCopiedDbSql(false), 2000);
                         }}
@@ -9080,7 +9361,7 @@ export default function Home() {
                       <button
                         type="button"
                         onClick={() => {
-                          navigator.clipboard.writeText(dbEnvelopePlan()!.generated_python_worker_script);
+                          copyTextSafe(dbEnvelopePlan()!.generated_python_worker_script);
                           setCopiedDbPython(true);
                           setTimeout(() => setCopiedDbPython(false), 2000);
                         }}
@@ -9262,7 +9543,7 @@ export default function Home() {
                       <button
                         type="button"
                         onClick={() => {
-                          navigator.clipboard.writeText(kerberosReport()!.recommended_krb5_conf);
+                          copyTextSafe(kerberosReport()!.recommended_krb5_conf);
                           setCopiedKerberosConf(true);
                           setTimeout(() => setCopiedKerberosConf(false), 2000);
                         }}
@@ -9367,7 +9648,7 @@ export default function Home() {
                       <button
                         type="button"
                         onClick={() => {
-                          navigator.clipboard.writeText(binaryPatchReport()!.companion_forwarder_c_source);
+                          copyTextSafe(binaryPatchReport()!.companion_forwarder_c_source);
                           setCopiedBinaryPatchShim(true);
                           setTimeout(() => setCopiedBinaryPatchShim(false), 2000);
                         }}
@@ -9493,7 +9774,7 @@ export default function Home() {
                       <button
                         type="button"
                         onClick={() => {
-                          navigator.clipboard.writeText(JSON.stringify(pkcs11Report(), null, 2));
+                          copyTextSafe(JSON.stringify(pkcs11Report(), null, 2));
                           setCopiedPkcs11Json(true);
                           setTimeout(() => setCopiedPkcs11Json(false), 2000);
                         }}
@@ -9577,7 +9858,7 @@ export default function Home() {
                       <button
                         type="button"
                         onClick={() => {
-                          navigator.clipboard.writeText(cbomDatalakePlan()!.postgresql_schema_ddl);
+                          copyTextSafe(cbomDatalakePlan()!.postgresql_schema_ddl);
                           setCopiedDatalakeSql(true);
                           setTimeout(() => setCopiedDatalakeSql(false), 2000);
                         }}
@@ -9691,7 +9972,7 @@ export default function Home() {
                       <button
                         type="button"
                         onClick={() => {
-                          navigator.clipboard.writeText(JSON.stringify(pqcLatencyReport(), null, 2));
+                          copyTextSafe(JSON.stringify(pqcLatencyReport(), null, 2));
                           setCopiedLatencyJson(true);
                           setTimeout(() => setCopiedLatencyJson(false), 2000);
                         }}
@@ -9777,7 +10058,7 @@ export default function Home() {
                       <button
                         type="button"
                         onClick={() => {
-                          navigator.clipboard.writeText(translationReport()!.lean4_equivalence_theorem);
+                          copyTextSafe(translationReport()!.lean4_equivalence_theorem);
                           setCopiedTranslationProof(true);
                           setTimeout(() => setCopiedTranslationProof(false), 2000);
                         }}
@@ -9863,7 +10144,7 @@ export default function Home() {
                       <button
                         type="button"
                         onClick={() => {
-                          navigator.clipboard.writeText(dynamicSymbolsReport()!.generated_ld_preload_c_hook);
+                          copyTextSafe(dynamicSymbolsReport()!.generated_ld_preload_c_hook);
                           setCopiedDynamicSymbolsC(true);
                           setTimeout(() => setCopiedDynamicSymbolsC(false), 2000);
                         }}
@@ -9974,11 +10255,7 @@ export default function Home() {
                       </span>
                       <button
                         type="button"
-                        onClick={() => {
-                          navigator.clipboard.writeText(pqcAcmePlan()!.generated_pkcs10_csr_pem);
-                          setCopiedPqcAcmeCsr(true);
-                          setTimeout(() => setCopiedPqcAcmeCsr(false), 2000);
-                        }}
+                        onClick={() => copyTextSafe(pqcAcmePlan()!.generated_pkcs10_csr_pem, setCopiedPqcAcmeCsr)}
                         style={{
                           background: isDarkMode() ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.04)",
                           border: isDarkMode() ? "1px solid rgba(255,255,255,0.1)" : "1px solid rgba(0,0,0,0.1)",
@@ -10088,11 +10365,7 @@ export default function Home() {
                       </span>
                       <button
                         type="button"
-                        onClick={() => {
-                          navigator.clipboard.writeText(JSON.stringify(qrngEntropyReport(), null, 2));
-                          setCopiedQrngReportJson(true);
-                          setTimeout(() => setCopiedQrngReportJson(false), 2000);
-                        }}
+                        onClick={() => copyTextSafe(JSON.stringify(qrngEntropyReport(), null, 2), setCopiedQrngReportJson)}
                         style={{
                           background: isDarkMode() ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.04)",
                           border: isDarkMode() ? "1px solid rgba(255,255,255,0.1)" : "1px solid rgba(0,0,0,0.1)",
@@ -10175,11 +10448,7 @@ export default function Home() {
                       </span>
                       <button
                         type="button"
-                        onClick={() => {
-                          navigator.clipboard.writeText(JSON.stringify(cmvpFirmwareReport(), null, 2));
-                          setCopiedCmvpReportJson(true);
-                          setTimeout(() => setCopiedCmvpReportJson(false), 2000);
-                        }}
+                        onClick={() => copyTextSafe(JSON.stringify(cmvpFirmwareReport(), null, 2), setCopiedCmvpReportJson)}
                         style={{
                           background: isDarkMode() ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.04)",
                           border: isDarkMode() ? "1px solid rgba(255,255,255,0.1)" : "1px solid rgba(0,0,0,0.1)",
@@ -10253,11 +10522,7 @@ export default function Home() {
                       </span>
                       <button
                         type="button"
-                        onClick={() => {
-                          navigator.clipboard.writeText(kmipWireResult()!.wire_frame_hex);
-                          setCopiedKmipWireHex(true);
-                          setTimeout(() => setCopiedKmipWireHex(false), 2000);
-                        }}
+                        onClick={() => copyTextSafe(kmipWireResult()!.wire_frame_hex, setCopiedKmipWireHex)}
                         style={{
                           background: isDarkMode() ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.04)",
                           border: isDarkMode() ? "1px solid rgba(255,255,255,0.1)" : "1px solid rgba(0,0,0,0.1)",
@@ -10597,7 +10862,7 @@ export default function Home() {
                   color: activeSidebarTab() === "mesh" ? "#F59E0B" : themeSubTextColor()
                 }}
               >
-                {fleetMeshSummary() ? fleetMeshSummary()!.active_nodes.length : 4}
+                {fleetMeshSummary() ? fleetMeshSummary()!.active_nodes.length : 1}
               </span>
               <span
                 class="pq-tab-indicator"
@@ -10813,19 +11078,19 @@ export default function Home() {
               <div style={{ display: "flex", "flex-direction": "column", gap: "0.75rem" }}>
                 <div>
                   <label for="input-z3-timeout" style={{ display: "block", "font-size": "0.75rem", color: themeSubTextColor(), "margin-bottom": "0.25rem", "font-weight": "300" }}>Z3 Timeout (seconds)</label>
-                  <input id="input-z3-timeout" type="number" value={z3TimeoutSec()} onInput={(e) => setZ3TimeoutSec(parseInt(e.currentTarget.value) || 10)} style={{ ...themeSidebarFieldStyle() }} />
+                  <input id="input-z3-timeout" type="number" min="1" max="300" value={z3TimeoutSec()} onInput={(e) => { const n = parseInt(e.currentTarget.value, 10); if (Number.isFinite(n)) setZ3TimeoutSec(Math.min(300, Math.max(1, n))); }} style={{ ...themeSidebarFieldStyle() }} />
                 </div>
                 <div>
                   <label for="input-thermo-temp" style={{ display: "block", "font-size": "0.75rem", color: themeSubTextColor(), "margin-bottom": "0.25rem", "font-weight": "300" }}>Operating Temp (Kelvin)</label>
-                  <input id="input-thermo-temp" type="number" value={thermoTempKelvin()} onInput={(e) => setThermoTempKelvin(parseFloat(e.currentTarget.value) || 300)} style={{ ...themeSidebarFieldStyle() }} />
+                  <input id="input-thermo-temp" type="number" min="0.001" step="0.1" value={thermoTempKelvin()} onInput={(e) => { const n = parseFloat(e.currentTarget.value); if (Number.isFinite(n) && n > 0) setThermoTempKelvin(n); }} style={{ ...themeSidebarFieldStyle() }} />
                 </div>
                 <div>
                   <label for="input-qpu-qubits" style={{ display: "block", "font-size": "0.75rem", color: themeSubTextColor(), "margin-bottom": "0.25rem", "font-weight": "300" }}>QPU Grover Qubits</label>
-                  <input id="input-qpu-qubits" type="number" value={qpuNumQubits()} onInput={(e) => setQpuNumQubits(parseInt(e.currentTarget.value) || 3)} style={{ ...themeSidebarFieldStyle() }} />
+                  <input id="input-qpu-qubits" type="number" min="1" max="12" value={qpuNumQubits()} onInput={(e) => { const n = parseInt(e.currentTarget.value, 10); if (Number.isFinite(n)) setQpuNumQubits(Math.min(12, Math.max(1, n))); }} style={{ ...themeSidebarFieldStyle() }} />
                 </div>
                 <div>
                   <label for="input-qpu-target-bitstring" style={{ display: "block", "font-size": "0.75rem", color: themeSubTextColor(), "margin-bottom": "0.25rem", "font-weight": "300" }}>QPU Target Bitstring</label>
-                  <input id="input-qpu-target-bitstring" type="text" value={qpuTargetBitstring()} onInput={(e) => setQpuTargetBitstring(e.currentTarget.value || "101")} style={{ ...themeSidebarFieldStyle() }} />
+                  <input id="input-qpu-target-bitstring" type="text" pattern="[01]+" value={qpuTargetBitstring()} onInput={(e) => { const bits = e.currentTarget.value.replace(/[^01]/g, ""); if (bits.length > 0) setQpuTargetBitstring(bits); }} style={{ ...themeSidebarFieldStyle() }} />
                 </div>
               </div>
             </div>
@@ -10852,7 +11117,7 @@ export default function Home() {
                     <button
                       onClick={() => {
                         if (typeof navigator !== "undefined" && navigator.clipboard) {
-                          navigator.clipboard.writeText("pqcanary hooks install");
+                          copyTextSafe("pqcanary hooks install");
                           setCopiedHookInstallCmd(true);
                           setTimeout(() => setCopiedHookInstallCmd(false), 2000);
                         }
@@ -10891,7 +11156,7 @@ export default function Home() {
                       onClick={() => {
                         const script = `#!/bin/sh\n# PQCanary Shift-Left Pre-Commit Hook\nif command -v pqcanary >/dev/null 2>&1; then\n  pqcanary hooks run\nelse\n  exit 0\nfi\n`;
                         if (typeof navigator !== "undefined" && navigator.clipboard) {
-                          navigator.clipboard.writeText(script);
+                          copyTextSafe(script);
                           setCopiedPreCommitHook(true);
                           setTimeout(() => setCopiedPreCommitHook(false), 2000);
                         }
@@ -11523,9 +11788,9 @@ export default function Home() {
                     padding: "0.45rem 0.75rem",
                     "border-radius": "10px",
                     "font-size": "0.72rem",
-                    background: broadcastFeedback()!.includes("error") ? "rgba(239, 68, 68, 0.15)" : "rgba(16, 185, 129, 0.15)",
-                    color: broadcastFeedback()!.includes("error") ? "#ef4444" : "#10b981",
-                    border: broadcastFeedback()!.includes("error") ? "1px solid rgba(239, 68, 68, 0.2)" : "1px solid rgba(16, 185, 129, 0.2)"
+                    background: broadcastFeedback()!.toLowerCase().includes("error") ? "rgba(239, 68, 68, 0.15)" : "rgba(16, 185, 129, 0.15)",
+                    color: broadcastFeedback()!.toLowerCase().includes("error") ? "#ef4444" : "#10b981",
+                    border: broadcastFeedback()!.toLowerCase().includes("error") ? "1px solid rgba(239, 68, 68, 0.2)" : "1px solid rgba(16, 185, 129, 0.2)"
                   }}>
                     {broadcastFeedback()}
                   </div>

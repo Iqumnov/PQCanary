@@ -65,7 +65,7 @@ pub struct Tensor {
 impl Tensor {
     /// Construct a zero-initialized tensor of given shape.
     pub fn new(shape: Vec<usize>) -> Self {
-        let size: usize = shape.iter().product::<usize>().max(1);
+        let size: usize = shape.iter().product();
         Self { shape, data: vec![Complex::ZERO; size] }
     }
 
@@ -157,18 +157,30 @@ pub fn matrix_multiply(a: &Tensor, b: &Tensor) -> Tensor {
 // ============================================================
 // Singular Value Decomposition (SVD) via Nalgebra
 // ============================================================
-use nalgebra::{DMatrix, SVD};
+// ============================================================
+// Complex One-Sided Hestenes Jacobi SVD (Pure IEEE 754)
+// ============================================================
 
 /// The output of a Singular Value Decomposition.
 pub struct SvdResult {
     pub u: Tensor,                // m × r left singular vectors
     pub singular_values: Vec<f64>,// r singular values in descending order
-    pub v: Tensor,                // n × r right singular vectors (NOT transposed)
+    pub v: Tensor,                // n × r right singular vectors (NOT transposed: A ≈ U · diag(S) · V†)
     pub rank: usize,              // Effective rank used
 }
 
-/// SVD powered by the `nalgebra` LAPACK backend for massive tensor factorization.
+/// Complex Singular Value Decomposition A = U · Σ · V† via one-sided Hestenes Jacobi rotations.
+/// Keeps the legacy `svd_real` symbol name while handling full complex-valued tensors accurately.
+#[allow(clippy::needless_range_loop)]
 pub fn svd_real(a: &Tensor, max_rank: Option<usize>, epsilon: f64) -> SvdResult {
+    if a.rank() != 2 {
+        return SvdResult {
+            u: Tensor::new(vec![0, 0]),
+            singular_values: Vec::new(),
+            v: Tensor::new(vec![0, 0]),
+            rank: 0,
+        };
+    }
     let m = a.shape[0];
     let n = a.shape[1];
     let min_dim = m.min(n);
@@ -182,67 +194,122 @@ pub fn svd_real(a: &Tensor, max_rank: Option<usize>, epsilon: f64) -> SvdResult 
         };
     }
 
-    // Convert Tensor to nalgebra DMatrix (Column-major)
-    // Wait, DMatrix is column major, we iterate row by row from our Tensor.
-    let mut nal_mat = DMatrix::zeros(m, n);
-    for i in 0..m {
-        for j in 0..n {
-            let val = a.get(&[i, j]).re;
-            nal_mat[(i, j)] = if val.is_finite() { val } else { 0.0 };
+    // Ensure tall/square shape (rows >= cols) by transposing if m < n:
+    // If A† = V_s · Σ · U_s†, then A = U_s · Σ · V_s†.
+    let transposed = m < n;
+    let rows = if transposed { n } else { m };
+    let cols = if transposed { m } else { n };
+
+    let mut w = vec![vec![Complex::ZERO; cols]; rows];
+    for r in 0..rows {
+        for c in 0..cols {
+            let val = if transposed {
+                a.get(&[c, r]).conjugate()
+            } else {
+                a.get(&[r, c])
+            };
+            w[r][c] = if val.re.is_finite() && val.im.is_finite() { val } else { Complex::ZERO };
         }
     }
 
-    // Perform SVD using Nalgebra's robust LAPACK bindings
-    let svd = SVD::new(nal_mat, true, true);
-    
-    let u_mat = match svd.u {
-        Some(u) => u,
-        None => return SvdResult {
-            u: Tensor::new(vec![m, 0]),
-            singular_values: Vec::new(),
-            v: Tensor::new(vec![n, 0]),
-            rank: 0,
-        },
-    };
-    let v_t_mat = match svd.v_t {
-        Some(vt) => vt,
-        None => return SvdResult {
-            u: Tensor::new(vec![m, 0]),
-            singular_values: Vec::new(),
-            v: Tensor::new(vec![n, 0]),
-            rank: 0,
-        },
-    };
-    let s_vec = svd.singular_values;
+    let mut v_acc = vec![vec![Complex::ZERO; cols]; cols];
+    for i in 0..cols {
+        v_acc[i][i] = Complex::ONE;
+    }
 
-    // Filter singular values by epsilon and max_rank
-    // The mathematical upper bound for rank is min(m, n) — the minimum dimension
-    let mut rank = 0;
-    for &val in s_vec.iter() {
-        if val > epsilon {
-            rank += 1;
+    // One-sided complex Jacobi orthogonalization sweeps
+    for _sweep in 0..40 {
+        let mut converged = true;
+        for p in 0..cols {
+            for q in (p + 1)..cols {
+                let mut alpha = 0.0;
+                let mut beta = 0.0;
+                let mut gamma = Complex::ZERO;
+                for i in 0..rows {
+                    let wp = w[i][p];
+                    let wq = w[i][q];
+                    alpha += wp.magnitude_sqr();
+                    beta += wq.magnitude_sqr();
+                    gamma = gamma.add(wp.conjugate().mul(wq));
+                }
+
+                let gamma_mag = gamma.magnitude();
+                let thresh = 1e-13 * (alpha * beta).sqrt();
+                if gamma_mag <= thresh || gamma_mag == 0.0 {
+                    continue;
+                }
+                converged = false;
+
+                // Phase rotation e^{-i φ} brings ⟨w_p, e^{-i φ} w_q⟩ = |γ| ∈ ℝ
+                let phase_neg = Complex::new(gamma.re / gamma_mag, -gamma.im / gamma_mag);
+                let tau = (beta - alpha) / (2.0 * gamma_mag);
+                let t = if tau == 0.0 {
+                    1.0
+                } else {
+                    tau.signum() / (tau.abs() + (1.0 + tau * tau).sqrt())
+                };
+                let c = 1.0 / (1.0 + t * t).sqrt();
+                let s = c * t;
+
+                for i in 0..rows {
+                    let wp = w[i][p];
+                    let wq_rot = w[i][q].mul(phase_neg);
+                    w[i][p] = wp.scale(c).sub(wq_rot.scale(s));
+                    w[i][q] = wp.scale(s).add(wq_rot.scale(c));
+                }
+                for i in 0..cols {
+                    let vp = v_acc[i][p];
+                    let vq_rot = v_acc[i][q].mul(phase_neg);
+                    v_acc[i][p] = vp.scale(c).sub(vq_rot.scale(s));
+                    v_acc[i][q] = vp.scale(s).add(vq_rot.scale(c));
+                }
+            }
+        }
+        if converged {
+            break;
         }
     }
-    // Cap at mathematical maximum (min_dim) and user-specified max
+
+    // Extract column norms as singular values and sort descending
+    let mut order: Vec<(usize, f64)> = (0..cols)
+        .map(|j| {
+            let norm = (0..rows).map(|i| w[i][j].magnitude_sqr()).sum::<f64>().sqrt();
+            (j, norm)
+        })
+        .collect();
+    order.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut rank = order.iter().filter(|&&(_, sv)| sv > epsilon).count();
     rank = rank.min(min_dim);
     if let Some(mr) = max_rank {
         rank = rank.min(mr);
     }
-    rank = rank.max(1); // Keep at least rank 1
+    if max_rank != Some(0) {
+        rank = rank.max(1);
+    }
 
     let mut u_tensor = Tensor::new(vec![m, rank]);
     let mut v_tensor = Tensor::new(vec![n, rank]);
     let mut singular_values = Vec::with_capacity(rank);
 
-    for r_idx in 0..rank {
-        singular_values.push(s_vec[r_idx]);
-        
-        for i in 0..m {
-            u_tensor.set(&[i, r_idx], Complex::real(u_mat[(i, r_idx)]));
-        }
-        for j in 0..n {
-            // v_t_mat is V^T, so V[j, r] is v_t_mat[r, j]
-            v_tensor.set(&[j, r_idx], Complex::real(v_t_mat[(r_idx, j)]));
+    for (r_idx, &(col_idx, sv)) in order.iter().take(rank).enumerate() {
+        singular_values.push(sv);
+        let inv_sv = if sv > 1e-15 { 1.0 / sv } else { 0.0 };
+        if !transposed {
+            for i in 0..rows {
+                u_tensor.set(&[i, r_idx], w[i][col_idx].scale(inv_sv));
+            }
+            for j in 0..cols {
+                v_tensor.set(&[j, r_idx], v_acc[j][col_idx]);
+            }
+        } else {
+            // Recall A† = W Σ V† => A = V_acc Σ U_w†
+            for i in 0..cols {
+                u_tensor.set(&[i, r_idx], v_acc[i][col_idx]);
+            }
+            for j in 0..rows {
+                v_tensor.set(&[j, r_idx], w[j][col_idx].scale(inv_sv));
+            }
         }
     }
 
@@ -411,14 +478,14 @@ impl MatrixProductState {
         }
 
         // Step 6: Absorb singular values into right tensor: S * V†
-        // Reshape (S * V^T) to A[j] shape [new_bond, d_j, chi_r]
+        // Reshape (S * V†) to A[j] shape [new_bond, d_j, chi_r]
         let mut new_aj = Tensor::new(vec![new_bond, d_j, chi_r]);
         for r in 0..new_bond {
             for sj in 0..d_j {
                 for beta in 0..chi_r {
                     let col = sj * chi_r + beta;
-                    // V has shape [n, r] so V[col][r] = V.get(&[col, r])
-                    let val = svd.v.get(&[col, r]).scale(svd.singular_values[r]);
+                    // V has shape [n, r], so (V†)[r, col] = conj(V[col, r])
+                    let val = svd.v.get(&[col, r]).conjugate().scale(svd.singular_values[r]);
                     new_aj.set(&[r, sj, beta], val);
                 }
             }
@@ -438,30 +505,114 @@ impl MatrixProductState {
         };
     }
 
-    /// Compute the expectation value ⟨ψ|O|ψ⟩ for a single-site Pauli operator.
+    /// Contract left transfer environment Gram matrix `G_L[r, r']` across sites `0..end_exclusive`.
+    #[allow(clippy::needless_range_loop)]
+    pub fn left_environment(&self, end_exclusive: usize) -> Vec<Vec<Complex>> {
+        let mut g_l = vec![vec![Complex::ONE]];
+        let limit = end_exclusive.min(self.sites.len());
+        for s_idx in 0..limit {
+            let site = &self.sites[s_idx];
+            let next_b = site.right_bond;
+            let prev_b = site.left_bond.min(g_l.len());
+            let mut next_g = vec![vec![Complex::ZERO; next_b]; next_b];
+            for r in 0..next_b {
+                for rp in 0..next_b {
+                    let mut sum = Complex::ZERO;
+                    for d in 0..site.physical_dim {
+                        for l in 0..prev_b {
+                            for lp in 0..prev_b {
+                                let a_val = site.tensor.get(&[l, d, r]);
+                                let ap_conj = site.tensor.get(&[lp, d, rp]).conjugate();
+                                sum = sum.add(g_l[l][lp].mul(a_val).mul(ap_conj));
+                            }
+                        }
+                    }
+                    next_g[r][rp] = sum;
+                }
+            }
+            g_l = next_g;
+        }
+        g_l
+    }
+
+    /// Contract right transfer environment Gram matrix `G_R[l, l']` across sites `start_inclusive..N`.
+    #[allow(clippy::needless_range_loop)]
+    pub fn right_environment(&self, start_inclusive: usize) -> Vec<Vec<Complex>> {
+        let mut g_r = vec![vec![Complex::ONE]];
+        if start_inclusive >= self.sites.len() {
+            return g_r;
+        }
+        for s_idx in (start_inclusive..self.sites.len()).rev() {
+            let site = &self.sites[s_idx];
+            let prev_b = site.left_bond;
+            let next_b = site.right_bond.min(g_r.len());
+            let mut prev_g = vec![vec![Complex::ZERO; prev_b]; prev_b];
+            for l in 0..prev_b {
+                for lp in 0..prev_b {
+                    let mut sum = Complex::ZERO;
+                    for d in 0..site.physical_dim {
+                        for r in 0..next_b {
+                            for rp in 0..next_b {
+                                let a_val = site.tensor.get(&[l, d, r]);
+                                let ap_conj = site.tensor.get(&[lp, d, rp]).conjugate();
+                                sum = sum.add(a_val.mul(ap_conj).mul(g_r[r][rp]));
+                            }
+                        }
+                    }
+                    prev_g[l][lp] = sum;
+                }
+            }
+            g_r = prev_g;
+        }
+        g_r
+    }
+
+    /// Compute the normalized expectation value ⟨ψ|O|ψ⟩ / ⟨ψ|ψ⟩ for a single-site operator,
+    /// contracting exact left and right MPS environment transfer matrices `G_L` and `G_R`.
     #[allow(clippy::needless_range_loop)]
     pub fn expectation_single_site(&self, site_idx: usize, op: &[[Complex; 2]; 2]) -> Complex {
         if site_idx >= self.sites.len() {
             return Complex::ZERO;
         }
+        let g_l = self.left_environment(site_idx);
+        let g_r = self.right_environment(site_idx + 1);
         let site = &self.sites[site_idx];
-        let chi_l = site.left_bond;
-        let chi_r = site.right_bond;
+        let chi_l = site.left_bond.min(g_l.len());
+        let chi_r = site.right_bond.min(g_r.len());
         let d     = site.physical_dim;
 
-        let mut result = Complex::ZERO;
+        let mut numerator = Complex::ZERO;
+        let mut norm_sq = Complex::ZERO;
         for alpha in 0..chi_l {
-            for beta in 0..chi_r {
-                for s_bra in 0..d {
-                    for s_ket in 0..d {
-                        let bra = site.tensor.get(&[alpha, s_bra, beta]).conjugate();
-                        let ket = site.tensor.get(&[alpha, s_ket, beta]);
-                        result = result.add(bra.mul(op[s_bra][s_ket]).mul(ket));
+            for alpha_p in 0..chi_l {
+                let gl = g_l[alpha][alpha_p];
+                if gl.magnitude_sqr() == 0.0 {
+                    continue;
+                }
+                for beta in 0..chi_r {
+                    for beta_p in 0..chi_r {
+                        let env = gl.mul(g_r[beta][beta_p]);
+                        if env.magnitude_sqr() == 0.0 {
+                            continue;
+                        }
+                        for s_bra in 0..d {
+                            let bra = site.tensor.get(&[alpha_p, s_bra, beta_p]).conjugate();
+                            let ket_same = site.tensor.get(&[alpha, s_bra, beta]);
+                            norm_sq = norm_sq.add(env.mul(ket_same).mul(bra));
+                            for s_ket in 0..d {
+                                let ket = site.tensor.get(&[alpha, s_ket, beta]);
+                                numerator = numerator.add(env.mul(ket).mul(op[s_bra][s_ket]).mul(bra));
+                            }
+                        }
                     }
                 }
             }
         }
-        result
+        if norm_sq.re > 1e-15 {
+            numerator.scale(1.0 / norm_sq.re)
+        } else {
+            numerator
+        }
     }
 }
 
@@ -533,6 +684,9 @@ impl TensorAnalyzer {
             }
             out_coords.reverse();
 
+            if a.shape.is_empty() {
+                return Tensor::new(new_shape);
+            }
             let n_a_dims = a.shape.len() - 1;
             let coords_a = &out_coords[..n_a_dims];
             let coords_b = &out_coords[n_a_dims..];
@@ -559,30 +713,58 @@ impl TensorAnalyzer {
         if entropy.is_nan() { 0.0 } else { entropy.max(0.0) }
     }
 
-    /// Compute the entanglement entropy of an MPS bipartition at bond `bond_idx`.
-    /// Uses SVD of the reshaped state vector to extract Schmidt values.
+    /// Compute the exact bipartite entanglement entropy S = -Σ λ_k log₂ λ_k across cut (0..=bond_idx | bond_idx+1..N)
+    /// by contracting the left and right environment Gram matrices G_L and G_R and taking SVD of √(G_L) √(G_R)^T.
     pub fn bipartite_entanglement(&self, mps: &MatrixProductState, bond_idx: usize) -> f64 {
-        if bond_idx >= mps.sites.len() {
+        if bond_idx + 1 >= mps.sites.len() {
             return 0.0;
         }
-        // The singular values at bond bond_idx are the Schmidt coefficients
-        // For an MPS already in canonical form, these are accessible directly
-        // Here we use the site tensor norms as a proxy
-        let site = &mps.sites[bond_idx];
-        let chi_r = site.right_bond;
-        let mut sv_estimates: Vec<f64> = (0..chi_r).map(|r| {
-            let norm_sq: f64 = (0..site.left_bond).flat_map(|l| {
-                (0..site.physical_dim).map(move |d| {
-                    site.tensor.get(&[l, d, r]).magnitude_sqr()
-                })
-            }).sum();
-            norm_sq.sqrt()
-        }).collect();
 
-        // Normalize singular values so Σ λ² = 1
-        let total: f64 = sv_estimates.iter().map(|s| s * s).sum::<f64>().sqrt().max(1e-15);
-        for s in sv_estimates.iter_mut() { *s /= total; }
+        let g_l = mps.left_environment(bond_idx + 1);
+        let g_r = mps.right_environment(bond_idx + 1);
 
-        self.compute_von_neumann_entropy(&sv_estimates)
+        let bond_dim = g_l.len().min(g_r.len());
+        if bond_dim == 0 {
+            return 0.0;
+        }
+
+        // Eigendecompose Hermitian PSD matrices G_L = U_L Σ_L U_L† and G_R = U_R Σ_R U_R†
+        let mut t_l = Tensor::new(vec![bond_dim, bond_dim]);
+        let mut t_r = Tensor::new(vec![bond_dim, bond_dim]);
+        for i in 0..bond_dim {
+            for j in 0..bond_dim {
+                t_l.set(&[i, j], g_l[i][j]);
+                t_r.set(&[i, j], g_r[i][j]);
+            }
+        }
+        let svd_l = svd_real(&t_l, None, 1e-15);
+        let svd_r = svd_real(&t_r, None, 1e-15);
+
+        // Schmidt singular values equal singular values of B_L† B_R
+        // where B_L†[p, b] = sqrt(σ_L[p]) * conj(U_L[b, p]) and B_R[b, q] = U_R[b, q] * sqrt(σ_R[q])
+        let mut overlap = Tensor::new(vec![svd_l.rank, svd_r.rank]);
+        for p in 0..svd_l.rank {
+            let sl_root = svd_l.singular_values[p].max(0.0).sqrt();
+            for q in 0..svd_r.rank {
+                let sr_root = svd_r.singular_values[q].max(0.0).sqrt();
+                let mut acc = Complex::ZERO;
+                for b in 0..bond_dim {
+                    // For G_R^T[l, l'] = ⟨Φ^R_l | Φ^R_l'⟩ (without extra conj on L contraction),
+                    // exact cross-gram operator uses U_L†[p, b] * U_R[b, q]
+                    acc = acc.add(svd_l.u.get(&[b, p]).conjugate().mul(svd_r.u.get(&[b, q]).conjugate()));
+                }
+                overlap.set(&[p, q], acc.scale(sl_root * sr_root));
+            }
+        }
+
+        let mut schmidt = svd_real(&overlap, None, 1e-15).singular_values;
+        let norm: f64 = schmidt.iter().map(|s| s * s).sum::<f64>().sqrt();
+        if norm <= 1e-15 {
+            return 0.0;
+        }
+        for s in schmidt.iter_mut() {
+            *s /= norm;
+        }
+        self.compute_von_neumann_entropy(&schmidt)
     }
 }

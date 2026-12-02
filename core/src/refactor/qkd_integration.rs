@@ -100,6 +100,10 @@ impl Bb84Protocol {
             return Ok(());
         }
 
+        if !qber.is_finite() || qber < 0.0 {
+            return Err("Invalid QBER value");
+        }
+
         // Determine optimal block size based on error rate (standard Cascade heuristic)
         let block_size = if qber <= 0.01 {
             73
@@ -111,55 +115,87 @@ impl Bb84Protocol {
             return Err("Error rate too high for Cascade correction; key compromised");
         };
 
-        // We run 4 passes of Cascade with increasing block sizes (block_size, 2*block_size, 4*block_size, etc.)
-        for pass in 0..4 {
-            let pass_block_size = block_size * (1 << pass);
-            let len = alice_key.len();
-            
-            // Permutation mapping (simulated via deterministic shuffling for Bob/Alice synchronization)
-            let mut permutation: Vec<usize> = (0..len).collect();
+        let len = alice_key.len();
+        let num_passes = 8usize;
+        let max_blk = (len / 3).max(2).min(len);
+        let mut permutations: Vec<Vec<usize>> = Vec::with_capacity(num_passes);
+        let mut inv_permutations: Vec<Vec<usize>> = Vec::with_capacity(num_passes);
+        let mut block_sizes: Vec<usize> = Vec::with_capacity(num_passes);
+
+        for pass in 0..num_passes {
+            let pass_block_size = if pass == 0 {
+                block_size.min((len / 2).max(1)).max(1)
+            } else {
+                (block_size.saturating_mul(1usize << (pass.min(2)))).min(max_blk).max(1)
+            };
+            block_sizes.push(pass_block_size);
+
+            let mut perm: Vec<usize> = (0..len).collect();
             if pass > 0 {
-                // Deterministic shuffle for each pass based on pass index
-                for i in 0..len {
-                    let swap_target = (i.wrapping_mul(31).wrapping_add(pass)) % len;
-                    permutation.swap(i, swap_target);
+                // Deterministic Fisher-Yates bijection seeded per pass using SplitMix64
+                let mut state: u64 = 0x517C_C1B7_2722_0A95 ^ ((pass as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                for i in (1..len).rev() {
+                    state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                    let mut z = state;
+                    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                    z ^= z >> 31;
+                    let j = (z as usize) % (i + 1);
+                    perm.swap(i, j);
                 }
             }
+            let mut inv = vec![0usize; len];
+            for (pos, &orig) in perm.iter().enumerate() {
+                inv[orig] = pos;
+            }
+            permutations.push(perm);
+            inv_permutations.push(inv);
+        }
 
-            // Apply permutation
-            let mut alice_permuted = vec![0u8; len];
-            let mut bob_permuted = vec![0u8; len];
-            for i in 0..len {
-                alice_permuted[i] = alice_key[permutation[i]];
-                bob_permuted[i] = bob_key[permutation[i]];
+        // Brassard-Salvail Cascade: track affected (pass, block_idx) pairs and cascade
+        // corrections back into earlier passes whenever a flipped bit induces odd parity.
+        let mut pending: std::collections::VecDeque<(usize, usize)> = std::collections::VecDeque::new();
+        let max_ops = len.saturating_mul(128).max(512);
+        let mut ops = 0usize;
+
+        for pass in 0..num_passes {
+            let bsize = block_sizes[pass];
+            let num_blocks = len.div_ceil(bsize);
+            for blk in 0..num_blocks {
+                pending.push_back((pass, blk));
             }
 
-            // Perform block parity checks and correction
-            for chunk_start in (0..len).step_by(pass_block_size) {
-                let chunk_end = std::cmp::min(chunk_start + pass_block_size, len);
-                let chunk_len = chunk_end - chunk_start;
-                if chunk_len == 0 {
+            while let Some((p, blk)) = pending.pop_front() {
+                ops += 1;
+                if ops > max_ops {
+                    break;
+                }
+                let pb_size = block_sizes[p];
+                let start = blk * pb_size;
+                let end = (start + pb_size).min(len);
+                if start >= end {
                     continue;
                 }
 
-                // Check parity of the block
-                let alice_parity = self.calculate_parity(&alice_permuted[chunk_start..chunk_end]);
-                let bob_parity = self.calculate_parity(&bob_permuted[chunk_start..chunk_end]);
+                let mut alice_block = Vec::with_capacity(end - start);
+                let mut bob_block = Vec::with_capacity(end - start);
+                for pos in start..end {
+                    let orig = permutations[p][pos];
+                    alice_block.push(alice_key[orig]);
+                    bob_block.push(bob_key[orig]);
+                }
 
-                if alice_parity != bob_parity {
-                    // Parity mismatch: perform recursive binary search (Binary) to find and fix the error
-                    let error_offset = self.binary_backtrack(
-                        &alice_permuted[chunk_start..chunk_end],
-                        &bob_permuted[chunk_start..chunk_end],
-                    );
-                    
-                    // Correct the error in bob_permuted
-                    let target_idx = chunk_start + error_offset;
-                    bob_permuted[target_idx] ^= 1;
-                    
-                    // Correct in Bob's actual key (un-permute)
-                    let original_idx = permutation[target_idx];
-                    bob_key[original_idx] ^= 1;
+                if self.calculate_parity(&alice_block) != self.calculate_parity(&bob_block) {
+                    let error_offset = self.binary_backtrack(&alice_block, &bob_block);
+                    let target_orig = permutations[p][start + error_offset];
+                    bob_key[target_orig] ^= 1;
+
+                    // Propagate parity flip back to all passes activated up to `pass`
+                    for earlier_p in 0..=pass {
+                        let earlier_pos = inv_permutations[earlier_p][target_orig];
+                        let earlier_blk = earlier_pos / block_sizes[earlier_p];
+                        pending.push_back((earlier_p, earlier_blk));
+                    }
                 }
             }
         }
@@ -190,15 +226,22 @@ impl Bb84Protocol {
         block.iter().fold(0, |acc, &bit| acc ^ bit)
     }
 
-    /// Privacy Amplification using a true Universal Toeplitz Matrix Multiplication.
-    /// The matrix is dynamically generated from a seed sequence and multiplied with the sifted key.
+    /// Privacy Amplification using a Universal Toeplitz Matrix Multiplication over GF(2)
+    /// sized by the exact Shor-Preskill BB84 asymptotic secret-key rate:
+    ///     r_secret = max(0, 1 - 2 * H_2(QBER)),  H_2(p) = -p log2(p) - (1-p) log2(1-p)
+    /// which vanishes at the exact BB84 threshold QBER ≈ 11.00%.
     pub fn privacy_amplification(&self, sifted_key: &[u8], qber: f64) -> Vec<u8> {
-        if !qber.is_finite() || qber < 0.0 {
+        if !qber.is_finite() || qber < 0.0 || qber >= 0.11 {
             return Vec::new();
         }
-        let reduction_factor = (1.0 - (qber * 4.0)).clamp(0.0, 1.0); // Shannon bound approximation
-        if reduction_factor <= 0.0 {
-            return Vec::new(); // Compromised key
+        let h2 = if qber == 0.0 {
+            0.0
+        } else {
+            -qber * qber.log2() - (1.0 - qber) * (1.0 - qber).log2()
+        };
+        let reduction_factor = (1.0 - 2.0 * h2).clamp(0.0, 1.0);
+        if reduction_factor <= 0.0 || sifted_key.is_empty() {
+            return Vec::new(); // Compromised or empty key
         }
 
         let secure_length_bits = (sifted_key.len() as f64 * reduction_factor) as usize;
@@ -209,27 +252,121 @@ impl Bb84Protocol {
         let output_bytes_len = secure_length_bits.div_ceil(8);
         let mut secure_key = vec![0u8; output_bytes_len];
 
-        // Seed sequence for Toeplitz matrix construction
-        let seed: Vec<u8> = (0..(sifted_key.len() + secure_length_bits))
-            .map(|i| ((i * 17 + 3) % 2) as u8)
-            .collect();
+        // Pack sifted_key[0..n] and non-periodic SplitMix64 seed[0..n+m-1] into 64-bit
+        // GF(2)[Z] polynomials and multiply via bit-packed Karatsuba in O((n+m)^1.585 / 64).
+        // Coefficient (n - 1 + i) of seed(Z) * key(Z) over GF(2) equals Sum_j (key[j] & seed[i + n - 1 - j]) mod 2.
+        let n = sifted_key.len();
+        let seed_len = n + secure_length_bits - 1;
+        let mut seed_poly = vec![0u64; seed_len.div_ceil(64)];
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15 ^ ((n as u64) << 32) ^ (secure_length_bits as u64);
+        for k in 0..seed_len {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            let bit = (z >> 63) & 1;
+            seed_poly[k >> 6] |= bit << (k & 63);
+        }
 
-        // Perform Toeplitz multiplication: Output[i] = Sum_j (SiftedKey[j] * Toeplitz[i][j])
-        for i in 0..secure_length_bits {
-            let mut bit_value = 0u8;
-            for j in 0..sifted_key.len() {
-                // Toeplitz matrix cell element (i, j) corresponds to seed[i - j + (n - 1)]
-                let seed_index = i + sifted_key.len() - 1 - j;
-                let matrix_element = seed[seed_index];
-                bit_value ^= sifted_key[j] & matrix_element;
+        let mut key_poly = vec![0u64; n.div_ceil(64)];
+        for (j, &b) in sifted_key.iter().enumerate() {
+            if (b & 1) != 0 {
+                key_poly[j >> 6] |= 1u64 << (j & 63);
             }
-            
-            // Pack bits into output bytes
-            let byte_idx = i / 8;
-            let bit_idx = i % 8;
-            secure_key[byte_idx] |= bit_value << bit_idx;
+        }
+
+        let prod_poly = Self::gf2_poly_mul(&seed_poly, &key_poly);
+        let offset = n - 1;
+        for i in 0..secure_length_bits {
+            let bit_pos = offset + i;
+            let word = prod_poly.get(bit_pos >> 6).copied().unwrap_or(0);
+            let bit_value = ((word >> (bit_pos & 63)) & 1) as u8;
+            if bit_value != 0 {
+                secure_key[i >> 3] |= 1u8 << (i & 7);
+            }
         }
 
         secure_key
+    }
+
+    #[inline]
+    fn gf2_mul_u64(mut a: u64, b: u64) -> (u64, u64) {
+        let mut lo = 0u64;
+        let mut hi = 0u64;
+        while a != 0 {
+            let bit = a.trailing_zeros();
+            lo ^= b << bit;
+            if bit > 0 {
+                hi ^= b >> (64 - bit);
+            }
+            a &= a - 1;
+        }
+        (lo, hi)
+    }
+
+    fn gf2_poly_mul(a: &[u64], b: &[u64]) -> Vec<u64> {
+        let na = a.iter().rposition(|&w| w != 0).map(|i| i + 1).unwrap_or(0);
+        let nb = b.iter().rposition(|&w| w != 0).map(|i| i + 1).unwrap_or(0);
+        if na == 0 || nb == 0 {
+            return Vec::new();
+        }
+        let a = &a[..na];
+        let b = &b[..nb];
+
+        if na <= 32 || nb <= 32 {
+            let mut out = vec![0u64; na + nb];
+            for (i, &ai) in a.iter().enumerate() {
+                if ai == 0 {
+                    continue;
+                }
+                for (j, &bj) in b.iter().enumerate() {
+                    if bj == 0 {
+                        continue;
+                    }
+                    let (lo, hi) = Self::gf2_mul_u64(ai, bj);
+                    out[i + j] ^= lo;
+                    out[i + j + 1] ^= hi;
+                }
+            }
+            return out;
+        }
+
+        let m = na.max(nb).div_ceil(2);
+        let (a0, a1) = if na > m { (&a[..m], &a[m..]) } else { (a, &[][..]) };
+        let (b0, b1) = if nb > m { (&b[..m], &b[m..]) } else { (b, &[][..]) };
+
+        let z0 = Self::gf2_poly_mul(a0, b0);
+        let z2 = Self::gf2_poly_mul(a1, b1);
+
+        let a_sum_len = a0.len().max(a1.len());
+        let mut a_sum = vec![0u64; a_sum_len];
+        for (i, &v) in a0.iter().enumerate() { a_sum[i] ^= v; }
+        for (i, &v) in a1.iter().enumerate() { a_sum[i] ^= v; }
+
+        let b_sum_len = b0.len().max(b1.len());
+        let mut b_sum = vec![0u64; b_sum_len];
+        for (i, &v) in b0.iter().enumerate() { b_sum[i] ^= v; }
+        for (i, &v) in b1.iter().enumerate() { b_sum[i] ^= v; }
+
+        let mut z1 = Self::gf2_poly_mul(&a_sum, &b_sum);
+        let z1_min_len = z1.len().max(z0.len()).max(z2.len());
+        if z1.len() < z1_min_len {
+            z1.resize(z1_min_len, 0);
+        }
+        for (i, &v) in z0.iter().enumerate() { z1[i] ^= v; }
+        for (i, &v) in z2.iter().enumerate() { z1[i] ^= v; }
+
+        let mut out = vec![0u64; na + nb];
+        for (i, &v) in z0.iter().enumerate() {
+            if i < out.len() { out[i] ^= v; }
+        }
+        for (i, &v) in z1.iter().enumerate() {
+            if m + i < out.len() { out[m + i] ^= v; }
+        }
+        for (i, &v) in z2.iter().enumerate() {
+            if 2 * m + i < out.len() { out[2 * m + i] ^= v; }
+        }
+        out
     }
 }

@@ -20,7 +20,7 @@ Which medium or component did this occur in?
 - [ ] IDE Extension (VS Code / Neovim)
 
 ### Environment Details
-- **PQCanary Version**: (e.g., `0.1.0` or git commit SHA)
+- **PQCanary Version**: (e.g., `1.0.0` or git commit SHA)
 - **Operating System & Distro**: (e.g., Void Linux musl, Ubuntu 24.04, Alpine 3.20, macOS 14.5, Windows 11)
 - **Architecture**: (e.g., `x86_64`, `aarch64`, `arm64`)
 - **C Library**: (e.g., `glibc 2.39`, `musl 1.2.5`)

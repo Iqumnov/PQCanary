@@ -62,10 +62,12 @@ impl PqcAcmeEnrollmentEngine {
             _ => AcmeChallengeType::Http01,
         };
 
+        let (not_before_iso, not_after_iso) = Self::current_validity_window_iso(90);
+
         // Synthesize ACME RFC 8555 newOrder payload
         let order_json = format!(
-            "{{\n  \"identifiers\": [\n    {{\"type\": \"dns\", \"value\": \"{}\"}}\n  ],\n  \"notBefore\": \"2026-10-10T00:00:00Z\",\n  \"notAfter\": \"2027-01-08T00:00:00Z\",\n  \"pqcExtensions\": {{\n    \"algorithm\": \"{}\",\n    \"compositeCompanion\": \"{}\",\n    \"cnsa20Mandate\": true\n  }}\n}}",
-            domain, primary_pqc, composite_classical
+            "{{\n  \"identifiers\": [\n    {{\"type\": \"dns\", \"value\": \"{}\"}}\n  ],\n  \"notBefore\": \"{}\",\n  \"notAfter\": \"{}\",\n  \"pqcExtensions\": {{\n    \"algorithm\": \"{}\",\n    \"compositeCompanion\": \"{}\",\n    \"cnsa20Mandate\": true\n  }}\n}}",
+            domain, not_before_iso, not_after_iso, primary_pqc, composite_classical
         );
 
         // Synthesize authentic ASN.1 DER PKCS#10 CSR with RFC 9758 Catalyst extensions
@@ -82,17 +84,14 @@ impl PqcAcmeEnrollmentEngine {
              spec:\n\
                acme:\n\
                  server: {}\n\
-                 email: matvei@iqumnov.com\n\
+                 email: security@{}\n\
                  privateKeySecretRef:\n\
                    name: pqc-acme-account-key\n\
                  solvers:\n\
                  - {}:\n\
                      ingress:\n\
                        class: nginx\n\
-                 caBundle: |\n\
-                   -----BEGIN CERTIFICATE-----\n\
-                   PQC_ENTERPRISE_ROOT_CA_CERTIFICATE\n\
-                   -----END CERTIFICATE-----\n\
+                 # Replace with base64-encoded private CA bundle if using an internal ACME CA\n\
              ---\n\
              apiVersion: cert-manager.io/v1\n\
              kind: Certificate\n\
@@ -109,7 +108,7 @@ impl PqcAcmeEnrollmentEngine {
                privateKey:\n\
                  algorithm: {}\n\
                  size: 384\n",
-            acme_directory, match c_type {
+            acme_directory, domain, match c_type {
                 AcmeChallengeType::Dns01 => "dns01",
                 AcmeChallengeType::TlsAlpn01 => "tlsAlpn01",
                 AcmeChallengeType::Http01 => "http01",
@@ -358,5 +357,42 @@ impl PqcAcmeEnrollmentEngine {
         }
         out.extend_from_slice(content);
         out
+    }
+
+    fn current_validity_window_iso(days: u64) -> (String, String) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        #[cfg(target_arch = "wasm32")]
+        let now_secs: u64 = 1767225600;
+
+        let end_secs = now_secs.saturating_add(days.saturating_mul(86400));
+        (Self::unix_secs_to_iso_date(now_secs), Self::unix_secs_to_iso_date(end_secs))
+    }
+
+    fn unix_secs_to_iso_date(secs: u64) -> String {
+        let mut days = (secs / 86400) as u32;
+        let rem = (secs % 86400) as u32;
+        let hh = rem / 3600;
+        let mm = (rem % 3600) / 60;
+        let ss = rem % 60;
+        let is_leap = |y: u32| (y.is_multiple_of(4) && !y.is_multiple_of(100)) || y.is_multiple_of(400);
+        let mut y = 1970u32;
+        loop {
+            let diy = if is_leap(y) { 366 } else { 365 };
+            if days < diy { break; }
+            days -= diy;
+            y += 1;
+        }
+        let mdays = [31u32, if is_leap(y) { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+        let mut m = 1u32;
+        for &md in &mdays {
+            if days < md { break; }
+            days -= md;
+            m += 1;
+        }
+        format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", y, m, days + 1, hh, mm, ss)
     }
 }

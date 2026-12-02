@@ -3906,3 +3906,1184 @@ fn test_acvp_validator() {
     assert!(report.tested_algorithms.contains(&"ML-KEM-768".to_string()));
 }
 
+#[test]
+fn test_pass2_hndl_cert_cognitive_and_acvp_regressions() {
+    use crate::scanner::hndl_advisor::HndlAdvisor;
+    use crate::scanner::acvp_validator::AcvpValidator;
+    use crate::refactor::cognitive_security::CognitiveSecurityAnalyzer;
+    use crate::bio::in_vivo_crypto::ThermodynamicFolder;
+    use crate::omega::hott_prover::HottProver;
+
+    // 1. HNDL compromise year is future CRQC horizon (2026 + Z), never past (2026 + Z - Y < 2026)
+    let hndl = HndlAdvisor::evaluate_risk(Some(3.0), Some(15.0), Some(6.0));
+    assert_eq!(hndl.estimated_year_of_compromise, 2032);
+
+    // 2. ACVP validator rejects non-hex characters even when length matches
+    let bad_hex_json = serde_json::json!({
+        "vsId": 1,
+        "algorithm": "ML-KEM-768",
+        "testGroups": [{
+            "tgId": 1,
+            "algorithm": "ML-KEM-768",
+            "mode": "encapsulation",
+            "tests": [{
+                "tcId": 1,
+                "testType": "AFT",
+                "pk": "z".repeat(1184 * 2)
+            }]
+        }]
+    }).to_string();
+    let bad_rep = AcvpValidator::validate_package(&bad_hex_json).unwrap();
+    assert!(!bad_rep.compliant);
+    assert_eq!(bad_rep.total_vectors_failed, 1);
+
+    // 3. Cognitive Security Halstead tokenizer counts tight punctuation tokens accurately
+    let hal = CognitiveSecurityAnalyzer::new().analyze_halstead("let z=a+b;");
+    assert!(hal.unique_operators >= 2);
+    assert!(hal.unique_operands >= 3);
+
+    // 4. DNA hairpin detector handles loops longer than 3 nucleotides
+    let (hp, stem) = ThermodynamicFolder::new().predict_hairpin("GCGCAAAAAGCGC");
+    assert!(hp && stem >= 4);
+
+    // 5. HoTT Prover uses non-vacuous opaque Encrypt/Decrypt declarations
+    let lean = HottProver::new().export_lean_proof("Kyber512");
+    assert!(lean.contains("opaque Kyber512.Encrypt"));
+    assert!(!lean.contains("fun _ b => b"));
+}
+
+#[test]
+fn test_pass3_memory_brk_and_cloud_kms_regressions() {
+    use crate::scanner::concolic::memory_model::{SymbolicMemoryModel, HEAP_BASE};
+    use crate::scanner::cloud_kms::CloudKmsAuditor;
+
+    // 1. POSIX sys_brk updates program_break, handles unaligned growth, and shrinks cleanly
+    let mut mem = SymbolicMemoryModel::new();
+    let b1 = mem.sys_brk(HEAP_BASE + 100).expect("initial unaligned brk growth must succeed");
+    assert_eq!(b1, HEAP_BASE + 100);
+    let b2 = mem.sys_brk(HEAP_BASE + 200).expect("same-page unaligned brk growth must not conflict");
+    assert_eq!(b2, HEAP_BASE + 200);
+    let b3 = mem.sys_brk(HEAP_BASE + 9000).expect("multi-page brk growth must succeed");
+    assert_eq!(b3, HEAP_BASE + 9000);
+    let b4 = mem.sys_brk(HEAP_BASE + 100).expect("brk shrink must succeed");
+    assert_eq!(b4, HEAP_BASE + 100);
+
+    // 2. CloudKmsAuditor does not misclassify Azure RSA-HSM/EC-HSM or AWS SM2 as SAFE/HYBRID
+    let azure_hsm = r#"{"kty": "RSA-HSM", "key_size": 2048, "kid": "https://v.vault.azure.net/keys/k1"}"#;
+    let rep_az = CloudKmsAuditor::audit_raw_content(azure_hsm);
+    assert_eq!(rep_az.vulnerable_count, 1);
+    assert!(!rep_az.keys[0].cnsa_2_compliant);
+
+    let aws_sm2 = r#"{"KeyMetadata": {"KeyId": "k-sm2", "KeySpec": "SM2", "KeyUsage": "SIGN_VERIFY"}}"#;
+    let rep_aws = CloudKmsAuditor::audit_raw_content(aws_sm2);
+    assert_eq!(rep_aws.vulnerable_count, 1);
+    assert!(!rep_aws.keys[0].cnsa_2_compliant);
+}
+
+#[test]
+fn test_pass4_final_audit_regressions() {
+    use crate::omega::tensor_network::{
+        Complex, MatrixProductState, TensorAnalyzer, PAULI_X, PAULI_Z, hadamard,
+    };
+    use crate::omega::hott_prover::{Term, TypeExpr};
+    use crate::omega::thermodynamics::GateType;
+    use crate::scanner::hndl_advisor::HndlAdvisor;
+    use crate::scanner::acvp_validator::AcvpValidator;
+    use crate::scanner::qrng_entropy_evaluator::QrngEntropyEvaluator;
+    use crate::scanner::fault_injection::{PowerTrace, aes128_key_schedule};
+    use crate::refactor::qkd_integration::Bb84Protocol;
+    use crate::horizon::relativistic::{GeoCoordinate, LightConeVerifier};
+    use crate::omega::pulsar_clock::vincenty_distance;
+
+    // 1. MPS single-site expectation on unnormalized / entangled complex Bell state with environment contraction
+    let mut mps = MatrixProductState::init_zero_state(2, 4);
+    mps.apply_single_qubit_gate(0, &hadamard());
+    let cnot = [
+        [Complex::ONE, Complex::ZERO, Complex::ZERO, Complex::ZERO],
+        [Complex::ZERO, Complex::ONE, Complex::ZERO, Complex::ZERO],
+        [Complex::ZERO, Complex::ZERO, Complex::ZERO, Complex::ONE],
+        [Complex::ZERO, Complex::ZERO, Complex::ONE, Complex::ZERO],
+    ];
+    mps.apply_two_qubit_gate(0, &cnot, 1e-12);
+    // Multiply site 0 by complex phase + unnormalized factor 2i to test normalization & right environment
+    let scale = Complex::new(0.0, 2.0);
+    for val in mps.sites[0].tensor.data.iter_mut() {
+        *val = val.mul(scale);
+    }
+    // Check ⟨Z₀⟩ = 0, ⟨Z₁⟩ = 0 on Bell state (|00⟩+|11⟩)/√2, and check entanglement = 1.0 ebit
+    let z0 = mps.expectation_single_site(0, &PAULI_Z);
+    let z1 = mps.expectation_single_site(1, &PAULI_Z);
+    assert!(z0.re.abs() < 1e-10 && z0.im.abs() < 1e-10, "Bell Z0 expected 0, got {:?}", z0);
+    assert!(z1.re.abs() < 1e-10 && z1.im.abs() < 1e-10, "Bell Z1 expected 0, got {:?}", z1);
+    let s_bell = TensorAnalyzer::new().bipartite_entanglement(&mps, 0);
+    assert!((s_bell - 1.0).abs() < 1e-6, "Bell entropy expected 1.0, got {}", s_bell);
+
+    // Also test non-trivial product state |1⟩ ⊗ (|0⟩ + i|1⟩)/√2 normalized after S*H on site 1
+    let mut mps_c = MatrixProductState::init_zero_state(2, 4);
+    mps_c.apply_single_qubit_gate(0, &PAULI_X);
+    mps_c.apply_single_qubit_gate(1, &hadamard());
+    let phase_s = [
+        [Complex::ONE, Complex::ZERO],
+        [Complex::ZERO, Complex::I],
+    ];
+    mps_c.apply_single_qubit_gate(1, &phase_s);
+    // Unnormalize right site so left/right environments differ from identity
+    for val in mps_c.sites[1].tensor.data.iter_mut() {
+        *val = val.scale(3.0);
+    }
+    let z0_c = mps_c.expectation_single_site(0, &PAULI_Z);
+    let x1_c = mps_c.expectation_single_site(1, &PAULI_X);
+    assert!((z0_c.re + 1.0).abs() < 1e-10, "Site 0 |1> Z expected -1, got {:?}", z0_c);
+    assert!(x1_c.re.abs() < 1e-10, "Site 1 |+y> X expected 0, got {:?}", x1_c);
+
+    // 2. Maurer finite-sample compression estimator should approach ~1.0 (not cap at 0.898) on IID bytes
+    let mut prng = Vec::with_capacity(4096);
+    let mut state: u64 = 0x1234_5678_9abc_def0;
+    for _ in 0..4096 {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        prng.push((state >> 56) as u8);
+    }
+    let rep_prng = QrngEntropyEvaluator::evaluate_sample("PCG64_Uniform", &prng);
+    assert!(rep_prng.compression_min_entropy_per_bit >= 0.96,
+        "Compression estimator failed to normalize IID Maurer expectation: {}", rep_prng.compression_min_entropy_per_bit);
+    // Sequential ramp [0, 1, 2, ...] has constant difference 1 -> must fail Markov delta
+    let ramp: Vec<u8> = (0..1024).map(|i| (i & 0xFF) as u8).collect();
+    let rep_ramp = QrngEntropyEvaluator::evaluate_sample("Linear_Ramp", &ramp);
+    assert!(rep_ramp.markov_min_entropy_per_bit < 0.05 && !rep_ramp.is_fips203_seed_safe);
+
+    // 3. HoTT Sorry block-comment keeps balanced Lean 4 delimiters
+    let term = Term::Lambda {
+        param: "x".to_string(),
+        param_type: Box::new(TypeExpr::Named("Nat".to_string())),
+        body: Box::new(Term::App(
+            Box::new(Term::Var("f".to_string())),
+            Box::new(Term::Sorry("unproven -- check".to_string())),
+        )),
+    };
+    let lean_expr = term.to_lean4();
+    assert!(lean_expr.contains("/- unproven -- check -/ sorry)"));
+    assert_eq!(lean_expr.matches('(').count(), lean_expr.matches(')').count());
+
+    // 4. Thermodynamics reversible Fredkin OR/NOR formulas & HNDL safe wording
+    let (_, or_desc) = GateType::Or.reversible_equivalent().unwrap();
+    assert!(or_desc.contains("Fredkin(A, B, 1)"));
+    let (_, nor_desc) = GateType::Nor.reversible_equivalent().unwrap();
+    assert!(nor_desc.contains("Fredkin(A, B, 1)"));
+    let safe_hndl = HndlAdvisor::evaluate_risk(Some(1.0), Some(1.0), Some(10.0));
+    assert!(!safe_hndl.mosca_theorem_satisfied);
+    assert!(safe_hndl.overall_posture.contains("within"));
+
+    // 5. ACVP FIPS 205 SLH-DSA fast (-f) variants supported
+    let slh_fast = serde_json::json!({
+        "vsId": 2,
+        "algorithm": "SLH-DSA-128f",
+        "testGroups": [{
+            "tgId": 1,
+            "algorithm": "SLH-DSA-128f",
+            "mode": "sigGen",
+            "tests": [{
+                "tcId": 1,
+                "testType": "AFT",
+                "pk": "a".repeat(32 * 2),
+                "sig": "b".repeat(17088 * 2)
+            }]
+        }]
+    }).to_string();
+    let acvp_fast = AcvpValidator::validate_package(&slh_fast).unwrap();
+    assert!(acvp_fast.compliant, "SLH-DSA-128f should validate cleanly: {:?}", acvp_fast.failure_details);
+
+    // 6. BB84 cascade_reconcile rejects negative/NaN QBER & Vincenty wraps antimeridian cleanly
+    let bb84 = Bb84Protocol::new();
+    let mut bob = vec![0u8; 8];
+    assert!(bb84.cascade_reconcile(&[0u8; 8], &mut bob, -0.05).is_err());
+    assert!(bb84.cascade_reconcile(&[0u8; 8], &mut bob, f64::NAN).is_err());
+
+    let d_antimeridian = vincenty_distance(0.0, 179.0, 0.0, -179.0);
+    assert!(d_antimeridian > 200_000.0 && d_antimeridian < 230_000.0,
+        "Antimeridian 2 deg equator expected ~222.6 km, got {} m", d_antimeridian);
+    let d_wrap_zero = vincenty_distance(12.34, -180.0, 12.34, 180.0);
+    assert!(d_wrap_zero < 1e-6);
+    let verifier = LightConeVerifier::new();
+    let rel_anti = verifier.calculate_vincenty_distance(
+        &GeoCoordinate::new(0.0, 179.0),
+        &GeoCoordinate::new(0.0, -179.0),
+    ).unwrap();
+    assert!(rel_anti > 200_000.0 && rel_anti < 230_000.0);
+
+    // 7. PowerTrace::simulate advances AES rounds instead of repeating round 0
+    let pt = [0x11u8; 16];
+    let rk = aes128_key_schedule(&[0x22u8; 16]);
+    let trace = PowerTrace::simulate(&pt, &rk);
+    assert_eq!(trace.samples.len(), 10 * 16 * 6);
+
+    // 8. ConstantTimeVerifier remains ConstantTimePass even at high sample counts (50,000+)
+    use crate::scanner::constant_time::{ConstantTimeVerifier, TimingLeakageVerdict};
+    let ct_50k = ConstantTimeVerifier::evaluate_routine("mlkem768_decaps_inner", 50_000);
+    assert_eq!(ct_50k.verdict, TimingLeakageVerdict::ConstantTimePass);
+    assert!(ct_50k.t_statistic < 4.5);
+
+    // 9. HbsStateAuditor catches replicas > 1 even when prefixed with digit '1' (replicas: 10)
+    use crate::scanner::hbs_state_auditor::{HbsStateAuditor, ForkHazardSeverity};
+    let hbs_10 = HbsStateAuditor::audit_state_and_config(
+        "deploy.yaml",
+        "kind: Deployment\nspec:\n  replicas: 10\nalgo: LMS_SHA256_M32_H10\ntpm2_nv: true",
+    );
+    assert_eq!(hbs_10.keys[0].hazard_severity, ForkHazardSeverity::CatastrophicStateReuse);
+
+    // 10. KmipWireProtocol decodes actual algorithm & bit length (ML-DSA-65, ML-KEM-512)
+    use crate::scanner::kmip_wire_protocol::KmipWireProtocol;
+    let mldsa65 = KmipWireProtocol::decode_response_frame(&KmipWireProtocol::encode_create_key_pair_request("ML-DSA", 65));
+    assert_eq!(mldsa65.cryptographic_algorithm, "NIST FIPS 204 ML-DSA");
+    assert_eq!(mldsa65.cryptographic_length_bits, 65);
+    let mlkem512 = KmipWireProtocol::decode_response_frame(&KmipWireProtocol::encode_create_key_pair_request("ML-KEM", 512));
+    assert_eq!(mlkem512.cryptographic_algorithm, "NIST FIPS 203 ML-KEM");
+    assert_eq!(mlkem512.cryptographic_length_bits, 512);
+
+    // 11. BinaryTranslationValidator rejects appended tail bytes and emits Lean4 h_regs hypothesis
+    use crate::scanner::binary_translation_validator::BinaryTranslationValidator;
+    let orig = vec![0x90u8; 64];
+    let mut extended = orig.clone();
+    extended.extend_from_slice(&[0xCC; 16]);
+    let tv = BinaryTranslationValidator::validate_translation("a.exe", &orig, "b.exe", &extended);
+    assert!(!tv.is_translation_valid);
+    assert!(!tv.text_section_invariant);
+    assert!(tv.lean4_equivalence_theorem.contains("(h_regs : s_orig.regs = s_patch.regs)"));
+}
+
+#[test]
+fn test_deep_audit_security_and_engine_regressions() {
+    use crate::omega::qpu_offload::QpuOffloadEngine;
+    use crate::scanner::acvp_kat::AcvpKatHarness;
+    use crate::scanner::binary_scanner::BinaryScanner;
+    use crate::scanner::certificate_scanner::CertificateScanner;
+    use crate::scanner::composite_cert::CompositeCertValidator;
+    use crate::scanner::orchestrator::ComprehensiveFinding;
+    use crate::scanner::reporters::{HtmlReporter, MarkdownReporter};
+    use std::path::Path;
+
+    // 1. QPU OpenQASM n=4 emits real Toffoli (ccx) multi-controlled decomposition & ancilla qreg (no // mcx placeholder)
+    let qasm = QpuOffloadEngine::generate_grover_oracle_qasm(4, "1011");
+    assert!(qasm.contains("qreg anc[1];"));
+    assert!(qasm.contains("ccx q[0], q[1], anc[0];"));
+    assert!(!qasm.contains("// mcx"));
+
+    // 2. BinaryScanner never fabricates missing imported symbols
+    let mut dll_bytes = b"MZ\x90\x00\x00\x00crypt32.dll\x00".to_vec();
+    dll_bytes.resize(128, 0);
+    let bin_no_syms = BinaryScanner::scan_buffer("stub.dll", &dll_bytes);
+    let c32 = bin_no_syms
+        .imported_crypto_libraries
+        .iter()
+        .find(|l| l.name.eq_ignore_ascii_case("crypt32.dll"))
+        .expect("crypt32.dll should be detected");
+    assert!(
+        c32.imported_functions.is_empty(),
+        "must not fabricate symbols not present in binary bytes: {:?}",
+        c32.imported_functions
+    );
+
+    let mut elf_bytes = b"\x7fELF\x02\x01\x01\x00liboqs.so\x00OQS_KEM_new\x00".to_vec();
+    elf_bytes.resize(128, 0);
+    let bin_with_sym = BinaryScanner::scan_buffer("libapp.so", &elf_bytes);
+    let liboqs = bin_with_sym
+        .imported_crypto_libraries
+        .iter()
+        .find(|l| l.name == "liboqs.so / oqs-provider.dll")
+        .expect("liboqs library should be detected");
+    assert_eq!(liboqs.imported_functions, vec!["OQS_KEM_new".to_string()]);
+
+    // 3. CertificateScanner recognizes Ed25519 OID (1.3.101.112) & ignores isolated 0x17 outside Validity SEQUENCE,
+    //    while keeping quantum_risk="SAFE" on expired ML-DSA-65 certificates.
+    let mut ed_tbs = vec![0x30u8, 0x20];
+    ed_tbs.extend_from_slice(&[0x06, 0x03, 0x2b, 0x65, 0x70]); // Ed25519 OID
+    ed_tbs.extend_from_slice(&[0x17, 0x0d]);
+    ed_tbs.extend_from_slice(b"100101000000Z"); // isolated 0x17 NOT wrapped in Validity SEQUENCE
+    ed_tbs.resize(34, 0xAA);
+    let mut ed_der = vec![0x30u8, ed_tbs.len() as u8];
+    ed_der.extend_from_slice(&ed_tbs);
+    let parsed_ed = CertificateScanner::parse_der_bytes(&ed_der).expect("valid minimal DER");
+    assert_eq!(parsed_ed.signature_algorithm, "Ed25519");
+    assert!(!parsed_ed.is_expired, "must not treat isolated 0x17 outside Validity SEQUENCE as expired");
+
+    // Expired ML-DSA-65 cert (OID 2.16.840.1.101.3.4.3.18) with real Validity SEQUENCE
+    let mut validity_seq = vec![0x30u8, 30];
+    validity_seq.extend_from_slice(&[0x17, 13]);
+    validity_seq.extend_from_slice(b"200101000000Z");
+    validity_seq.extend_from_slice(&[0x17, 13]);
+    validity_seq.extend_from_slice(b"200201000000Z");
+    let mut pqc_tbs = vec![0x30u8, 0x2e];
+    pqc_tbs.extend_from_slice(&[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12]);
+    pqc_tbs.extend_from_slice(&validity_seq);
+    let pqc_len = pqc_tbs.len() - 2;
+    pqc_tbs[1] = pqc_len as u8;
+    let mut pqc_der = vec![0x30u8, pqc_tbs.len() as u8];
+    pqc_der.extend_from_slice(&pqc_tbs);
+    let pqc_findings = CertificateScanner::scan_certificate_file(Path::new("pqc.der"), "", Some(&pqc_der));
+    let exp_f = pqc_findings
+        .iter()
+        .find(|f| f.rule_id.as_deref() == Some("PQC-CERT-EXPIRED"))
+        .expect("expired PQC cert must emit PQC-CERT-EXPIRED");
+    assert_eq!(exp_f.quantum_risk.as_deref(), Some("SAFE"));
+
+    // 4. CompositeCertValidator rejects non-certificate payloads & hashes real PEM DER cleanly
+    let non_cert = CompositeCertValidator::audit_certificate("empty.txt", "hello world");
+    assert_eq!(non_cert.overall_composite_readiness, "NO_CERTIFICATE_DETECTED");
+
+    // 5. Reporters: INFO-only gets A+, SARIF downloader is real Blob logic, Markdown escapes backticks
+    let info_only = vec![ComprehensiveFinding {
+        file_path: "src/lib.rs".to_string(),
+        vulnerability_class: "ML-KEM-768".to_string(),
+        description: "Post-quantum KEM detected".to_string(),
+        severity: "INFO".to_string(),
+        line_number: 1,
+        remediation: "None needed".to_string(),
+        rule_id: Some("PQC-MLKEM-001".to_string()),
+        quantum_risk: Some("Safe".to_string()),
+        confidence: Some("HIGH".to_string()),
+        snippet: None,
+        column_number: Some(1),
+        fingerprint: None,
+    }];
+    let html = HtmlReporter::generate(&info_only, "safe-repo");
+    assert!(html.contains(">A+<"), "INFO-only report must receive A+ grade");
+    assert!(html.contains("application/sarif+json"), "HTML report must include live SARIF export JS");
+
+    let md = MarkdownReporter::generate(&[], "repo`injection");
+    assert!(md.contains("**Target:** `repo'injection`"), "Markdown target must escape backticks");
+
+    // 6. AcvpKatHarness flags real mismatched binary artifact on disk
+    let tmp_bin = std::env::temp_dir().join("pqcanary_test_dummy_kat_bin.so");
+    std::fs::write(&tmp_bin, b"not_matching_ntt_constants_1234567890").unwrap();
+    let kat = AcvpKatHarness::verify_vectors(tmp_bin.to_str().unwrap(), Some("kem"));
+    let _ = std::fs::remove_file(&tmp_bin);
+    assert!(kat.failed_count >= 1, "Dummy binary lacking zetas constants must fail KAT vector check");
+
+    // 7. Halstead tokenizer handles multi-byte UTF-8 (em-dash, emoji) without char-boundary panic
+    let cog = crate::refactor::cognitive_security::CognitiveSecurityAnalyzer::new();
+    let metrics = cog.analyze_halstead("// report — 🔐\nlet x = a + b;");
+    assert!(metrics.total_operands >= 3 && metrics.total_operators >= 2);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn test_ssrf_resolver_blocks_private_and_loopback() {
+    assert!(crate::api::is_restricted_ip("127.0.0.1".parse().unwrap()));
+    assert!(crate::api::is_restricted_ip("10.0.0.1".parse().unwrap()));
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        assert!(crate::api::resolve_validated_addrs("169.254.169.254", 80).await.is_err());
+        assert!(crate::api::resolve_validated_addrs("fe80::1", 443).await.is_err());
+        assert!(crate::api::resolve_validated_addrs("metadata.google.internal", 80).await.is_err());
+    });
+}
+
+#[test]
+fn test_tensor_contract_scalar_rank0_safety() {
+    use crate::omega::tensor_network::{Complex, Tensor, TensorAnalyzer};
+    let a = Tensor::from_data(vec![2], vec![Complex::new(1.0, 0.0), Complex::new(2.0, 0.0)]);
+    let b = Tensor::from_data(vec![2], vec![Complex::new(3.0, 0.0), Complex::new(4.0, 0.0)]);
+    let contracted = TensorAnalyzer::new().contract(&a, &b, 0, 0);
+    assert!(contracted.shape.is_empty());
+    assert!((contracted.get(&[]).re - 11.0).abs() < 1e-9);
+}
+
+#[test]
+fn test_cbom_datalake_escapes_sql_quotes() {
+    use crate::scanner::cbom_datalake::CbomDatalakeEngine;
+    let cbom = r#"{
+        "components": [
+            {
+                "name": "O'Reilly's Key",
+                "cryptoProperties": {
+                    "algorithmProperties": {
+                        "primitive": "rsa'test",
+                        "nistQuantumSecurityLevel": 0,
+                        "quantumRefinement": "quantum-vulnerable",
+                        "executionLocation": "src/it's.rs:7"
+                    }
+                }
+            }
+        ]
+    }"#;
+    let plan = CbomDatalakeEngine::plan_datalake_integration("org' OR '1'='1", cbom);
+    assert!(plan.generated_batch_inserts_sql.contains("org'' OR ''1''=''1"));
+    assert!(plan.generated_batch_inserts_sql.contains("O''Reilly''s Key"));
+    assert!(plan.generated_batch_inserts_sql.contains("src/it''s.rs"));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn test_validate_local_paths_lexical_and_existence() {
+    assert!(crate::api::validate_local_path("./sub/../Cargo.toml").is_err(), "parent-dir traversal must be rejected");
+    let normalized = crate::api::validate_local_path("./nonexistent_dir_999/report.sarif")
+        .expect("non-existent relative output path should lexically normalize");
+    assert!(!normalized.contains("/./") && !normalized.contains(".."), "path should be lexically normalized: {}", normalized);
+    assert!(normalized.ends_with("nonexistent_dir_999/report.sarif"));
+    assert!(crate::api::validate_existing_local_path("/nonexistent_pqcanary_probe_path_999").is_err());
+}
+
+#[test]
+fn test_sarif_preserves_severity_and_category_roundtrip() {
+    use crate::scanner::orchestrator::ComprehensiveFinding;
+    use crate::scanner::sarif::SarifGenerator;
+    let finding = ComprehensiveFinding {
+        file_path: "src/tls.rs".to_string(),
+        vulnerability_class: "Weak Classical Key Exchange".to_string(),
+        description: "Legacy ECDH detected".to_string(),
+        severity: "HIGH".to_string(),
+        line_number: 19,
+        remediation: "Upgrade to ML-KEM-768".to_string(),
+        rule_id: Some("PQC-ASYM-ECDH-001".to_string()),
+        quantum_risk: Some("VULNERABLE".to_string()),
+        confidence: Some("HIGH".to_string()),
+        ..Default::default()
+    };
+    let json_text = SarifGenerator::to_json(&SarifGenerator::generate_sarif(&[finding], None));
+    let parsed: serde_json::Value = serde_json::from_str(&json_text).expect("valid SARIF JSON");
+    let props = &parsed["runs"][0]["results"][0]["properties"];
+    assert_eq!(props["severity"], "HIGH");
+    assert_eq!(props["category"], "Weak Classical Key Exchange");
+}
+
+#[test]
+fn test_cbom_diff_detects_quantum_downgrade() {
+    use crate::scanner::cbom_diff::CbomDiffEngine;
+    let base_cbom = r#"{
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.6",
+        "serialNumber": "urn:uuid:11111111-1111-1111-1111-111111111111",
+        "version": 1,
+        "metadata": { "timestamp": "2026-10-01T00:00:00Z", "tools": [] },
+        "components": [
+            {
+                "type": "cryptographic-asset",
+                "name": "ML-KEM-768",
+                "bom-ref": "asset:kex-gateway",
+                "cryptoProperties": {
+                    "assetType": "algorithm",
+                    "algorithmProperties": {
+                        "primitive": "key-encapsulation",
+                        "classicalSecurityLevel": 192,
+                        "nistQuantumSecurityLevel": 3,
+                        "quantumRefinement": "post-quantum-safe",
+                        "executionLocation": "src/kex.rs:10"
+                    }
+                }
+            }
+        ]
+    }"#;
+    let target_cbom = r#"{
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.6",
+        "serialNumber": "urn:uuid:22222222-2222-2222-2222-222222222222",
+        "version": 2,
+        "metadata": { "timestamp": "2026-10-02T00:00:00Z", "tools": [] },
+        "components": [
+            {
+                "type": "cryptographic-asset",
+                "name": "RSA-2048",
+                "bom-ref": "asset:kex-gateway",
+                "cryptoProperties": {
+                    "assetType": "algorithm",
+                    "algorithmProperties": {
+                        "primitive": "asymmetric-encryption",
+                        "classicalSecurityLevel": 112,
+                        "nistQuantumSecurityLevel": 0,
+                        "quantumRefinement": "quantum-vulnerable",
+                        "executionLocation": "src/kex.rs:10"
+                    }
+                }
+            }
+        ]
+    }"#;
+    let report = CbomDiffEngine::diff_json_strings(base_cbom, target_cbom).expect("CBOM diff should parse");
+    assert_eq!(report.downgraded_count, 1);
+    assert_eq!(report.status, "REGRESSION_CRITICAL");
+}
+
+#[test]
+fn test_pass3_concolic_if_phi_and_buffer_alloc() {
+    use crate::scanner::concolic::ssa_lifter::{SsaLifter, SsaInstruction};
+
+    let js = r#"
+        let buf = new Uint8Array(16);
+        let x = 1;
+        if (arg_0 > 5) {
+            x = 10;
+        } else {
+            x = 20;
+        }
+        let y = x + buf.length;
+    "#;
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&tree_sitter_javascript::language()).unwrap();
+    let tree = parser.parse(js, None).unwrap();
+    let mut lifter = SsaLifter::new();
+    lifter.lift_ast(tree.root_node(), js).unwrap();
+
+    assert!(
+        lifter.instructions.iter().any(|i| matches!(i, SsaInstruction::Alloc(_, 16))),
+        "Must extract Uint8Array(16) buffer allocation"
+    );
+    assert!(
+        lifter.instructions.iter().any(|i| matches!(i, SsaInstruction::Gt(..))),
+        "Must lift parenthesized if condition `arg_0 > 5` instead of collapsing to literal 0"
+    );
+    assert!(
+        lifter.instructions.iter().any(|i| matches!(i, SsaInstruction::Phi(..))),
+        "Must synthesize Phi node for outer variable `x` reassigned across if/else branches"
+    );
+}
+
+#[test]
+fn test_pass3_linear_memory_malloc0_and_nx_execute() {
+    use crate::scanner::linear_memory::{LinearMemoryAnalyzer, PagePermissions, ViolationType};
+
+    let mut mem = LinearMemoryAnalyzer::new(4, 16);
+    let p1 = mem.malloc(0, "zero_a").unwrap();
+    let p2 = mem.malloc(0, "zero_b").unwrap();
+    assert_ne!(p1, p2, "Consecutive malloc(0) calls must return distinct addresses");
+
+    // Heap pages default to RW (non-executable) -> execute must fail with ExecuteFromDataPage
+    let err = mem.check_execute(p1, 4).unwrap_err();
+    assert_eq!(err.violation_type, ViolationType::ExecuteFromDataPage);
+
+    // Making that page RX allows execution
+    let pg = p1 / crate::scanner::linear_memory::WASM_PAGE_SIZE;
+    mem.mprotect(pg, PagePermissions::RX).unwrap();
+    assert!(mem.check_execute(p1, 4).is_ok());
+}
+
+#[test]
+fn test_pass3_cognitive_match_complexity_and_arrow_exclusion() {
+    use crate::refactor::cognitive_security::CognitiveSecurityAnalyzer;
+
+    let analyzer = CognitiveSecurityAnalyzer::new();
+    let rust_match = r#"
+        fn route(alg: &str) -> u32 {
+            match alg {
+                "a" => 1,
+                "b" => 2,
+                "c" => 3,
+                _ => 4,
+            }
+        }
+    "#;
+    let m_match = analyzer.compute_cyclomatic_complexity(rust_match);
+    assert_eq!(m_match, 4, "4-arm match statement must contribute McCabe complexity 4 (k-1 branches)");
+
+    let js_arrows = r#"
+        const xs = [1, 2, 3].map(x => x + 1).filter(y => y > 1);
+    "#;
+    let cfg = analyzer.build_cfg(js_arrows);
+    assert!(
+        !cfg.blocks.values().any(|b| b.kind == crate::refactor::cognitive_security::BlockKind::SwitchCase),
+        "JS arrow functions outside match/switch must not create SwitchCase blocks"
+    );
+}
+
+#[test]
+fn test_pass3_dependency_semver_pnpm_and_cargo_table() {
+    use std::path::Path;
+    use crate::scanner::dependency_scanner::DependencyScanner;
+
+    let pnpm = r#"
+lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      crypto-js: 4.2.0
+packages:
+  /node-forge/1.3.1:
+    resolution: {integrity: sha512-abc}
+"#;
+    let pnpm_res = DependencyScanner::scan_manifest(Path::new("pnpm-lock.yaml"), pnpm);
+    assert!(pnpm_res.iter().any(|f| f.description.contains("pkg:npm/crypto-js@4.2.0")));
+    assert!(pnpm_res.iter().any(|f| f.description.contains("pkg:npm/node-forge@1.3.1")));
+
+    let cargo = r#"
+[dependencies]
+rsa = { version = "0.9.6", features = ["pem"] } # legacy
+
+[dependencies.ring]
+version = "0.17.8"
+"#;
+    let cargo_res = DependencyScanner::scan_manifest(Path::new("Cargo.toml"), cargo);
+    assert!(cargo_res.iter().any(|f| f.description.contains("pkg:cargo/rsa@0.9.6")));
+    assert!(cargo_res.iter().any(|f| f.description.contains("pkg:cargo/ring@0.17.8")));
+}
+
+#[test]
+fn test_pass3_vpn_multiconn_and_binary_patch_boundaries() {
+    use crate::scanner::vpn_scanner::VpnScanner;
+    use crate::scanner::binary_patcher::BinaryPatcher;
+
+    let ipsec_multi = r#"
+conn pqc-edge
+    ike=aes256gcm16-prfsha384-curve25519-mlkem768
+conn legacy-site
+    ike=aes256-sha256-modp2048 # classical
+"#;
+    let vpn_rep = VpnScanner::audit_config("ipsec.conf", ipsec_multi);
+    assert_eq!(vpn_rep.total_tunnels_audited, 2);
+    assert_eq!(vpn_rep.quantum_safe_tunnels_count, 1);
+    assert_eq!(vpn_rep.classical_vulnerable_count, 1);
+
+    // Ensure substring neighbors like `my_RSA_generate_key` and `RSA_generate_key_wrapper` are NOT corrupted
+    let mut elf = vec![0u8; 512];
+    elf[0..5].copy_from_slice(&[0x7f, b'E', b'L', b'F', 2]);
+    let s1 = b"my_RSA_generate_key\0";
+    let s2 = b"RSA_generate_key_wrapper\0";
+    let s3 = b"RSA_generate_key\0";
+    elf[100..100 + s1.len()].copy_from_slice(s1);
+    elf[160..160 + s2.len()].copy_from_slice(s2);
+    elf[220..220 + s3.len()].copy_from_slice(s3);
+    let (res, patched) = BinaryPatcher::patch_binary("lib.so", &elf, None);
+    assert_eq!(res.patched_symbols_count, 1);
+    assert!(patched.windows(s1.len()).any(|w| w == s1));
+    assert!(patched.windows(s2.len()).any(|w| w == s2));
+}
+
+#[test]
+fn test_pass4_welch_zero_variance_leak_and_dudect() {
+    use crate::scanner::constant_time::{ConstantTimeVerifier, TimingLeakageVerdict};
+
+    let inf_t = ConstantTimeVerifier::compute_welch_t(100.0, 0.0, 100, 150.0, 0.0, 100);
+    assert!(inf_t.is_infinite() && inf_t < 0.0, "Zero-variance distinct means must yield -inf Welch t");
+    assert_eq!(ConstantTimeVerifier::compute_welch_t(100.0, 0.0, 100, 100.0, 0.0, 100), 0.0);
+
+    let det = ConstantTimeVerifier::evaluate_samples("det_branch", &[100.0; 25], &[120.0; 25]);
+    assert_eq!(det.verdict, TimingLeakageVerdict::DefiniteTimingLeak);
+    assert!(det.t_statistic.is_finite() && det.t_statistic > 4.5);
+
+    let mut c0 = Vec::new();
+    let mut c1 = Vec::new();
+    for i in 0..20 {
+        c0.push(100.0 + (i % 3) as f64);
+        c1.push(118.0 + (i % 3) as f64);
+    }
+    for _ in 0..20 {
+        c0.push(50_000.0);
+        c1.push(50_000.0);
+    }
+    let cropped = ConstantTimeVerifier::evaluate_samples("outlier_masked", &c0, &c1);
+    assert!(cropped.t_statistic < 4.5, "Full uncropped t was expected to be masked");
+    assert!(cropped.max_t_statistic > 4.5, "Dudect cropped t must exceed 4.5: {}", cropped.max_t_statistic);
+    assert_eq!(cropped.verdict, TimingLeakageVerdict::DefiniteTimingLeak);
+}
+
+#[test]
+fn test_pass4_qrng_ucb_viterbi_and_permutation_iid() {
+    use crate::scanner::qrng_entropy_evaluator::QrngEntropyEvaluator;
+
+    let mut uniform = Vec::with_capacity(2048);
+    let mut state: u64 = 0xCAFE_BABE_DEAD_BEEF;
+    for _ in 0..2048 {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        uniform.push((z >> 56) as u8);
+    }
+    let rep_uni = QrngEntropyEvaluator::evaluate_sample("SplitMix64_Uniform", &uniform);
+    assert!(rep_uni.iid_hypothesis_passed, "Uniform IID stream must pass permutation test");
+    assert!(rep_uni.composite_min_entropy_h_inf >= 0.65, "Got {}", rep_uni.composite_min_entropy_h_inf);
+
+    let ramp: Vec<u8> = (0..512).map(|i| (i & 0xFF) as u8).collect();
+    let rep_ramp = QrngEntropyEvaluator::evaluate_sample("LinearRamp_NonIID", &ramp);
+    assert!(!rep_ramp.iid_hypothesis_passed, "Linear ramp must fail permutation IID health check");
+}
+
+#[test]
+fn test_pass4_qkd_cascade_double_error_and_reed_solomon_decode() {
+    use crate::refactor::qkd_integration::Bb84Protocol;
+    use crate::refactor::exotic_storage::{ExoticStorageQec, ReedSolomonError};
+
+    let bb84 = Bb84Protocol::new();
+    let mut alice = vec![0u8; 64];
+    for (i, slot) in alice.iter_mut().enumerate() {
+        *slot = ((i * 7 + 3) & 1) as u8;
+    }
+    let mut bob = alice.clone();
+    bob[1] ^= 1;
+    bob[2] ^= 1;
+    bob[19] ^= 1;
+    let qber = bb84.calculate_qber(&alice, &bob);
+    bb84.cascade_reconcile(&alice, &mut bob, qber).unwrap();
+    assert_eq!(alice, bob, "Cascade backtracking must resolve paired same-block errors");
+
+    let qec = ExoticStorageQec::new();
+    let secret = b"POST_QUANTUM_ROOT_SEED_MATERIAL_0123456789";
+    let encoded = qec.encode_reed_solomon(secret, 16).unwrap();
+
+    let mut corrupted = encoded.clone();
+    for pos in [0usize, 3, 9, 17, 25, 39, encoded.len() - 4, encoded.len() - 1] {
+        corrupted[pos] ^= 0xA5;
+    }
+    let recovered = qec.decode_reed_solomon(&corrupted, 16).expect("8 errors within t=8 must decode cleanly");
+    assert_eq!(recovered.as_slice(), secret);
+
+    let mut uncorrectable = encoded;
+    for pos in [0usize, 2, 4, 6, 8, 10, 12, 14, 16] {
+        uncorrectable[pos] ^= 0x5A;
+    }
+    assert!(matches!(
+        qec.decode_reed_solomon(&uncorrectable, 16),
+        Err(ReedSolomonError::TooManyErrors { .. })
+    ));
+}
+
+#[test]
+fn test_pass4_leakage_snr_column_peak_and_b2a_zero_mod() {
+    use crate::scanner::leakage_resiliency::{ArithmeticMaskedVariable, MaskingOrder, compute_snr};
+
+    let amv = ArithmeticMaskedVariable::new("s", 0, MaskingOrder(1));
+    assert!(amv.verify_b2a_conversion(1, &[1, 0]).is_err(), "Zero modulus must return Err instead of panicking");
+
+    let key = 0x3Cu8;
+    let mut traces = Vec::new();
+    let mut plaintexts = Vec::new();
+    for pt in 0u8..32 {
+        let mut t = vec![0.0f64; 64];
+        t[42] = ((pt ^ key).count_ones() as f64) * 10.0;
+        traces.push(t);
+        plaintexts.push(pt);
+    }
+    let snr = compute_snr(&traces, &plaintexts, key);
+    assert!(snr > 10.0, "Peak column SNR must expose single-sample leakage, got {}", snr);
+}
+
+#[test]
+fn test_pass4_fft_trace_alignment_and_ebpf_server_hello() {
+    use crate::scanner::fault_injection::{PowerTrace, TraceAligner};
+    use crate::scanner::ebpf_sniffer::{EbpfSniffer, HandshakeDirection, GROUP_X25519_MLKEM768};
+
+    let ref_samples = vec![1.0, 5.0, 9.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let delayed_samples = vec![0.0, 0.0, 0.0, 0.0, 1.0, 5.0, 9.0, 2.0, 0.0, 0.0, 0.0, 0.0];
+    let mut traces = vec![
+        PowerTrace { samples: ref_samples, plaintext: [0; 16], ciphertext: [0; 16] },
+        PowerTrace { samples: delayed_samples, plaintext: [0; 16], ciphertext: [0; 16] },
+    ];
+    TraceAligner::align_traces(&mut traces);
+    assert!(
+        (traces[1].samples[2] - 9.0).abs() < 1e-9 && (traces[1].samples[0] - 1.0).abs() < 1e-9,
+        "Expected FFT alignment to recover delayed pulse at index 2, got {:?}",
+        traces[1].samples
+    );
+
+    let mut sh_classical = vec![0x16, 0x03, 0x03, 0x00, 0x35, 0x02, 0x00, 0x00, 0x31, 0x03, 0x03];
+    let mut rnd = [0xAAu8; 32];
+    rnd[0] = 0x11;
+    rnd[1] = 0xec;
+    sh_classical.extend_from_slice(&rnd);
+    sh_classical.push(0x00);
+    sh_classical.extend_from_slice(&[0x13, 0x02, 0x00]);
+    sh_classical.extend_from_slice(&[0x00, 0x08, 0x00, 0x33, 0x00, 0x04, 0x00, 0x1d, 0x00, 0x00]);
+    let classical_res = EbpfSniffer::parse_handshake_bytes(&sh_classical, "1.1.1.1:443", "10.0.0.2:1234").unwrap();
+    assert_eq!(classical_res.direction, HandshakeDirection::ServerHello);
+    assert!(!classical_res.is_quantum_safe, "Random server_random bytes 0x11ec must NOT trigger PQC");
+
+    let len_minus_one = sh_classical.len();
+    sh_classical[len_minus_one - 4] = 0x11;
+    sh_classical[len_minus_one - 3] = 0xec;
+    let pqc_res = EbpfSniffer::parse_handshake_bytes(&sh_classical, "1.1.1.1:443", "10.0.0.2:1234").unwrap();
+    assert!(pqc_res.is_quantum_safe);
+    assert_eq!(pqc_res.selected_group.unwrap().group_id, GROUP_X25519_MLKEM768);
+}
+
+#[test]
+fn test_pass4_x509_tlv_subject_issuer_rsa_bits_and_outer_sig() {
+    use crate::scanner::certificate_scanner::CertificateScanner;
+
+    fn der_tlv(tag: u8, val: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        let len = val.len();
+        if len < 0x80 {
+            out.push(len as u8);
+        } else if len <= 0xFF {
+            out.push(0x81);
+            out.push(len as u8);
+        } else {
+            out.push(0x82);
+            out.push((len >> 8) as u8);
+            out.push((len & 0xFF) as u8);
+        }
+        out.extend_from_slice(val);
+        out
+    }
+
+    let make_name = |cn: &str| -> Vec<u8> {
+        let mut oid_cn = der_tlv(0x06, &[0x55, 0x04, 0x03]);
+        oid_cn.extend(der_tlv(0x0C, cn.as_bytes()));
+        der_tlv(0x30, &der_tlv(0x31, &der_tlv(0x30, &oid_cn)))
+    };
+
+    let mut modulus = vec![0x00u8; 129];
+    modulus[1] = 0x80;
+    let mut rsa_pub = der_tlv(0x02, &modulus);
+    rsa_pub.extend(der_tlv(0x02, &[0x01, 0x00, 0x01]));
+    let rsa_seq = der_tlv(0x30, &rsa_pub);
+    let mut bitstr = vec![0x00u8];
+    bitstr.extend(rsa_seq);
+
+    let mut spki_alg = der_tlv(0x06, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01]);
+    spki_alg.extend(der_tlv(0x05, &[]));
+    let mut spki = der_tlv(0x30, &spki_alg);
+    spki.extend(der_tlv(0x03, &bitstr));
+    let spki_tlv = der_tlv(0x30, &spki);
+
+    let mut sha256_alg = der_tlv(0x06, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b]);
+    sha256_alg.extend(der_tlv(0x05, &[]));
+    let sig_alg_tlv = der_tlv(0x30, &sha256_alg);
+
+    let mut validity_inner = der_tlv(0x17, b"240101000000Z");
+    validity_inner.extend(der_tlv(0x17, b"350101000000Z"));
+    let validity_tlv = der_tlv(0x30, &validity_inner);
+
+    let mut tbs_body = Vec::new();
+    tbs_body.extend(der_tlv(0xA0, &der_tlv(0x02, &[0x02])));
+    tbs_body.extend(der_tlv(0x02, &[0x01]));
+    tbs_body.extend(&sig_alg_tlv);
+    tbs_body.extend(make_name("RootCA-Issuer"));
+    tbs_body.extend(validity_tlv);
+    tbs_body.extend(make_name("Leaf-Server"));
+    tbs_body.extend(spki_tlv);
+    tbs_body.extend(der_tlv(0xA3, &der_tlv(0x04, &vec![0x41u8; 1050])));
+
+    let mut cert_body = der_tlv(0x30, &tbs_body);
+    cert_body.extend(&sig_alg_tlv);
+    cert_body.extend(der_tlv(0x03, &[0x00, 0x01, 0x02, 0x03]));
+    let der = der_tlv(0x30, &cert_body);
+
+    let parsed = CertificateScanner::parse_der_bytes(&der).expect("Valid X.509 DER must parse");
+    assert_eq!(parsed.issuer, "CN=RootCA-Issuer");
+    assert_eq!(parsed.subject, "CN=Leaf-Server");
+    assert_eq!(parsed.public_key_algorithm, "RSA");
+    assert_eq!(parsed.key_size_bits, 1024, "Must decode exact 1024-bit RSA modulus instead of guessing 4096 from DER length");
+    assert_eq!(parsed.signature_algorithm, "sha256WithRSAEncryption");
+}
+
+#[test]
+fn test_pass5_qpu_ancilla_bounds_and_shot_conservation() {
+    use crate::omega::qpu_offload::QpuOffloadEngine;
+
+    let qasm4 = QpuOffloadEngine::generate_grover_oracle_qasm(4, "101");
+    assert!(qasm4.contains("qreg anc[1];"), "4-qubit MCZ uses optimal n-3=1 ancilla (anc[0]): {}", qasm4);
+    assert!(qasm4.contains("ccx anc[0], q[2], q[3];"), "4-qubit MCZ must fold q[2] via CCZ(anc[0], q[2], q[3]): {}", qasm4);
+    assert!(qasm4.contains("x q[0];"), "Left-padded target 0101 must apply X on MSB q[0]");
+
+    let qasm5 = QpuOffloadEngine::generate_grover_oracle_qasm(5, "10101");
+    assert!(qasm5.contains("qreg anc[2];"));
+    assert!(qasm5.contains("ccx q[2], anc[0], anc[1];"));
+    assert!(qasm5.contains("ccx anc[1], q[3], q[4];"));
+
+    let engine = QpuOffloadEngine::new(None);
+    for (nq, shots) in [(3, 1000u32), (4, 777u32), (2, 1024u32)] {
+        let rep = engine.simulate_statevector(nq, "101", shots);
+        let total_shots: u64 = rep.measurement_counts.values().sum();
+        assert_eq!(total_shots, shots as u64, "Largest-remainder rounding must preserve exact shot count");
+    }
+}
+
+#[test]
+fn test_pass5_tensor_zero_dim_and_thermodynamics_asymmetric_bits() {
+    use crate::omega::tensor_network::Tensor;
+    use crate::omega::thermodynamics::GateType;
+
+    let zero_t = Tensor::new(vec![0, 4]);
+    assert_eq!(zero_t.size(), 0);
+    let scalar_t = Tensor::new(vec![]);
+    assert_eq!(scalar_t.size(), 1);
+
+    let and_bits = GateType::And.bits_erased();
+    assert!((and_bits - 1.1887218755).abs() < 1e-6, "AND must erase 2 - H2(1/4) ~ 1.1887 bits, got {}", and_bits);
+    assert_eq!(GateType::Xor.bits_erased(), 1.0);
+    assert_eq!(GateType::Toffoli.bits_erased(), 0.0);
+}
+
+#[test]
+fn test_pass5_neuromorphic_poisson_range_and_inhibitory_synapse() {
+    use crate::omega::neuromorphic::{decode_spike_rate, poisson_spike_train, LifNeuron, SnnCompiler};
+
+    let train = poisson_spike_train(500.0, 4000.0, 1.0);
+    let measured_hz = decode_spike_rate(&train, 1.0);
+    assert!(measured_hz > 400.0 && measured_hz < 600.0, "500 Hz Poisson rate drifted (RNG bias): got {} Hz", measured_hz);
+
+    let mut snn = SnnCompiler::new(1.0);
+    let pre = snn.add_neuron();
+    let post = snn.add_neuron();
+    snn.add_synapse(pre, post, -12.0, 0);
+    snn.add_synapse(99, 100, 1.0, 0); // Invalid OOB synapse safely ignored
+    let (_, stats) = snn.simulate(5, &[40.0, 0.0]);
+    assert!(stats.total_spikes >= 1);
+
+    let mut neuron = LifNeuron::new();
+    assert!(!neuron.step_rk4(f64::NAN, 1.0));
+    assert!(!neuron.step_rk4(5.0, -1.0));
+    assert!(neuron.v_mem.is_finite());
+}
+
+#[test]
+fn test_pass5_decoherence_negative_time_cptp_and_hott_identifier_sanitize() {
+    use crate::bio::decoherence::{DecoherenceSimulator, DensityMatrix};
+    use crate::bio::in_vivo_crypto::ThermodynamicFolder;
+    use crate::omega::hott_prover::{HottProver, Term};
+
+    let sim = DecoherenceSimulator::from_t1_t2(1.0, 0.5);
+    let rho0 = DensityMatrix::plus_state();
+    let neg_t = sim.evolve(&rho0, -10.0);
+    assert!((neg_t.trace() - 1.0).abs() < 1e-12);
+    assert!((0.0..=1.0).contains(&neg_t.re(1, 1)));
+
+    let prover = HottProver::new();
+    let lean = prover.export_lean_proof("ML-KEM-768");
+    assert!(lean.contains("def ML_KEM_768.Key"));
+    assert_eq!(Term::Apply("rfl".to_string(), vec![]).to_lean4(), "rfl");
+    assert!((ThermodynamicFolder::gc_content("GC\nAT") - 0.5).abs() < 1e-12);
+}
+
+#[test]
+fn test_pass6_adversarial_audit_fixes() {
+    use crate::bio::in_vivo_crypto::ThermodynamicFolder;
+    use crate::refactor::autonomous_pr::SemanticPatcher;
+    use crate::refactor::qkd_integration::Bb84Protocol;
+    use crate::scanner::binary_patcher::{BinaryFormat, BinaryPatcher};
+    use crate::scanner::binary_translation_validator::BinaryTranslationValidator;
+    use crate::scanner::certificate_scanner::CertificateScanner;
+    use crate::scanner::concolic::memory_model::SymbolicMemoryModel;
+    use crate::scanner::concolic::ssa_lifter::{SsaInstruction, SsaLifter};
+    use crate::scanner::concolic::state_forker::ExecutionState;
+    use crate::scanner::qrng_entropy_evaluator::QrngEntropyEvaluator;
+    use crate::scanner::vpn_scanner::VpnScanner;
+    use std::path::Path;
+
+    // 1. WireGuard UTF-8 char boundary in PSK validator must never panic
+    let non_ascii_psk = format!("{}é", "A".repeat(42));
+    assert_eq!(non_ascii_psk.len(), 44);
+    let wg = format!("[Interface]\n[Peer]\nEndpoint = 1.2.3.4:51820\nPresharedKey = {}\n", non_ascii_psk);
+    let wg_rep = VpnScanner::audit_config("wg0.conf", &wg);
+    assert!(!wg_rep.tunnels.is_empty());
+
+    // 2. BinaryPatcher: truncated PE import RVA doesn't panic, Mach-O _RSA_generate_key patches
+    let mut pe_trunc = vec![0u8; 0x280];
+    pe_trunc[0..2].copy_from_slice(b"MZ");
+    pe_trunc[60..64].copy_from_slice(&0x80u32.to_le_bytes());
+    pe_trunc[0x80..0x84].copy_from_slice(b"PE\0\0");
+    pe_trunc[0x80 + 4..0x80 + 6].copy_from_slice(&0x8664u16.to_le_bytes());
+    pe_trunc[0x80 + 6..0x80 + 8].copy_from_slice(&1u16.to_le_bytes());
+    pe_trunc[0x80 + 20..0x80 + 22].copy_from_slice(&240u16.to_le_bytes());
+    // Import directory RVA inside section, pointing to out-of-bounds name_rva
+    pe_trunc[0x80 + 24 + 120..0x80 + 24 + 124].copy_from_slice(&0x1000u32.to_le_bytes());
+    let sec_off = 0x80 + 24 + 240;
+    pe_trunc[sec_off..sec_off + 6].copy_from_slice(b".rdata");
+    pe_trunc[sec_off + 8..sec_off + 12].copy_from_slice(&0x2000u32.to_le_bytes());
+    pe_trunc[sec_off + 12..sec_off + 16].copy_from_slice(&0x1000u32.to_le_bytes());
+    pe_trunc[sec_off + 16..sec_off + 20].copy_from_slice(&0x40u32.to_le_bytes());
+    pe_trunc[sec_off + 20..sec_off + 24].copy_from_slice(&0x1B0u32.to_le_bytes());
+    // Write non-zero import name_rva = 0x2500 (maps past EOF!) and a matching target symbol in data
+    pe_trunc[0x1B0 + 12..0x1B0 + 16].copy_from_slice(&0x2500u32.to_le_bytes());
+    pe_trunc[0x220..0x220 + 19].copy_from_slice(b"RSA_generate_key_ex");
+    let (pe_res, _) = BinaryPatcher::patch_binary("trunc.exe", &pe_trunc, None);
+    assert_eq!(pe_res.format, BinaryFormat::Pe64Windows);
+    assert!(pe_res.is_successful);
+
+    let mut macho = vec![0u8; 96];
+    macho[0..4].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]);
+    macho[40..57].copy_from_slice(b"_RSA_generate_key");
+    let (macho_res, macho_patched) = BinaryPatcher::patch_binary("libfoo.dylib", &macho, None);
+    assert!(macho_res.is_successful);
+    assert_eq!(&macho_patched[40..57], b"_PQC_MLKEM_keygen");
+
+    // 3. BinaryTranslationValidator: ELF64 e_entry & PT_LOAD PF_X rejection + AUFBV / bvult SMT
+    let mut elf = vec![0u8; 256];
+    elf[0..4].copy_from_slice(b"\x7fELF");
+    elf[4] = 2; // 64-bit
+    elf[5] = 1; // LE
+    elf[24..32].copy_from_slice(&0x100u64.to_le_bytes()); // e_entry
+    elf[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff
+    elf[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
+    elf[56..58].copy_from_slice(&1u16.to_le_bytes()); // e_phnum
+    elf[64..68].copy_from_slice(&1u32.to_le_bytes()); // PT_LOAD
+    elf[68..72].copy_from_slice(&5u32.to_le_bytes()); // PF_R | PF_X
+    elf[72..80].copy_from_slice(&128u64.to_le_bytes()); // p_offset
+    elf[96..104].copy_from_slice(&64u64.to_le_bytes()); // p_filesz (.text region 128..192)
+    let mut elf_entry_mod = elf.clone();
+    elf_entry_mod[24] ^= 1;
+    let tv_entry = BinaryTranslationValidator::validate_translation("a.out", &elf, "b.out", &elf_entry_mod);
+    assert!(!tv_entry.entry_point_invariant);
+    assert!(!tv_entry.is_translation_valid);
+    let mut elf_text_mod = elf.clone();
+    elf_text_mod[140] ^= 0xff;
+    let tv_text = BinaryTranslationValidator::validate_translation("a.out", &elf, "b.out", &elf_text_mod);
+    assert!(!tv_text.text_section_invariant);
+    assert!(tv_text.z3_smt_lib2_proof.contains("(set-logic AUFBV)"));
+    assert!(tv_text.z3_smt_lib2_proof.contains("(bvult addr"));
+
+    // 4. QRNG zero -0.0 normalization + bounded fast permutation on larger slice
+    let zeros = vec![0u8; 64];
+    let qrng_zero = QrngEntropyEvaluator::evaluate_sample("const_zero", &zeros);
+    assert!(qrng_zero.composite_min_entropy_h_inf.to_bits() != (-0.0f64).to_bits());
+    for est in &qrng_zero.estimators {
+        assert!(est.min_entropy_bits_per_bit.to_bits() != (-0.0f64).to_bits());
+    }
+
+    // 5. QKD Karatsuba Toeplitz matches naive reference bit-for-bit
+    let bb84 = Bb84Protocol::new();
+    for len in [31usize, 64, 130, 513] {
+        let sifted: Vec<u8> = (0..len).map(|i| ((i * 7 + 3) % 2) as u8).collect();
+        let out = bb84.privacy_amplification(&sifted, 0.02);
+        let h2 = -0.02f64 * 0.02f64.log2() - 0.98f64 * 0.98f64.log2();
+        let m = (len as f64 * (1.0 - 2.0 * h2)) as usize;
+        let mut expected = vec![0u8; m.div_ceil(8)];
+        let mut st: u64 = 0x9E37_79B9_7F4A_7C15 ^ ((len as u64) << 32) ^ (m as u64);
+        let mut seed = Vec::with_capacity(len + m);
+        for _ in 0..(len + m) {
+            st = st.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = st;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            seed.push(((z >> 63) & 1) as u8);
+        }
+        for i in 0..m {
+            let mut acc = 0u8;
+            for j in 0..len {
+                acc ^= (sifted[j] & 1) & seed[i + len - 1 - j];
+            }
+            expected[i / 8] |= acc << (i % 8);
+        }
+        assert_eq!(out, expected, "Toeplitz Karatsuba mismatch at len={}", len);
+    }
+
+    // 6. SemanticPatcher handles valid match after false prefix match on the same line
+    let patcher = SemanticPatcher::new();
+    let res = patcher.patch_file("rng.c", "int v = my_rand() + rand();\n");
+    assert!(!res.rules_applied.is_empty());
+    assert!(res.patched_source.contains("my_rand()"));
+    assert!(!res.patched_source.contains("+ rand()"));
+
+    // 7. In-vivo hairpin handles >4096 nt sequences rapidly & preserves short hairpin
+    let (short_hp, _) = ThermodynamicFolder::new().predict_hairpin("GCGCAAAAAGCGC");
+    assert!(short_hp);
+    let long_seq = format!("{}GCGCAAAAAGCGC{}", "A".repeat(4500), "A".repeat(500));
+    let (long_hp, _) = ThermodynamicFolder::new().predict_hairpin(&long_seq);
+    assert!(long_hp);
+
+    // 8. CertificateScanner: UTCTime +0000 expired check, X25519 OID, BEGIN X509 CERTIFICATE
+    // Build minimal DER X.509 cert with X25519 SPKI (1.3.101.110) and UTCTime 2001010000+0000
+    let alg_seq = [0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x6e]; // X25519
+    let spki = {
+        let mut v = vec![0x30, (alg_seq.len() + 5) as u8];
+        v.extend_from_slice(&alg_seq);
+        v.extend_from_slice(&[0x03, 0x03, 0x00, 0xaa, 0xbb]);
+        v
+    };
+    let validity = {
+        let t1 = b"2001010000+0000";
+        let t2 = b"2001020000+0000";
+        let mut v = vec![0x30, (t1.len() + t2.len() + 4) as u8];
+        v.push(0x17);
+        v.push(t1.len() as u8);
+        v.extend_from_slice(t1);
+        v.push(0x17);
+        v.push(t2.len() as u8);
+        v.extend_from_slice(t2);
+        v
+    };
+    let name_dn = [0x30, 0x0b, 0x31, 0x09, 0x30, 0x07, 0x06, 0x03, 0x55, 0x04, 0x03, 0x0c, 0x00];
+    let mut tbs_body = vec![0x02, 0x01, 0x01]; // serial
+    tbs_body.extend_from_slice(&[0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70]); // tbs sig
+    tbs_body.extend_from_slice(&name_dn); // issuer
+    tbs_body.extend_from_slice(&validity);
+    tbs_body.extend_from_slice(&name_dn); // subject
+    tbs_body.extend_from_slice(&spki);
+    let mut cert_der = vec![0x30, (2 + tbs_body.len() + 12) as u8];
+    cert_der.push(0x30);
+    cert_der.push(tbs_body.len() as u8);
+    cert_der.extend_from_slice(&tbs_body);
+    cert_der.extend_from_slice(&[0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70]); // outer sig Ed25519
+    cert_der.extend_from_slice(&[0x03, 0x03, 0x00, 0x01, 0x02]);
+    let parsed_cert = CertificateScanner::parse_der_bytes(&cert_der).expect("valid DER cert");
+    assert!(parsed_cert.is_expired, "15-char UTCTime 2001020000+0000 must parse as 2020 (expired)");
+    assert!(parsed_cert.public_key_algorithm.contains("X25519"));
+    assert_eq!(parsed_cert.expiration_str, "2020-01-02");
+    assert!(
+        CertificateScanner::scan_certificate_file(
+            Path::new("cert.txt"),
+            "-----BEGIN X509 CERTIFICATE-----\nINVALID\n-----END X509 CERTIFICATE-----",
+            None
+        )
+        .is_empty()
+    );
+
+    // 9. Concolic StateForker, MemoryModel, SsaLifter fixes
+    let mut st = ExecutionState::initial(0);
+    st.set_concrete("v", 42);
+    st.set_symbolic("v", "user_input_0");
+    assert!(st.get_concrete("v").is_none());
+    st.set_concrete("v", 7);
+    assert!(!st.symbolic_regs.contains_key("v"));
+
+    let mut mem = SymbolicMemoryModel::new();
+    let cur = mem.sys_brk(0x0100_1000).expect("brk ok");
+    mem.sys_brk(cur + 128).expect("unaligned brk");
+    let ptr = mem.malloc(8192).expect("malloc after unaligned brk");
+    assert_eq!(ptr & 4095, 0);
+    assert!(mem.write_byte(ptr + 5000, crate::scanner::concolic::memory_model::MemoryByte::Concrete(0x5a)).is_ok());
+    assert!(mem.free(ptr).is_ok());
+
+    let js = "function f(buf) { let { a, b } = buf; for (let i = 0; i < 4; i++) { a = i /* inc */ + 1; } }";
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&tree_sitter_javascript::language()).unwrap();
+    let tree = parser.parse(js, None).unwrap();
+    let mut lifter = SsaLifter::new();
+    lifter.lift_ast(tree.root_node(), js).expect("SsaLifter handles params, destructuring, loop Phi, inline comment op");
+    assert!(lifter.instructions.iter().any(|i| matches!(i, SsaInstruction::Phi(_, srcs) if srcs.len() == 2)));
+
+    // 10. CRITICAL findings marked QuantumRisk::Safe (e.g. ML-KEM FO skip, volatile LMS) are NOT dropped/graded A+
+    use crate::scanner::orchestrator::ComprehensiveFinding;
+    use crate::scanner::oscal_exporter::OscalExporter;
+    use crate::scanner::cbom::CbomGenerator;
+    use crate::scanner::qramm::QrammEngine;
+    use crate::scanner::reporters::{HtmlReporter, MarkdownReporter};
+    let fo_finding = ComprehensiveFinding {
+        file_path: "kem.rs".to_string(),
+        vulnerability_class: "Bleeding-Edge Cryptographic Research".to_string(),
+        description: "skip_reencryption = true in FO transform".to_string(),
+        severity: "CRITICAL".to_string(),
+        line_number: 10,
+        remediation: "Always verify c' == c".to_string(),
+        rule_id: Some("PQC-RESEARCH-FO-TRANSFORM-001".to_string()),
+        quantum_risk: Some("SAFE".to_string()),
+        confidence: Some("HIGH".to_string()),
+        snippet: None,
+        column_number: Some(1),
+        fingerprint: Some("fp-fo-1".to_string()),
+    };
+    let md = MarkdownReporter::generate(std::slice::from_ref(&fo_finding), "test-proj");
+    assert!(md.contains("| **CRITICAL** | 1 |"), "Markdown must count CRITICAL flaw:\n{}", md);
+    let html = HtmlReporter::generate(std::slice::from_ref(&fo_finding), "test-proj");
+    assert!(!html.contains("<div class=\"grade-badge\">A+</div>"), "HTML must not grade CRITICAL flaw A+:\n{}", html);
+    assert!(html.contains("<div class=\"grade-badge\">C</div>") && html.contains("Readiness Index: 75%"), "HTML must penalize CRITICAL flaw (grade C, 75% readiness):\n{}", html);
+    let oscal = OscalExporter::evaluate_compliance("test-proj", std::slice::from_ref(&fo_finding));
+    assert!(oscal.non_compliant_controls_count >= 1);
+    let cbom = CbomGenerator::generate_cbom(std::slice::from_ref(&fo_finding), "test-proj");
+    let has_safe_comp = cbom.components.iter().any(|c| c.crypto_properties.algorithm_properties.quantum_refinement == "post-quantum-safe");
+    assert!(!has_safe_comp, "CRITICAL FO skip flaw must not be labeled post-quantum-safe in CBOM");
+    let qramm = QrammEngine::calculate_score(&[fo_finding]);
+    assert_eq!(qramm.safe_count, 0);
+    assert_eq!(qramm.critical_count, 1);
+
+    // 11. Subnormal RateLimiter::pace returns immediately instead of panicking on inf Duration
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    rt.block_on(async {
+        crate::scanner::network_tls::RateLimiter::new(1e-310, 0.0).pace().await;
+        assert!(crate::api::validate_network_target_async("http://169.254.169.254/latest/meta-data").await.is_err());
+        assert!(crate::api::validate_network_target_async("http://[::ffff:169.254.169.254]").await.is_err());
+        assert!(crate::api::validate_network_target_async("http://0xa9fea9fe").await.is_err());
+    });
+}
+
+
+

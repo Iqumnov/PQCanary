@@ -30,6 +30,9 @@ M.config = {
 M.buffer_stats = {}
 local debounce_timers = {}
 local is_enabled = true
+local mesh_heartbeat_timer = nil
+local nvim_scans_count = 0
+local nvim_patches_count = 0
 
 -- Setup highlight groups and signs
 local function setup_highlights()
@@ -73,6 +76,10 @@ function M.scan_buffer(bufnr, force)
   local file_path = vim.api.nvim_buf_get_name(bufnr)
 
   local function apply_results(diagnostics, stats)
+    if not vim.api.nvim_buf_is_valid(bufnr) then
+      return
+    end
+    nvim_scans_count = nvim_scans_count + 1
     vim.diagnostic.set(M.namespace, bufnr, diagnostics, {
       virtual_text = M.config.virtual_text,
       signs = M.config.signs,
@@ -89,14 +96,14 @@ function M.scan_buffer(bufnr, force)
   if M.config.prefer_cli and file_path ~= "" then
     local dispatched = scanner.scan_with_cli(bufnr, file_path, function(diagnostics, stats)
       apply_results(diagnostics, stats)
-    end)
+    end, M.config.min_severity)
     if dispatched then
       return
     end
   end
 
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-  local diagnostics, stats = scanner.scan_lines(bufnr, lines)
+  local diagnostics, stats = scanner.scan_lines(bufnr, lines, M.config.min_severity)
   apply_results(diagnostics, stats)
 end
 
@@ -143,7 +150,29 @@ function M.apply_fix()
     return
   end
 
-  local diag = diagnostics[1]
+  local diag = nil
+  local best_dist = math.huge
+  for _, candidate in ipairs(diagnostics) do
+    local ud = candidate.user_data or {}
+    local qr = string.lower(tostring(ud.quantum_risk or ""))
+    if qr ~= "safe" then
+      local c_start = candidate.col or 0
+      local c_end = candidate.end_col or c_start
+      if cur_col >= c_start and cur_col <= c_end then
+        diag = candidate
+        break
+      end
+      local dist = math.min(math.abs(cur_col - c_start), math.abs(cur_col - c_end))
+      if dist < best_dist then
+        best_dist = dist
+        diag = candidate
+      end
+    end
+  end
+  if not diag then
+    vim.notify("PQCanary: No actionable quantum vulnerability found on this line.", vim.log.levels.INFO)
+    return
+  end
   local user_data = diag.user_data or {}
   local rule = user_data.rule
   local matched_text = user_data.matched_text
@@ -161,29 +190,39 @@ function M.apply_fix()
     replacement = "ML-KEM-768"
   elseif string.find(upper_text, "ECDSA") or string.find(upper_text, "ED25519") or string.find(upper_text, "SECP") then
     replacement = "ML-DSA-65"
-  elseif string.find(upper_text, "X25519") or string.find(upper_text, "DH") or string.find(upper_text, "ECDH") then
+  elseif string.find(upper_text, "X25519") or string.find(upper_text, "ECDH") or string.find(upper_text, "DIFFIE") then
     replacement = "X25519MLKEM768"
-  elseif string.find(upper_text, "SHA1") or string.find(upper_text, "MD5") or string.find(upper_text, "SHA-1") then
+  elseif string.find(upper_text, "SHA1") or string.find(upper_text, "MD5") or string.find(upper_text, "SHA%-1") then
     replacement = "SHA3-256"
+  elseif string.find(upper_text, "AES%-?128") or string.find(upper_text, "RC4") or string.find(upper_text, "3DES") or string.find(upper_text, "DES") then
+    replacement = "AES-256-GCM"
   elseif string.find(upper_text, "KYBER") then
     replacement = "ML-KEM-768"
   elseif string.find(upper_text, "DILITHIUM") then
     replacement = "ML-DSA-65"
   else
-    replacement = "ML-KEM-768"
+    vim.notify("PQCanary: Manual remediation required for '" .. matched_text .. "': " .. tostring(rule.remediation), vim.log.levels.INFO)
+    return
   end
 
   local line = vim.api.nvim_buf_get_lines(bufnr, cur_line_idx, cur_line_idx + 1, false)[1] or ""
   local new_line = string.sub(line, 1, diag.col) .. replacement .. string.sub(line, diag.end_col + 1)
 
   vim.api.nvim_buf_set_lines(bufnr, cur_line_idx, cur_line_idx + 1, false, { new_line })
+  nvim_patches_count = nvim_patches_count + 1
   vim.notify(
     string.format("PQCanary: Replaced '%s' with '%s' (NIST FIPS PQC Compliant)", matched_text, replacement),
     vim.log.levels.INFO
   )
 
-  -- Re-scan immediately
+  -- Re-scan immediately and broadcast remediation event to PQMesh
   M.scan_buffer(bufnr, true)
+  M.broadcast_mesh_event(
+    "NIST FIPS 203/204 Remediation Applied",
+    string.format("Neovim replaced '%s' with '%s'", matched_text, replacement),
+    "INFO"
+  )
+  M.sync_mesh()
 end
 
 --- Display security posture and health grade for current buffer
@@ -242,10 +281,6 @@ function M.toggle()
   end
 end
 
-local mesh_heartbeat_timer = nil
-local nvim_scans_count = 0
-local nvim_patches_count = 0
-
 --- Synchronize node state and findings with the PQMesh fleet bus
 --- @param active_context string|nil
 function M.sync_mesh(active_context)
@@ -260,13 +295,17 @@ function M.sync_mesh(active_context)
     end
   end
 
-  local payload = string.format(
-    '{"node_id":"node-neovim-wkst","medium":"neovim","label":"Neovim Editor","version":"1.0.0","endpoint":"nvim://localhost","active_context":"%s","findings_count":%d,"scans_count":%d,"patches_applied":%d}',
-    ctx:gsub('"', '\\"'),
-    total_findings,
-    nvim_scans_count,
-    nvim_patches_count
-  )
+  local payload = vim.json.encode({
+    node_id = "node-neovim-wkst",
+    medium = "neovim",
+    label = "Neovim Editor",
+    version = "1.0.0",
+    endpoint = "nvim://localhost",
+    active_context = ctx,
+    findings_count = total_findings,
+    scans_count = nvim_scans_count,
+    patches_applied = nvim_patches_count,
+  })
 
   local cmd = { "curl", "-s", "-X", "POST", M.config.mesh_url .. "/mesh/register", "-H", "Content-Type: application/json", "-d", payload }
   if vim.fn.executable("curl") == 1 then
@@ -281,12 +320,13 @@ end
 function M.broadcast_mesh_event(title, details, severity)
   if not M.config.enable_mesh_sync then return end
   local sev = severity or "INFO"
-  local payload = string.format(
-    '{"source_node_id":"node-neovim-wkst","source_medium":"neovim","title":"%s","details":"%s","severity":"%s"}',
-    title:gsub('"', '\\"'),
-    details:gsub('"', '\\"'),
-    sev
-  )
+  local payload = vim.json.encode({
+    source_node_id = "node-neovim-wkst",
+    source_medium = "neovim",
+    title = title,
+    details = details,
+    severity = sev,
+  })
   local cmd = { "curl", "-s", "-X", "POST", M.config.mesh_url .. "/mesh/event", "-H", "Content-Type: application/json", "-d", payload }
   if vim.fn.executable("curl") == 1 then
     vim.fn.jobstart(cmd, { detach = true })

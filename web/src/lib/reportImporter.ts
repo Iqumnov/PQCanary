@@ -242,19 +242,27 @@ function extractFindingsFromCbom(cbom: any): ComprehensiveFinding[] {
   for (let i = 0; i < components.length; i++) {
     const c = components[i];
     if (c.type === 'cryptographic-asset' || c['bom-ref']?.includes('crypto') || c.cryptoProperties) {
-      const name = c.name || c.cryptoProperties?.algorithmProperties?.name || 'Cryptographic Asset';
+      const name = String(c.name || c.cryptoProperties?.algorithmProperties?.name || 'Cryptographic Asset');
+      const nameUpper = name.toUpperCase();
+      const qRef = String(c.cryptoProperties?.algorithmProperties?.quantumRefinement || '').toLowerCase();
       const isPqc =
-        name.includes('ML-KEM') ||
-        name.includes('ML-DSA') ||
-        name.includes('SLH-DSA') ||
-        name.includes('Falcon') ||
-        name.includes('Kyber') ||
-        name.includes('Dilithium') ||
-        name.includes('SPHINCS') ||
+        qRef === 'post-quantum-safe' ||
+        qRef === 'quantum-safe' ||
+        qRef === 'safe' ||
+        nameUpper.includes('ML-KEM') ||
+        nameUpper.includes('ML-DSA') ||
+        nameUpper.includes('SLH-DSA') ||
+        nameUpper.includes('FN-DSA') ||
+        nameUpper.includes('FALCON') ||
+        nameUpper.includes('KYBER') ||
+        nameUpper.includes('DILITHIUM') ||
+        nameUpper.includes('SPHINCS') ||
+        nameUpper.includes('AES-256') ||
+        nameUpper.includes('CHACHA20') ||
         c.cryptoProperties?.algorithmProperties?.classicalSecurityLevel >= 256;
 
-      const severity = isPqc ? 'LOW' : 'HIGH';
-      const quantum_risk = isPqc ? 'QUANTUM_RESILIENT' : 'VULNERABLE';
+      const severity = isPqc ? 'INFO' : 'HIGH';
+      const quantum_risk = isPqc ? 'SAFE' : 'VULNERABLE';
       const file_path = c.evidence?.occurrences?.[0]?.location || cbom.metadata?.component?.name || 'CBOM Component';
       const line_number = c.evidence?.occurrences?.[0]?.line || 1;
 
@@ -290,9 +298,12 @@ function extractFindingsFromSarif(sarif: any): ComprehensiveFinding[] {
       const file_path = loc?.artifactLocation?.uri || 'unknown';
       const line_number = loc?.region?.startLine || 1;
       const rule_id = res.ruleId || 'PQC-SARIF';
-      const vulnerability_class = res.message?.text || rule_id;
+      const vulnerability_class = res.properties?.category || res.message?.text || rule_id;
       const level = res.level || 'warning';
-      const severity = level === 'error' ? 'CRITICAL' : level === 'warning' ? 'HIGH' : 'LOW';
+      const propSev = String(res.properties?.severity || '').toUpperCase();
+      const severity = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO'].includes(propSev)
+        ? propSev
+        : (level === 'error' ? 'CRITICAL' : level === 'warning' ? 'HIGH' : 'LOW');
 
       findings.push({
         file_path,
@@ -301,7 +312,8 @@ function extractFindingsFromSarif(sarif: any): ComprehensiveFinding[] {
         vulnerability_class,
         description: res.message?.text || `Static security diagnostic identified by rule ${rule_id}.`,
         severity,
-        remediation: 'Migrate classical cryptography to post-quantum compliant algorithms (NIST FIPS 203/204).',
+        quantum_risk: res.properties?.quantumRisk,
+        remediation: res.properties?.remediation || 'Migrate classical cryptography to post-quantum compliant algorithms (NIST FIPS 203/204).',
       });
     }
   }
@@ -309,31 +321,86 @@ function extractFindingsFromSarif(sarif: any): ComprehensiveFinding[] {
   return findings;
 }
 
+function splitCsvRecords(csvText: string): string[][] {
+  const records: string[][] = [];
+  let row: string[] = [];
+  let curCell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < csvText.length; i++) {
+    const c = csvText[i];
+    if (c === '"') {
+      if (inQuotes && csvText[i + 1] === '"') {
+        curCell += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (c === ',' && !inQuotes) {
+      row.push(curCell.trim());
+      curCell = '';
+    } else if ((c === '\n' || c === '\r') && !inQuotes) {
+      if (c === '\r' && csvText[i + 1] === '\n') i++;
+      row.push(curCell.trim());
+      if (row.some(cell => cell.length > 0)) {
+        records.push(row);
+      }
+      row = [];
+      curCell = '';
+    } else {
+      curCell += c;
+    }
+  }
+  if (curCell.length > 0 || row.length > 0) {
+    row.push(curCell.trim());
+    if (row.some(cell => cell.length > 0)) {
+      records.push(row);
+    }
+  }
+  return records;
+}
+
 /**
- * Parses CSV text into ComprehensiveFindings
+ * Parses CSV text into ComprehensiveFindings (supports both CsvReporter & Web UI CSV schemas and multi-line cells)
  */
 function parseCsvFindings(csvText: string): ComprehensiveFinding[] {
-  const lines = csvText.split(/\r?\n/).filter(l => l.trim().length > 0);
-  if (lines.length < 2) return [];
+  const records = splitCsvRecords(csvText);
+  if (records.length < 2) return [];
 
-  const headers = parseCsvRow(lines[0]);
+  const headers = records[0];
   const severityIdx = headers.findIndex(h => /severity/i.test(h));
-  const classIdx = headers.findIndex(h => /vulnerability|class|name/i.test(h));
+  const classIdx = headers.findIndex(h => /vulnerability|class|category|name/i.test(h));
+  const descIdx = headers.findIndex(h => /description/i.test(h));
   const ruleIdx = headers.findIndex(h => /rule/i.test(h));
+  const riskIdx = headers.findIndex(h => /quantum/i.test(h));
   const fileIdx = headers.findIndex(h => /file|location|path/i.test(h));
   const lineIdx = headers.findIndex(h => /line/i.test(h));
   const remIdx = headers.findIndex(h => /remediation|guidance/i.test(h));
 
+  const categoryIdx = headers.findIndex(h => /category/i.test(h));
   const findings: ComprehensiveFinding[] = [];
-  for (let i = 1; i < lines.length; i++) {
-    const row = parseCsvRow(lines[i]);
+  for (let i = 1; i < records.length; i++) {
+    const row = records[i];
     if (row.length === 0) continue;
 
+    const rowCat = (categoryIdx >= 0 && row[categoryIdx]) ? row[categoryIdx].trim() : '';
+    const rawSev = (severityIdx >= 0 && row[severityIdx]) ? row[severityIdx].trim().toUpperCase() : 'MEDIUM';
+    if (
+      rowCat === 'No Cryptographic Deficits' ||
+      rowCat === 'Host OS Environment' ||
+      rowCat === 'Runtime Process Memory' ||
+      rawSev === 'CLEAN'
+    ) {
+      continue;
+    }
+
     const vulnerability_class = (classIdx >= 0 && row[classIdx]) ? row[classIdx] : `Cryptographic Asset #${i}`;
-    const severity = (severityIdx >= 0 && row[severityIdx]) ? row[severityIdx].toUpperCase() : 'MEDIUM';
+    const severity = rawSev;
     const file_path = (fileIdx >= 0 && row[fileIdx]) ? row[fileIdx] : 'imported_dataset';
     const line_number = (lineIdx >= 0 && parseInt(row[lineIdx], 10)) || 1;
     const rule_id = (ruleIdx >= 0 && row[ruleIdx]) ? row[ruleIdx] : `CSV-${i}`;
+    const description = (descIdx >= 0 && row[descIdx]) ? row[descIdx] : `Imported finding: ${vulnerability_class}`;
+    const quantum_risk = (riskIdx >= 0 && row[riskIdx]) ? row[riskIdx] : undefined;
     const remediation = (remIdx >= 0 && row[remIdx]) ? row[remIdx] : 'Upgrade to NIST FIPS 203/204 standard.';
 
     findings.push({
@@ -341,38 +408,14 @@ function parseCsvFindings(csvText: string): ComprehensiveFinding[] {
       line_number,
       rule_id,
       vulnerability_class,
-      description: `Imported finding: ${vulnerability_class}`,
+      description,
       severity,
+      quantum_risk,
       remediation,
     });
   }
 
   return findings;
-}
-
-function parseCsvRow(rowText: string): string[] {
-  const cells: string[] = [];
-  let inQuotes = false;
-  let curCell = '';
-
-  for (let i = 0; i < rowText.length; i++) {
-    const c = rowText[i];
-    if (c === '"') {
-      if (inQuotes && rowText[i + 1] === '"') {
-        curCell += '"';
-        i++;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (c === ',' && !inQuotes) {
-      cells.push(curCell.trim());
-      curCell = '';
-    } else {
-      curCell += c;
-    }
-  }
-  cells.push(curCell.trim());
-  return cells;
 }
 
 function normalizeFinding(f: any): ComprehensiveFinding {

@@ -51,6 +51,10 @@ impl AgilityScanner {
         let lines: Vec<&str> = content.lines().collect();
 
         for (idx, line) in lines.iter().enumerate() {
+            let trimmed = line.trim_start();
+            if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with('#') || trimmed.starts_with("/*") || trimmed.starts_with('*') {
+                continue;
+            }
             let line_num = (idx + 1) as u32;
 
             if RE_AGILE_CALL.is_match(line) {

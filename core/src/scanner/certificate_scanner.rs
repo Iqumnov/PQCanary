@@ -42,7 +42,9 @@ impl CertificateScanner {
             .to_lowercase();
 
         let is_cert_file = ext == "pem" || ext == "crt" || ext == "cer" || ext == "der";
-        let has_pem_header = content.contains("-----BEGIN CERTIFICATE-----");
+        let has_pem_header = content.contains("-----BEGIN CERTIFICATE-----")
+            || content.contains("-----BEGIN X509 CERTIFICATE-----")
+            || content.contains("-----BEGIN TRUSTED CERTIFICATE-----");
 
         if !is_cert_file && !has_pem_header {
             return Vec::new();
@@ -52,7 +54,7 @@ impl CertificateScanner {
         let mut findings = Vec::new();
 
         // 1. Parse PEM blocks
-        if content.contains("-----BEGIN CERTIFICATE-----") {
+        if has_pem_header {
             for (idx, block) in Self::extract_pem_blocks(content).iter().enumerate() {
                 if let Some(cert) = Self::parse_der_bytes(block) {
                     findings.extend(Self::cert_to_findings(&path_str, idx + 1, &cert));
@@ -94,21 +96,27 @@ impl CertificateScanner {
     /// Extract Base64-decoded DER bytes from all PEM certificate blocks in text.
     fn extract_pem_blocks(text: &str) -> Vec<Vec<u8>> {
         let mut blocks = Vec::new();
-        let mut in_cert = false;
+        let mut expected_end: Option<&'static str> = None;
         let mut b64_accumulator = String::new();
 
         for line in text.lines() {
             let trimmed = line.trim();
             if trimmed == "-----BEGIN CERTIFICATE-----" {
-                in_cert = true;
+                expected_end = Some("-----END CERTIFICATE-----");
                 b64_accumulator.clear();
-            } else if trimmed == "-----END CERTIFICATE-----" {
-                in_cert = false;
+            } else if trimmed == "-----BEGIN X509 CERTIFICATE-----" {
+                expected_end = Some("-----END X509 CERTIFICATE-----");
+                b64_accumulator.clear();
+            } else if trimmed == "-----BEGIN TRUSTED CERTIFICATE-----" {
+                expected_end = Some("-----END TRUSTED CERTIFICATE-----");
+                b64_accumulator.clear();
+            } else if expected_end == Some(trimmed) {
+                expected_end = None;
                 if let Some(der) = Self::decode_base64(&b64_accumulator) {
                     blocks.push(der);
                 }
                 b64_accumulator.clear();
-            } else if in_cert {
+            } else if expected_end.is_some() {
                 b64_accumulator.push_str(trimmed);
             }
         }
@@ -117,7 +125,7 @@ impl CertificateScanner {
     }
 
     /// Pure-Rust standard Base64 decoder
-    fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    pub fn decode_base64(input: &str) -> Option<Vec<u8>> {
         let mut out = Vec::with_capacity(input.len() * 3 / 4);
         let mut buf = 0u32;
         let mut bits = 0;
@@ -145,6 +153,82 @@ impl CertificateScanner {
         Some(out)
     }
 
+    /// Parse a single DER Tag-Length-Value element returning `(tag, value_slice, total_bytes_consumed)`.
+    fn read_der_tlv(data: &[u8]) -> Option<(u8, &[u8], usize)> {
+        if data.len() < 2 {
+            return None;
+        }
+        let tag = data[0];
+        let (len, len_bytes) = Self::read_asn1_length(&data[1..])?;
+        let val_start = 1 + len_bytes;
+        let end = val_start.checked_add(len)?;
+        if end > data.len() {
+            return None;
+        }
+        Some((tag, &data[val_start..end], end))
+    }
+
+    /// Decode an ASN.1 X.509 `Name` SEQUENCE into a compact distinguished name string (e.g. `CN=..., O=...`).
+    fn parse_x509_name(name_seq_val: &[u8]) -> Option<String> {
+        let mut parts = Vec::new();
+        let mut cur = name_seq_val;
+        while let Some((tag, set_val, used)) = Self::read_der_tlv(cur) {
+            cur = &cur[used..];
+            if tag != 0x31 {
+                continue;
+            }
+            let mut rdn_cur = set_val;
+            while let Some((attr_tag, attr_val, attr_used)) = Self::read_der_tlv(rdn_cur) {
+                rdn_cur = &rdn_cur[attr_used..];
+                if attr_tag != 0x30 {
+                    continue;
+                }
+                if let Some((oid_tag, oid_bytes, oid_used)) = Self::read_der_tlv(attr_val) {
+                    if oid_tag == 0x06 {
+                        if let Some((_val_tag, val_bytes, _)) = Self::read_der_tlv(&attr_val[oid_used..]) {
+                            if let Ok(s) = std::str::from_utf8(val_bytes) {
+                                let label = match oid_bytes {
+                                    [0x55, 0x04, 0x03] => Some("CN"),
+                                    [0x55, 0x04, 0x0a] => Some("O"),
+                                    [0x55, 0x04, 0x0b] => Some("OU"),
+                                    [0x55, 0x04, 0x06] => Some("C"),
+                                    _ => None,
+                                };
+                                if let Some(lbl) = label {
+                                    parts.push(format!("{}={}", lbl, s));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if parts.is_empty() { None } else { Some(parts.join(", ")) }
+    }
+
+    /// Extract exact RSA modulus bit length from ASN.1 `RSAPublicKey ::= SEQUENCE { modulus INTEGER, ... }`.
+    fn parse_rsa_modulus_bits(spki_bitstring_val: &[u8]) -> Option<usize> {
+        if spki_bitstring_val.len() < 4 {
+            return None;
+        }
+        let inner = &spki_bitstring_val[1..];
+        let (seq_tag, seq_val, _) = Self::read_der_tlv(inner)?;
+        if seq_tag != 0x30 {
+            return None;
+        }
+        let (mod_tag, mod_bytes, _) = Self::read_der_tlv(seq_val)?;
+        if mod_tag != 0x02 || mod_bytes.is_empty() {
+            return None;
+        }
+        let trimmed = if mod_bytes[0] == 0 && mod_bytes.len() > 1 {
+            &mod_bytes[1..]
+        } else {
+            mod_bytes
+        };
+        let bit_len = (trimmed.len() * 8).saturating_sub(trimmed[0].leading_zeros() as usize);
+        if bit_len >= 256 { Some(bit_len) } else { None }
+    }
+
     /// Parses ASN.1 DER certificate structure:
     /// Certificate ::= SEQUENCE { tbsCertificate TBSCertificate, signatureAlgorithm AlgorithmIdentifier, signatureValue BIT STRING }
     pub fn parse_der_bytes(der: &[u8]) -> Option<ParsedCertificate> {
@@ -160,43 +244,133 @@ impl CertificateScanner {
         if pos >= der.len() || der[pos] != 0x30 {
             return None;
         }
-        let _tbs_start = pos;
         let (tbs_len, tbs_len_bytes) = Self::read_asn1_length(&der[pos + 1..])?;
-        let tbs_end = pos.checked_add(1)
-            .and_then(|p| p.checked_add(tbs_len_bytes))
-            .and_then(|p| p.checked_add(tbs_len))
+        let tbs_val_start = pos + 1 + tbs_len_bytes;
+        let tbs_end = tbs_val_start
+            .checked_add(tbs_len)
             .unwrap_or(der.len())
             .min(der.len());
-        if pos >= tbs_end {
+        if pos >= tbs_end || tbs_val_start > tbs_end {
             return None;
         }
         let tbs_data = &der[pos..tbs_end];
+        let tbs_body = &der[tbs_val_start..tbs_end];
 
-        // Search for known OIDs inside the DER payload
-        let has_md5 = Self::find_subslice(der, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x04]).is_some(); // 1.2.840.113549.1.1.4
-        let has_sha1 = Self::find_subslice(der, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x05]).is_some(); // 1.2.840.113549.1.1.5
-        let has_sha256_rsa = Self::find_subslice(der, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b]).is_some(); // 1.2.840.113549.1.1.11
-        let has_ecdsa_sha256 = Self::find_subslice(der, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]).is_some(); // 1.2.840.10045.4.3.2
+        // Walk TBSCertificate children in strict X.509 RFC 5280 TLV order
+        let mut tbs_cursor = tbs_body;
+        if let Some((tag, _, used)) = Self::read_der_tlv(tbs_cursor) {
+            if tag == 0xA0 {
+                tbs_cursor = &tbs_cursor[used..];
+            }
+        }
+        let mut parsed_tbs_sig_alg: Option<&[u8]> = None;
+        let mut parsed_issuer: Option<String> = None;
+        let mut parsed_validity: Option<&[u8]> = None;
+        let mut parsed_subject: Option<String> = None;
+        let mut parsed_spki_alg: Option<&[u8]> = None;
+        let mut parsed_spki_key: Option<&[u8]> = None;
 
-        // Public key algorithm
-        let is_rsa = Self::find_subslice(tbs_data, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01]).is_some(); // 1.2.840.113549.1.1.1
-        let is_ec = Self::find_subslice(tbs_data, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]).is_some(); // 1.2.840.10045.2.1
-        // Detect specific NIST Post-Quantum & Hybrid OIDs
-        let is_mldsa44 = Self::find_subslice(tbs_data, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x11]).is_some();
-        let is_mldsa65 = Self::find_subslice(tbs_data, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12]).is_some();
-        let is_mldsa87 = Self::find_subslice(tbs_data, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x13]).is_some();
-        let is_mlkem512 = Self::find_subslice(tbs_data, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x04, 0x01]).is_some();
-        let is_mlkem768 = Self::find_subslice(tbs_data, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x04, 0x02]).is_some();
-        let is_mlkem1024 = Self::find_subslice(tbs_data, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x04, 0x03]).is_some();
-        let is_falcon512 = Self::find_subslice(tbs_data, &[0x2b, 0xce, 0x0f, 0x03, 0x01]).is_some();
-        let is_falcon1024 = Self::find_subslice(tbs_data, &[0x2b, 0xce, 0x0f, 0x03, 0x04]).is_some();
-        let is_dilithium = Self::find_subslice(tbs_data, &[0x2b, 0x06, 0x01, 0x04, 0x01, 0x02, 0x82, 0x0b, 0x07]).is_some();
-        let is_sphincs = Self::find_subslice(tbs_data, &[0x2b, 0xce, 0x0f, 0x06]).is_some();
-        let is_composite = Self::find_subslice(tbs_data, &[0x2b, 0x06, 0x01, 0x04, 0x01, 0x02, 0x82, 0x0b, 0x0c]).is_some()
-            || Self::find_subslice(tbs_data, &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x01, 0x23]).is_some();
+        if let Some((tag, _, used)) = Self::read_der_tlv(tbs_cursor) {
+            if tag == 0x02 {
+                tbs_cursor = &tbs_cursor[used..];
+                if let Some((sig_tag, sig_val, s_used)) = Self::read_der_tlv(tbs_cursor) {
+                    if sig_tag == 0x30 {
+                        parsed_tbs_sig_alg = Some(sig_val);
+                        tbs_cursor = &tbs_cursor[s_used..];
+                        if let Some((iss_tag, iss_val, i_used)) = Self::read_der_tlv(tbs_cursor) {
+                            if iss_tag == 0x30 {
+                                parsed_issuer = Self::parse_x509_name(iss_val);
+                                tbs_cursor = &tbs_cursor[i_used..];
+                                if let Some((val_tag, val_slice, v_used)) = Self::read_der_tlv(tbs_cursor) {
+                                    if val_tag == 0x30 {
+                                        parsed_validity = Some(val_slice);
+                                        tbs_cursor = &tbs_cursor[v_used..];
+                                        if let Some((sub_tag, sub_val, sub_used)) = Self::read_der_tlv(tbs_cursor) {
+                                            if sub_tag == 0x30 {
+                                                parsed_subject = Self::parse_x509_name(sub_val);
+                                                tbs_cursor = &tbs_cursor[sub_used..];
+                                                if let Some((spki_tag, spki_val, _)) = Self::read_der_tlv(tbs_cursor) {
+                                                    if spki_tag == 0x30 {
+                                                        if let Some((alg_tag, alg_val, alg_used)) = Self::read_der_tlv(spki_val) {
+                                                            if alg_tag == 0x30 {
+                                                                parsed_spki_alg = Some(alg_val);
+                                                                if let Some((pk_tag, pk_val, _)) = Self::read_der_tlv(&spki_val[alg_used..]) {
+                                                                    if pk_tag == 0x03 {
+                                                                        parsed_spki_key = Some(pk_val);
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let sig_lookup = if tbs_end < der.len() {
+            Self::read_der_tlv(&der[tbs_end..])
+                .and_then(|(tag, val, _)| if tag == 0x30 { Some(val) } else { None })
+                .unwrap_or(&der[tbs_end..])
+        } else {
+            parsed_tbs_sig_alg.unwrap_or(tbs_data)
+        };
+        let spki_alg_region = parsed_spki_alg.unwrap_or(tbs_data);
+
+        // Signature OID lookup strictly within parsed Certificate signatureAlgorithm
+        let has_md5 = Self::find_subslice(sig_lookup, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x04]).is_some();
+        let has_sha1 = Self::find_subslice(sig_lookup, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x05]).is_some();
+        let has_sha256_rsa = Self::find_subslice(sig_lookup, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b]).is_some();
+        let has_sha384_rsa = Self::find_subslice(sig_lookup, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0c]).is_some();
+        let has_sha512_rsa = Self::find_subslice(sig_lookup, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0d]).is_some();
+        let has_ecdsa_sha256 = Self::find_subslice(sig_lookup, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]).is_some();
+        let has_ecdsa_sha384 = Self::find_subslice(sig_lookup, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03]).is_some();
+        let has_ecdsa_sha512 = Self::find_subslice(sig_lookup, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x04]).is_some();
+        let has_rsassa_pss = Self::find_subslice(sig_lookup, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0a]).is_some();
+        let has_dsa_sha1 = Self::find_subslice(sig_lookup, &[0x2a, 0x86, 0x48, 0xce, 0x38, 0x04, 0x03]).is_some();
+        let has_dsa_sha256 = Self::find_subslice(sig_lookup, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x02]).is_some();
+        let sig_is_ed25519 = Self::find_subslice(sig_lookup, &[0x2b, 0x65, 0x70]).is_some();
+        let sig_is_ed448 = Self::find_subslice(sig_lookup, &[0x2b, 0x65, 0x71]).is_some();
+
+        // Subject Public Key Algorithm evaluated strictly in SubjectPublicKeyInfo
+        let is_rsa = Self::find_subslice(spki_alg_region, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01]).is_some()
+            || Self::find_subslice(spki_alg_region, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0a]).is_some();
+        let is_dsa = Self::find_subslice(spki_alg_region, &[0x2a, 0x86, 0x48, 0xce, 0x38, 0x04, 0x01]).is_some();
+        let is_ec = Self::find_subslice(spki_alg_region, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]).is_some();
+        let pk_is_x25519 = Self::find_subslice(spki_alg_region, &[0x2b, 0x65, 0x6e]).is_some();
+        let pk_is_x448 = Self::find_subslice(spki_alg_region, &[0x2b, 0x65, 0x6f]).is_some();
+        let pk_is_ed25519 = Self::find_subslice(spki_alg_region, &[0x2b, 0x65, 0x70]).is_some();
+        let pk_is_ed448 = Self::find_subslice(spki_alg_region, &[0x2b, 0x65, 0x71]).is_some();
+        let ec_curve_bits = if Self::find_subslice(spki_alg_region, &[0x2b, 0x81, 0x04, 0x00, 0x23]).is_some() {
+            521
+        } else if Self::find_subslice(spki_alg_region, &[0x2b, 0x81, 0x04, 0x00, 0x22]).is_some() {
+            384
+        } else {
+            256
+        };
+
+        let is_mldsa44 = Self::find_subslice(spki_alg_region, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x11]).is_some();
+        let is_mldsa65 = Self::find_subslice(spki_alg_region, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12]).is_some();
+        let is_mldsa87 = Self::find_subslice(spki_alg_region, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x13]).is_some();
+        let is_mlkem512 = Self::find_subslice(spki_alg_region, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x04, 0x01]).is_some();
+        let is_mlkem768 = Self::find_subslice(spki_alg_region, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x04, 0x02]).is_some();
+        let is_mlkem1024 = Self::find_subslice(spki_alg_region, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x04, 0x03]).is_some();
+        let is_falcon512 = Self::find_subslice(spki_alg_region, &[0x2b, 0xce, 0x0f, 0x03, 0x01]).is_some();
+        let is_falcon1024 = Self::find_subslice(spki_alg_region, &[0x2b, 0xce, 0x0f, 0x03, 0x04]).is_some();
+        let is_dilithium = Self::find_subslice(spki_alg_region, &[0x2b, 0x06, 0x01, 0x04, 0x01, 0x02, 0x82, 0x0b, 0x07]).is_some();
+        let is_sphincs = Self::find_subslice(spki_alg_region, &[0x2b, 0xce, 0x0f, 0x06]).is_some();
+        let is_composite = Self::find_subslice(spki_alg_region, &[0x2b, 0x06, 0x01, 0x04, 0x01, 0x02, 0x82, 0x0b, 0x0c]).is_some()
+            || Self::find_subslice(spki_alg_region, &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x01, 0x23]).is_some();
         let is_pqc = is_mldsa44 || is_mldsa65 || is_mldsa87 || is_mlkem512 || is_mlkem768 || is_mlkem1024
             || is_falcon512 || is_falcon1024 || is_dilithium || is_sphincs || is_composite
-            || Self::find_subslice(tbs_data, &[0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04]).is_some();
+            || Self::find_subslice(spki_alg_region, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03]).is_some()
+            || Self::find_subslice(spki_alg_region, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x04]).is_some();
 
         let (pk_algo, key_bits, is_qs) = if is_mldsa44 {
             ("ML-DSA-44 (NIST FIPS 204)", 256, true)
@@ -222,12 +396,24 @@ impl CertificateScanner {
             ("Composite Hybrid PQC (Classical + Post-Quantum)", 384, true)
         } else if is_pqc {
             ("NIST ML-DSA / Post-Quantum Public Key", 256, true)
+        } else if pk_is_x25519 {
+            ("X25519 (Montgomery Curve)", 256, false)
+        } else if pk_is_x448 {
+            ("X448 (Montgomery Curve)", 448, false)
+        } else if pk_is_ed25519 {
+            ("Ed25519 (Edwards Curve)", 256, false)
+        } else if pk_is_ed448 {
+            ("Ed448 (Edwards Curve)", 448, false)
+        } else if is_dsa {
+            let dsa_bits = if der.len() > 700 { 2048 } else { 1024 };
+            ("DSA (Finite Field)", dsa_bits, false)
         } else if is_rsa {
-            // Rough estimation of RSA key modulus length from BIT STRING length
-            let rsa_bits = if der.len() > 1000 { 4096 } else if der.len() > 500 { 2048 } else { 1024 };
+            let rsa_bits = parsed_spki_key
+                .and_then(Self::parse_rsa_modulus_bits)
+                .unwrap_or(if der.len() > 1000 { 4096 } else if der.len() > 500 { 2048 } else { 1024 });
             ("RSA", rsa_bits, false)
         } else if is_ec {
-            ("ECDSA (Elliptic Curve)", 256, false)
+            ("ECDSA (Elliptic Curve)", ec_curve_bits, false)
         } else {
             ("Asymmetric Public Key (Classical)", 2048, false)
         };
@@ -236,41 +422,100 @@ impl CertificateScanner {
             ("md5WithRSAEncryption", "1.2.840.113549.1.1.4", true)
         } else if has_sha1 {
             ("sha1WithRSAEncryption", "1.2.840.113549.1.1.5", true)
+        } else if has_dsa_sha1 {
+            ("dsaWithSHA1", "1.2.840.10040.4.3", true)
+        } else if has_dsa_sha256 {
+            ("dsaWithSHA256", "2.16.840.1.101.3.4.3.2", false)
+        } else if has_rsassa_pss {
+            ("RSASSA-PSS", "1.2.840.113549.1.1.10", false)
         } else if has_sha256_rsa {
             ("sha256WithRSAEncryption", "1.2.840.113549.1.1.11", false)
+        } else if has_sha384_rsa {
+            ("sha384WithRSAEncryption", "1.2.840.113549.1.1.12", false)
+        } else if has_sha512_rsa {
+            ("sha512WithRSAEncryption", "1.2.840.113549.1.1.13", false)
+        } else if has_ecdsa_sha512 {
+            ("ecdsaWithSHA512", "1.2.840.10045.4.3.4", false)
+        } else if has_ecdsa_sha384 {
+            ("ecdsaWithSHA384", "1.2.840.10045.4.3.3", false)
         } else if has_ecdsa_sha256 {
             ("ecdsaWithSHA256", "1.2.840.10045.4.3.2", false)
+        } else if sig_is_ed25519 {
+            ("Ed25519", "1.3.101.112", false)
+        } else if sig_is_ed448 {
+            ("Ed448", "1.3.101.113", false)
         } else {
-            ("Standard Signature Algorithm", "1.2.840.113549.1.1.11", false)
+            ("Unknown / Standard Signature Algorithm", "1.2.840.113549.1.1.11", false)
         };
 
-        // Extract Common Name if printable ASCII is present
-        let mut subject = "CN=X.509 Certificate".to_string();
-        if let Some(pos) = Self::find_subslice(tbs_data, &[0x55, 0x04, 0x03]) { // OID 2.5.4.3 commonName
-            if pos + 4 < tbs_data.len() {
-                // pos + 3 is the ASN.1 string tag; pos + 4 begins the length octets
-                if let Some((str_len, len_bytes)) = Self::read_asn1_length(&tbs_data[pos + 4..]) {
-                    let val_start = pos + 4 + len_bytes;
-                    if val_start.checked_add(str_len).map(|end| end <= tbs_data.len()).unwrap_or(false) {
-                        if let Ok(cn) = std::str::from_utf8(&tbs_data[val_start..val_start + str_len]) {
-                            subject = format!("CN={}", cn);
+        let subject = parsed_subject.unwrap_or_else(|| {
+            if let Some(cn_pos) = Self::find_subslice(tbs_data, &[0x55, 0x04, 0x03]) {
+                if cn_pos + 4 < tbs_data.len() {
+                    if let Some((str_len, len_bytes)) = Self::read_asn1_length(&tbs_data[cn_pos + 4..]) {
+                        let val_start = cn_pos + 4 + len_bytes;
+                        if val_start.checked_add(str_len).map(|end| end <= tbs_data.len()).unwrap_or(false) {
+                            if let Ok(cn) = std::str::from_utf8(&tbs_data[val_start..val_start + str_len]) {
+                                return format!("CN={}", cn);
+                            }
+                        }
+                    }
+                }
+            }
+            "CN=X.509 Certificate".to_string()
+        });
+        let issuer = parsed_issuer.unwrap_or_else(|| "Certificate Authority / Issuer".to_string());
+
+        // Extract Validity ::= SEQUENCE { notBefore Time, notAfter Time } in TBS to avoid matching random key bytes
+        let mut time_strings: Vec<(u8, String)> = Vec::new();
+        let is_valid_asn1_time = |tag: u8, s: &str| -> bool {
+            let valid_len = match tag {
+                0x17 => (11..=17).contains(&s.len()),
+                0x18 => (15..=23).contains(&s.len()),
+                _ => false,
+            };
+            valid_len && (s.ends_with('Z') || s.contains('+') || s.contains('-'))
+                && s.chars().all(|c| c.is_ascii_digit() || matches!(c, 'Z' | '+' | '-' | '.'))
+        };
+
+        if let Some(val_slice) = parsed_validity {
+            if let Some((t1_tag, t1_bytes, used1)) = Self::read_der_tlv(val_slice) {
+                if let Some((t2_tag, t2_bytes, _)) = Self::read_der_tlv(&val_slice[used1..]) {
+                    if let (Ok(s1), Ok(s2)) = (std::str::from_utf8(t1_bytes), std::str::from_utf8(t2_bytes)) {
+                        if is_valid_asn1_time(t1_tag, s1) && is_valid_asn1_time(t2_tag, s2) {
+                            time_strings.push((t1_tag, s1.to_string()));
+                            time_strings.push((t2_tag, s2.to_string()));
                         }
                     }
                 }
             }
         }
-
-        // Extract Validity: scan for UTCTime (0x17) and GeneralizedTime (0x18)
-        let mut time_strings = Vec::new();
         let mut i = 0;
-        while i + 2 < tbs_data.len() {
-            let tag = tbs_data[i];
-            if tag == 0x17 || tag == 0x18 {
-                let len = tbs_data[i + 1] as usize;
-                if (10..=20).contains(&len) && i + 2 + len <= tbs_data.len() {
-                    if let Ok(s) = std::str::from_utf8(&tbs_data[i + 2..i + 2 + len]) {
-                        if s.chars().all(|c| c.is_ascii_digit() || c == 'Z' || c == '+' || c == '-') {
-                            time_strings.push(s.to_string());
+        while time_strings.is_empty() && i + 6 < tbs_data.len() {
+            if tbs_data[i] == 0x30 {
+                if let Some((seq_len, seq_len_bytes)) = Self::read_asn1_length(&tbs_data[i + 1..]) {
+                    let inner_start = i + 1 + seq_len_bytes;
+                    let inner_end = inner_start.saturating_add(seq_len);
+                    if (24..=64).contains(&seq_len) && inner_end <= tbs_data.len() && inner_start + 2 < inner_end {
+                        let t1_tag = tbs_data[inner_start];
+                        let t1_len = tbs_data[inner_start + 1] as usize;
+                        let t1_val_start = inner_start + 2;
+                        let t2_start = t1_val_start + t1_len;
+                        if (t1_tag == 0x17 || t1_tag == 0x18) && t2_start + 2 <= inner_end {
+                            let t2_tag = tbs_data[t2_start];
+                            let t2_len = tbs_data[t2_start + 1] as usize;
+                            let t2_val_start = t2_start + 2;
+                            if (t2_tag == 0x17 || t2_tag == 0x18) && t2_val_start + t2_len == inner_end {
+                                if let (Ok(s1), Ok(s2)) = (
+                                    std::str::from_utf8(&tbs_data[t1_val_start..t1_val_start + t1_len]),
+                                    std::str::from_utf8(&tbs_data[t2_val_start..t2_val_start + t2_len]),
+                                ) {
+                                    if is_valid_asn1_time(t1_tag, s1) && is_valid_asn1_time(t2_tag, s2) {
+                                        time_strings.push((t1_tag, s1.to_string()));
+                                        time_strings.push((t2_tag, s2.to_string()));
+                                        break;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -282,30 +527,51 @@ impl CertificateScanner {
         let mut expiration_str = "Not Specified".to_string();
 
         if time_strings.len() >= 2 {
-            let not_after = &time_strings[1];
-            let (exp_year, exp_month, exp_day) = if not_after.len() >= 11 && not_after.len() <= 13 {
+            let (tag, ref not_after) = time_strings[1];
+            let (exp_year, exp_month, exp_day, exp_hour, exp_min, exp_sec) = if tag == 0x17 && not_after.len() >= 10 {
                 let yy: u32 = not_after[0..2].parse().unwrap_or(0);
                 let full_y = if yy >= 50 { 1900 + yy } else { 2000 + yy };
                 let mm: u32 = not_after[2..4].parse().unwrap_or(1);
                 let dd: u32 = not_after[4..6].parse().unwrap_or(1);
-                (full_y, mm, dd)
-            } else if not_after.len() >= 14 {
+                let hh: u32 = not_after[6..8].parse().unwrap_or(0);
+                let mi: u32 = not_after[8..10].parse().unwrap_or(0);
+                let ss: u32 = if not_after.len() >= 12 && not_after.as_bytes()[10].is_ascii_digit() && not_after.as_bytes()[11].is_ascii_digit() {
+                    not_after[10..12].parse().unwrap_or(0)
+                } else {
+                    0
+                };
+                (full_y, mm, dd, hh, mi, ss)
+            } else if tag == 0x18 && not_after.len() >= 12 {
                 let yyyy: u32 = not_after[0..4].parse().unwrap_or(0);
                 let mm: u32 = not_after[4..6].parse().unwrap_or(1);
                 let dd: u32 = not_after[6..8].parse().unwrap_or(1);
-                (yyyy, mm, dd)
+                let hh: u32 = not_after[8..10].parse().unwrap_or(0);
+                let mi: u32 = not_after[10..12].parse().unwrap_or(0);
+                let ss: u32 = if not_after.len() >= 14 && not_after.as_bytes()[12].is_ascii_digit() && not_after.as_bytes()[13].is_ascii_digit() {
+                    not_after[12..14].parse().unwrap_or(0)
+                } else {
+                    0
+                };
+                (yyyy, mm, dd, hh, mi, ss)
             } else {
-                (2099, 1, 1)
+                (2099, 1, 1, 0, 0, 0)
             };
 
             expiration_str = format!("{:04}-{:02}-{:02}", exp_year, exp_month, exp_day);
 
-            // Compute current date dynamically from UNIX epoch timestamp (eliminates hardcoded dates)
+            // Compute current date/time dynamically from UNIX epoch timestamp on native targets (WASM falls back safely)
+            #[cfg(not(target_arch = "wasm32"))]
             let secs = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs();
+            #[cfg(target_arch = "wasm32")]
+            let secs: u64 = 1767225600; // 2026-01-01T00:00:00Z baseline when system clock unavailable in wasm32
             let epoch_days = secs / 86400;
+            let day_secs = (secs % 86400) as u32;
+            let curr_hour = day_secs / 3600;
+            let curr_min = (day_secs % 3600) / 60;
+            let curr_sec = day_secs % 60;
             let mut y = 1970u32;
             let mut d = epoch_days as u32;
             #[allow(clippy::manual_is_multiple_of)]
@@ -330,9 +596,8 @@ impl CertificateScanner {
             let curr_month = month;
             let curr_day = d + 1;
 
-            if exp_year < curr_year
-                || (exp_year == curr_year && exp_month < curr_month)
-                || (exp_year == curr_year && exp_month == curr_month && exp_day < curr_day)
+            if (exp_year, exp_month, exp_day, exp_hour, exp_min, exp_sec)
+                < (curr_year, curr_month, curr_day, curr_hour, curr_min, curr_sec)
             {
                 is_expired = true;
             }
@@ -343,8 +608,8 @@ impl CertificateScanner {
         let problematic_ca = Self::check_problematic_ca(&tbs_lossy_str);
 
         Some(ParsedCertificate {
-            subject: subject.clone(),
-            issuer: "Certificate Authority / Issuer".to_string(),
+            subject,
+            issuer,
             public_key_algorithm: pk_algo.to_string(),
             key_size_bits: key_bits,
             signature_algorithm: sig_algo.to_string(),
@@ -506,7 +771,7 @@ impl CertificateScanner {
                 line_number: cert_idx as u32,
                 remediation: "Reissue and deploy updated certificate before production deployment.".to_string(),
                 rule_id: Some("PQC-CERT-EXPIRED".to_string()),
-                quantum_risk: Some("VULNERABLE".to_string()),
+                quantum_risk: Some(if cert.is_quantum_safe { "SAFE" } else { "VULNERABLE" }.to_string()),
                 confidence: Some("HIGH".to_string()),
                 snippet: Some(format!("Subject: {} | Expired: {}", cert.subject, cert.expiration_str)),
                 column_number: Some(1),

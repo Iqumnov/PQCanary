@@ -2,6 +2,7 @@ import { Title, Meta, Link } from "@solidjs/meta";
 
 export default function Fips203Doc() {
   return (
+    <div style={{ "min-height": "100vh", width: "100%", background: "#0C0A09" }}>
     <main style={{ "max-width": "860px", margin: "0 auto", padding: "4rem 1.5rem", "font-family": "system-ui, -apple-system, sans-serif", color: "#F5F5F4", "line-height": "1.7" }}>
       <Title>NIST FIPS 203 (ML-KEM) Post-Quantum Cryptography Audit | PQCanary</Title>
       <Meta name="description" content="Technical audit guide for NIST FIPS 203 (Module-Lattice Key Encapsulation Mechanism / Kyber). Audit security categories, detect KyberSlash timing defects, and generate hybrid migration patches." />
@@ -50,17 +51,17 @@ export default function Fips203Doc() {
               </tr>
               <tr style={{ "border-bottom": "1px solid rgba(255,255,255,0.06)" }}>
                 <td style={{ padding: "0.75rem", "font-weight": "600" }}>ML-KEM-768</td>
-                <td style={{ padding: "0.75rem" }}>Category 3 (AES-192)</td>
+                <td style={{ padding: "0.75rem" }}>Category 3 (AES-192 eq.)</td>
                 <td style={{ padding: "0.75rem" }}>1184</td>
                 <td style={{ padding: "0.75rem" }}>1088</td>
-                <td style={{ padding: "0.75rem", color: "#10B981" }}>CNSA 2.0 Primary Choice</td>
+                <td style={{ padding: "0.75rem" }}>NIST Default Recommendation</td>
               </tr>
               <tr style={{ "border-bottom": "1px solid rgba(255,255,255,0.06)" }}>
                 <td style={{ padding: "0.75rem", "font-weight": "600" }}>ML-KEM-1024</td>
-                <td style={{ padding: "0.75rem" }}>Category 5 (AES-256)</td>
+                <td style={{ padding: "0.75rem" }}>Category 5 (AES-256 eq.)</td>
                 <td style={{ padding: "0.75rem" }}>1568</td>
                 <td style={{ padding: "0.75rem" }}>1568</td>
-                <td style={{ padding: "0.75rem" }}>High-Assurance / Top Secret</td>
+                <td style={{ padding: "0.75rem", color: "#10B981" }}>CNSA 2.0 Mandatory / Top Secret</td>
               </tr>
             </tbody>
           </table>
@@ -70,11 +71,13 @@ export default function Fips203Doc() {
       <section style={{ "margin-bottom": "3rem" }}>
         <h2 style={{ "font-size": "1.6rem", color: "#FFFFFF", "margin-bottom": "1rem" }}>Auditing Codebases for FIPS 203 Readiness</h2>
         <pre style={{ background: "#141210", padding: "1.25rem", "border-radius": "10px", border: "1px solid rgba(255,255,255,0.1)", overflow: "auto", "font-family": "'JetBrains Mono', monospace", color: "#FDE68A", "font-size": "0.9rem" }}>
-# Run a full FIPS 203 audit on your repository
-pqcanary scan . --rule-tag fips203 -f markdown -o fips203-audit.md
+# Run a full codebase audit and inspect ML-KEM/FIPS 203 classification
+pqcanary scan . -f markdown -o fips203-audit.md
+pqcanary classify ML-KEM-768
         </pre>
       </section>
     </main>
+    </div>
   );
 }
 

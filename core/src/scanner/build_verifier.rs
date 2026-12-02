@@ -18,16 +18,19 @@ impl BuildVerifier {
         Self { merkle_leaves: Vec::new() }
     }
 
-    /// Compute the SHA-256 hash of a byte slice.
-    fn sha256(data: &[u8]) -> [u8; 32] {
+    /// Compute the RFC 6962 domain-separated leaf SHA-256 hash: SHA-256(0x00 || data).
+    fn hash_leaf(data: &[u8]) -> [u8; 32] {
         let mut hasher = Sha256::new();
+        hasher.update([0x00u8]);
         hasher.update(data);
         hasher.finalize().into()
     }
 
-    /// Hash two 32-byte child hashes together (standard Merkle node construction).
+    /// Hash two 32-byte child hashes together with RFC 6962 node prefix 0x01:
+    /// SHA-256(0x01 || left || right) to prevent second-preimage tree collisions.
     fn hash_pair(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
         let mut hasher = Sha256::new();
+        hasher.update([0x01u8]);
         hasher.update(left);
         hasher.update(right);
         hasher.finalize().into()
@@ -38,15 +41,25 @@ impl BuildVerifier {
         hash.iter().map(|b| format!("{:02x}", b)).collect()
     }
 
-    /// Insert a source file into the Merkle tree.
-    /// The leaf hash is SHA-256(file_content_bytes).
+    /// Insert a source file into the Merkle tree (domain-separated leaf).
     pub fn insert_source_file(&mut self, file_content: &str) {
-        self.merkle_leaves.push(Self::sha256(file_content.as_bytes()));
+        self.merkle_leaves.push(Self::hash_leaf(file_content.as_bytes()));
+    }
+
+    /// Insert a path-bound source file into the Merkle tree (`0x00 || path || 0x00 || content`).
+    pub fn insert_named_source_file(&mut self, file_path: &str, file_content: &str) {
+        let normalized_path = file_path.replace('\\', "/");
+        let mut hasher = Sha256::new();
+        hasher.update([0x00u8]);
+        hasher.update(normalized_path.as_bytes());
+        hasher.update([0x00u8]);
+        hasher.update(file_content.as_bytes());
+        self.merkle_leaves.push(hasher.finalize().into());
     }
 
     /// Insert a raw byte slice (e.g. compiled artifact).
     pub fn insert_bytes(&mut self, data: &[u8]) {
-        self.merkle_leaves.push(Self::sha256(data));
+        self.merkle_leaves.push(Self::hash_leaf(data));
     }
 
     /// Recursively compute the Merkle Root of all tracked source files.

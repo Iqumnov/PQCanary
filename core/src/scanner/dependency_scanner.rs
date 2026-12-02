@@ -720,7 +720,11 @@ impl DependencyScanner {
         let check_deps = |deps_val: Option<&JsonValue>, findings: &mut Vec<ComprehensiveFinding>| {
             if let Some(JsonValue::Object(map)) = deps_val {
                 for (pkg, ver_val) in map {
-                    let version = ver_val.as_str().unwrap_or("latest").trim_start_matches(['^', '~']);
+                    let version = ver_val
+                        .as_str()
+                        .unwrap_or("latest")
+                        .trim()
+                        .trim_start_matches(['^', '~', '>', '<', '=', 'v', ' ']);
                     for lib in KNOWN_CRYPTO_LIBRARIES.iter().filter(|l| l.ecosystem == "npm") {
                         if pkg.eq_ignore_ascii_case(lib.name) {
                             findings.push(Self::build_dep_finding(
@@ -806,30 +810,42 @@ impl DependencyScanner {
 
         for (idx, line) in content.lines().enumerate() {
             let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') || (!trimmed.contains('@') && !trimmed.contains(':')) {
+            if trimmed.is_empty() || trimmed.starts_with('#') || (!trimmed.contains('@') && !trimmed.contains(':') && !trimmed.contains('/')) {
                 continue;
             }
             for lib in KNOWN_CRYPTO_LIBRARIES.iter().filter(|l| l.ecosystem == "npm") {
                 let pkg_needle = lib.name;
-                // Zero-allocation prefix check matching /{pkg}@, '/{pkg}@, "{pkg}":, {pkg}:, '{pkg}@
-                let s = trimmed.strip_prefix('\'').unwrap_or(trimmed);
-                let s = s.strip_prefix('/').unwrap_or(s);
-                let s = s.strip_prefix('"').unwrap_or(s);
-                let is_match = if let Some(rest) = s.strip_prefix(pkg_needle) {
-                    rest.starts_with('@') || rest.starts_with(':') || rest.starts_with("\":") || rest.starts_with("':")
+                // Match pnpm v6/v9 (/pkg@ver:, pkg@ver:, pkg: ver) and pnpm v5 (/pkg/ver:)
+                let s = trimmed.trim_start_matches(['\'', '"', '/']);
+                let Some(rest) = s.strip_prefix(pkg_needle) else {
+                    continue;
+                };
+                let parsed_ver = if let Some(after_at) = rest.strip_prefix('@') {
+                    after_at
+                        .split([':', '(', '\'', '"'])
+                        .next()
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or("locked")
+                } else if let Some(after_slash) = rest.strip_prefix('/') {
+                    after_slash
+                        .split([':', '(', '\'', '"'])
+                        .next()
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or("locked")
+                } else if let Some(after_colon) = rest.strip_prefix(':').or_else(|| rest.strip_prefix("':")).or_else(|| rest.strip_prefix("\":")) {
+                    let cleaned = after_colon.trim().trim_matches(['\'', '"', ' ']);
+                    if cleaned.is_empty() || cleaned.starts_with('{') { "locked" } else { cleaned }
                 } else {
-                    false
+                    continue;
                 };
 
-                if is_match && seen.insert(lib.name) {
-                    let ver = trimmed.split('@').next_back()
-                        .or_else(|| trimmed.split(':').next_back())
-                        .unwrap_or("locked")
-                        .trim_matches(|c: char| c == '\'' || c == '"' || c == ':' || c == '(' || c == ')' || c.is_whitespace());
+                if seen.insert(lib.name) {
                     let mut finding = Self::build_dep_finding(
                         file_path,
                         lib.name,
-                        ver,
+                        parsed_ver,
                         "npm",
                         lib,
                         trimmed,
@@ -895,19 +911,63 @@ impl DependencyScanner {
     fn scan_cargo_toml(file_path: &str, content: &str) -> Vec<ComprehensiveFinding> {
         let mut findings = Vec::new();
         let mut in_deps = false;
+        let mut table_pkg: Option<&str> = None;
 
         for (idx, line) in content.lines().enumerate() {
-            let trimmed = line.trim();
-            if trimmed.starts_with('[') && trimmed.ends_with(']') {
-                let section = trimmed.trim_matches(|c| c == '[' || c == ']');
-                in_deps = section == "dependencies" || section == "dev-dependencies" || section.ends_with(".dependencies");
+            let no_comment = line.split('#').next().unwrap_or("").trim();
+            if no_comment.is_empty() {
+                continue;
+            }
+            if no_comment.starts_with('[') && no_comment.ends_with(']') {
+                let section = no_comment.trim_matches(|c| c == '[' || c == ']').trim();
+                table_pkg = None;
+                in_deps = section == "dependencies"
+                    || section == "dev-dependencies"
+                    || section == "build-dependencies"
+                    || section.ends_with(".dependencies")
+                    || section.ends_with(".dev-dependencies");
+                if !in_deps {
+                    for prefix in ["dependencies.", "dev-dependencies.", "build-dependencies."] {
+                        if let Some(sub) = section.strip_prefix(prefix) {
+                            table_pkg = Some(sub.trim());
+                            break;
+                        }
+                    }
+                }
                 continue;
             }
 
-            if in_deps && !trimmed.starts_with('#') && trimmed.contains('=') {
-                if let Some((pkg, ver_part)) = trimmed.split_once('=') {
+            if let Some(pkg_name) = table_pkg {
+                if let Some((k, v)) = no_comment.split_once('=') {
+                    if k.trim() == "version" {
+                        let ver = v.trim().trim_matches(['"', '\'']);
+                        for lib in KNOWN_CRYPTO_LIBRARIES.iter().filter(|l| l.ecosystem == "cargo") {
+                            if pkg_name.eq_ignore_ascii_case(lib.name) {
+                                let mut finding = Self::build_dep_finding(file_path, pkg_name, ver, "cargo", lib, line);
+                                finding.line_number = (idx + 1) as u32;
+                                findings.push(finding);
+                            }
+                        }
+                        table_pkg = None;
+                    }
+                }
+                continue;
+            }
+
+            if in_deps {
+                if let Some((pkg, ver_part)) = no_comment.split_once('=') {
                     let pkg_name = pkg.trim();
-                    let ver = ver_part.trim().trim_matches(|c| c == '"' || c == '\'' || c == '{' || c == '}');
+                    let rhs = ver_part.trim();
+                    let ver = if rhs.starts_with('{') {
+                        rhs.split("version")
+                            .nth(1)
+                            .and_then(|s| s.split('=').nth(1))
+                            .and_then(|s| s.trim_start().split([',', '}']).next())
+                            .map(|s| s.trim().trim_matches(['"', '\'', ' ']))
+                            .unwrap_or("defined")
+                    } else {
+                        rhs.trim_matches(|c| c == '"' || c == '\'' || c == ' ')
+                    };
                     for lib in KNOWN_CRYPTO_LIBRARIES.iter().filter(|l| l.ecosystem == "cargo") {
                         if pkg_name.eq_ignore_ascii_case(lib.name) {
                             let mut finding = Self::build_dep_finding(
@@ -1290,7 +1350,11 @@ impl DependencyScanner {
         let check_deps = |deps_val: Option<&JsonValue>, findings: &mut Vec<ComprehensiveFinding>| {
             if let Some(JsonValue::Object(map)) = deps_val {
                 for (pkg, ver_val) in map {
-                    let version = ver_val.as_str().unwrap_or("latest").trim_start_matches(['^', '~']);
+                    let version = ver_val
+                        .as_str()
+                        .unwrap_or("latest")
+                        .trim()
+                        .trim_start_matches(['^', '~', '>', '<', '=', 'v', ' ']);
                     for lib in KNOWN_CRYPTO_LIBRARIES.iter().filter(|l| l.ecosystem == "composer") {
                         if pkg.eq_ignore_ascii_case(lib.name) || pkg.strip_suffix(lib.name).is_some_and(|p| p.ends_with('/')) {
                             findings.push(Self::build_dep_finding(

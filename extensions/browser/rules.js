@@ -205,7 +205,7 @@ const BUILTIN_RULES = [
     "default_confidence": "High",
     "description": "RSA asymmetric algorithm detected. Vulnerable to polynomial-time Shor's quantum algorithm factorization.",
     "remediation": "Migrate asymmetric operations to NIST post-quantum standards: ML-KEM (FIPS 203) or ML-DSA (FIPS 204).",
-    "regex_pattern": "(?i)\\b(RSA_PKCS1_PADDING|RSA_NO_PADDING|RSASSA-PKCS1-v1_5|RSA_generate_key|rsa\\.GenerateKey|RSA\\.generate|RSAPublicKey|RSAPrivateKey|crypto/rsa)\\b",
+    "regex_pattern": "(?i)(?:\\b(?:RSA_PKCS1_PADDING|RSA_NO_PADDING|RSASSA-PKCS1-v1_5|RSA-OAEP|RSA_generate_key|rsa\\.GenerateKey|RSA\\.generate|RSAPublicKey|RSAPrivateKey|crypto/rsa)\\b|\\bgenerateKeyPair(?:Sync)?\\s*\\(\\s*['\"]rsa(?:-pss)?['\"])",
     "tags": [
       "rsa",
       "quantum-vulnerable",
@@ -222,7 +222,7 @@ const BUILTIN_RULES = [
     "default_confidence": "High",
     "description": "Elliptic curve cryptography detected. Discrete logarithms over elliptic curves are broken by Shor's algorithm.",
     "remediation": "Transition key exchange to ML-KEM (FIPS 203) and signatures to ML-DSA (FIPS 204).",
-    "regex_pattern": "(?i)\\b(ECDSA|ECDH|secp256k1|secp256r1|secp384r1|prime256v1|P-256|P-384|P-521|crypto/ecdsa|crypto/elliptic)\\b",
+    "regex_pattern": "(?i)(?:\\b(?:ECDSA|ECDH|secp256k1|secp256r1|secp384r1|prime256v1|P-256|P-384|P-521|crypto/ecdsa|crypto/elliptic)\\b|\\bgenerateKeyPair(?:Sync)?\\s*\\(\\s*['\"]ec['\"])",
     "tags": [
       "ecc",
       "ecdsa",
@@ -306,7 +306,7 @@ const BUILTIN_RULES = [
     "default_confidence": "High",
     "description": "56-bit DES is broken by brute force in hours classically, and instantly broken by Grover's algorithm.",
     "remediation": "Replace with AES-256-GCM immediately.",
-    "regex_pattern": "(?i)\\b(DES_ecb_encrypt|DES_cbc_encrypt|crypto/des\\b|DESCryptoServiceProvider|\"DES\"\\b|'DES'\\b)\\b",
+    "regex_pattern": "(?i)(?:\\b(DES_ecb_encrypt|DES_cbc_encrypt|crypto/des|DESCryptoServiceProvider)\\b|\"DES\"|'DES')",
     "tags": [
       "des",
       "broken",
@@ -429,7 +429,7 @@ const BUILTIN_RULES = [
     "default_confidence": "High",
     "description": "NIST SP 800-38D approved AEAD authenticated encryption mode.",
     "remediation": "Ensure 256-bit keys are used for post-quantum resistance against Grover's algorithm, and nonces are never reused.",
-    "regex_pattern": "(?i)\\b(aes-256-gcm|aes-128-gcm|AES_GCM|Cipher\\.getInstance\\(\"AES/GCM/NoPadding\"\\))\\b",
+    "regex_pattern": "(?i)\\b(aes-256-gcm|AES_GCM|Cipher\\.getInstance\\(\"AES/GCM/NoPadding\"\\))\\b",
     "tags": [
       "aes-gcm",
       "aead",
@@ -445,7 +445,7 @@ const BUILTIN_RULES = [
     "default_confidence": "High",
     "description": "RFC 8439 standardized high-speed authenticated encryption with 256-bit security.",
     "remediation": "Post-quantum safe symmetric cipher. Ensure 96-bit nonce uniqueness per key.",
-    "regex_pattern": "(?i)\\b(chacha20-poly1305|ChaCha20Poly1305|crypto_aead_chacha20poly1305)\\b",
+    "regex_pattern": "(?i)\\b(?:chacha20-poly1305(?:$|[^@a-zA-Z0-9_-])|ChaCha20Poly1305\\b|crypto_aead_chacha20poly1305\\b)",
     "tags": [
       "chacha20",
       "poly1305",
@@ -1394,7 +1394,7 @@ const BUILTIN_RULES = [
     "default_confidence": "High",
     "description": "Python requirements.txt or pyproject.toml specifying PyCrypto (unmaintained) or classical RSA/ECDSA packages.",
     "remediation": "Use standard `cryptography` library with post-quantum extensions or liboqs-python.",
-    "regex_pattern": "(?i)\\b(pycrypto\\b|pycryptodome\\b|rsa\\b|ecdsa\\b)\\s*([=><~]|\\n)",
+    "regex_pattern": "(?im)^\\s*(?:pycrypto|pycryptodome|rsa|ecdsa)\\b(?:\\[[^\\]]+\\])?\\s*(?:[=><~!]|$)",
     "tags": [
       "python",
       "requirements",
@@ -1587,7 +1587,7 @@ const BUILTIN_RULES = [
     "default_confidence": "High",
     "description": "Kubernetes Ingress annotation configures deprecated TLS protocols or RSA/legacy cipher suites.",
     "remediation": "Configure `ssl-protocols: 'TLSv1.2 TLSv1.3'` and enforce forward-secret ECDHE/PQC ciphers.",
-    "regex_pattern": "(?i)nginx\\.ingress\\.kubernetes\\.io/ssl-(?:ciphers|protocols)\\s*:\\s*['\"]?[^\\n\"]*(?:RSA|DES|3DES|RC4|TLSv1(?:\\.0|\\.1)?)\\b",
+    "regex_pattern": "(?i)nginx\\.ingress\\.kubernetes\\.io/ssl-(?:ciphers|protocols)\\s*:\\s*['\"]?[^\\n\"]*(?:(?:^|[\\s:\"'=,])(?:RSA|DES|3DES|RC4)(?:$|[\\s:\"',])|TLSv1(?:\\.[01])?(?:[^.0-9]|$))",
     "tags": [
       "kubernetes",
       "ingress",
@@ -1621,7 +1621,7 @@ const BUILTIN_RULES = [
     "default_confidence": "High",
     "description": "Nginx ssl_ciphers or Apache SSLCipherSuite directive enables static RSA key exchange or broken ciphers (3DES, RC4).",
     "remediation": "Remove static RSA and 3DES/RC4 cipher suites. Configure modern AEAD ciphers with hybrid post-quantum key exchange.",
-    "regex_pattern": "(?m)^\\s*(?:ssl_ciphers|SSLCipherSuite)\\s+[^;]*(?:RSA|DES-CBC3-SHA|3DES|RC4|DES)\\b",
+    "regex_pattern": "(?m)^\\s*(?:ssl_ciphers|SSLCipherSuite)\\s+[^;\\n]*(?:^|[\\s:\"':])(?:RSA|DES-CBC3-SHA|3DES|RC4|DES)(?:$|[\\s:\"':;])",
     "tags": [
       "nginx",
       "apache",
@@ -1638,7 +1638,7 @@ const BUILTIN_RULES = [
     "default_confidence": "High",
     "description": "Nginx or Apache configuration allows legacy TLS 1.0 or TLS 1.1 protocol handshakes.",
     "remediation": "Update configuration to allow only TLSv1.2 and TLSv1.3 (e.g. `ssl_protocols TLSv1.2 TLSv1.3;`).",
-    "regex_pattern": "(?m)^\\s*(?:ssl_protocols|SSLProtocol|proxy_ssl_protocols)\\s+[^;]*(?:TLSv1(?:\\.0|\\.1)?(?:$|[^0-9.]))",
+    "regex_pattern": "(?m)^\\s*(?:ssl_protocols|SSLProtocol|proxy_ssl_protocols)\\s+[^;\\n]*(?:^|[\\s:\"'+])(?:TLSv1(?:\\.[01])?)(?:$|[\\s;\"'])",
     "tags": [
       "nginx",
       "apache",
@@ -1738,7 +1738,7 @@ const BUILTIN_RULES = [
     "default_confidence": "High",
     "description": "Java security configuration (java.security) explicitly references legacy algorithms in disabled settings.",
     "remediation": "Ensure `jdk.tls.disabledAlgorithms` disables SSLv3, TLSv1, TLSv1.1, RC4, DES, MD5withRSA, and DH keySize < 2048.",
-    "regex_pattern": "(?i)jdk\\.(?:tls|certpath)\\.disabledAlgorithms\\s*=\\s*[^;\\n]*\\b(?:TLSv1(?:\\.0|\\.1)?|MD5|RC4)\\b",
+    "regex_pattern": "(?i)jdk\\.(?:tls|certpath)\\.disabledAlgorithms\\s*=\\s*[^;\\n]*(?:TLSv1(?:\\.[01])?(?:[^.0-9]|$)|\\bMD5\\b|\\bRC4\\b)",
     "tags": [
       "java",
       "security",
@@ -1847,14 +1847,14 @@ const BUILTIN_RULES = [
   },
   {
     "id": "PQC-KEY-PKCS8-001",
-    "name": "PKCS#8 Private Key Container",
+    "name": "Encrypted PKCS#8 Private Key Container",
     "category": "Certificates & Keys",
-    "severity": "HIGH",
-    "quantum_risk": "Unknown",
+    "severity": "MEDIUM",
+    "quantum_risk": "Partial",
     "default_confidence": "High",
-    "description": "PKCS#8 private key structure detected.",
+    "description": "Encrypted PKCS#8 private key block detected.",
     "remediation": "Verify underlying algorithm is post-quantum safe or hybrid. Ensure encryption at rest.",
-    "regex_pattern": "-----BEGIN (?:ENCRYPTED )?PRIVATE KEY-----",
+    "regex_pattern": "-----BEGIN ENCRYPTED PRIVATE KEY-----",
     "tags": [
       "pkcs8",
       "private-key"
@@ -2148,11 +2148,11 @@ const BUILTIN_RULES = [
     "name": "KyberSlash 1 & 2 Secret Division Timing Leak (CVE-2024-56145 / CVE-2024-56146)",
     "category": "Real-World Cryptographic CVEs",
     "severity": "CRITICAL",
-    "quantum_risk": "Safe",
+    "quantum_risk": "Vulnerable",
     "default_confidence": "High",
     "description": "Secret-dependent integer division in ML-KEM/Kyber reference decapsulation leaking private key bits (CVE-2024-56145/CVE-2024-56146).",
     "remediation": "Upgrade ML-KEM / Kyber implementations to patched constant-time releases (e.g. liboqs >= 0.9.2, PQClean >= Jan 2024, or FIPS 203 compliant constant-time code).",
-    "regex_pattern": "(?i)(?:\\bkyberslash\\b|poly_frommsg\\s*\\([^)]*\\/|\\bliboqs\\s*<\\s*0\\.9\\.2|\\bpqclean_kyber.*division\\b)",
+    "regex_pattern": "(?i)(?:\\bkyberslash\\b|poly_frommsg\\s*\\([^)]*[^*\\/]\\s*\\/(?:[^*]|$)|\\bliboqs\\s*<\\s*0\\.9\\.2|\\bpqclean_kyber.*division\\b)",
     "tags": [
       "cve-2024-56145",
       "cve-2024-56146",
@@ -2471,7 +2471,7 @@ const BUILTIN_RULES = [
     "name": "Falcon (FN-DSA) IEEE 754 Floating-Point Side-Channel Timing Leak",
     "category": "Quantum Vulnerability Research",
     "severity": "HIGH",
-    "quantum_risk": "Safe",
+    "quantum_risk": "Vulnerable",
     "default_confidence": "High",
     "description": "Native hardware floating-point operations in Falcon lattice sampler leaking secret polynomial coefficients via microarchitectural timing differences.",
     "remediation": "Use Karney constant-time emulation or constant-time fixed-point integer arithmetic for Falcon / FN-DSA (NIST FIPS 206) signature generation.",
@@ -2561,7 +2561,7 @@ const BUILTIN_RULES = [
     "name": "PQC Chosen-Ciphertext Oracle Explicit Rejection Flaw (FIPS 203 Section 7)",
     "category": "Bleeding-Edge Cryptographic Research",
     "severity": "HIGH",
-    "quantum_risk": "Safe",
+    "quantum_risk": "Vulnerable",
     "default_confidence": "Medium",
     "description": "Explicit rejection on invalid ciphertext during ML-KEM/Kyber decapsulation creates a 1-bit chosen-ciphertext oracle leaking secret lattice vectors.",
     "remediation": "Enforce implicit rejection per NIST FIPS 203 Section 7: return pseudorandom key K = SHAKE256(z || c) when re-encryption check c != c' fails.",

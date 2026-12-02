@@ -31,15 +31,13 @@ spec:
           effect: NoExecute
       containers:
         - name: node-auditor
-          image: pqcanary/pqcanary:latest
+          image: ghcr.io/iqumnov/pqcanary:latest
           imagePullPolicy: IfNotPresent
           command:
-            - "/app/pqcanary"
-            - "daemon"
-            - "--mode"
-            - "k8s-agent"
-            - "--mesh-endpoint"
-            - "http://pqcanary-service.pqcanary.svc.cluster.local:8080"
+            - "/usr/local/bin/pqcanary"
+            - "serve"
+            - "--port"
+            - "8080"
           env:
             - name: NODE_NAME
               valueFrom:
@@ -66,13 +64,13 @@ spec:
               memory: "512Mi"
           securityContext:
             readOnlyRootFilesystem: true
-            runAsNonRoot: false
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
             capabilities:
               drop:
                 - ALL
-              add:
-                - SYS_PTRACE
-                - DAC_READ_SEARCH
           volumeMounts:
             - name: host-proc
               mountPath: /host/proc
@@ -87,7 +85,7 @@ spec:
               mountPath: /run/containerd/containerd.sock
               readOnly: true
             - name: tmp-scratch
-              mountPath: /tmp
+              mountPath: /tmp/pqcanary-temp
       volumes:
         - name: host-proc
           hostPath:

@@ -131,12 +131,21 @@ export function generateCsvReport(findings: ComprehensiveFinding[], bundle?: Ful
 
 function escapeCsv(val: string): string {
   if (!val) return '""';
-  const trimmed = val.trimStart();
-  // CSV Injection Defense (CWE-1236)
-  const needsPrefix = ['=', '+', '-', '@', '\t', '|', '%'].some(c => trimmed.startsWith(c));
-  const sanitized = needsPrefix ? `'${val}` : val;
+  const str = String(val);
+  const trimmed = str.replace(/^[\s\u00A0]+/, '');
+  // CSV Injection Defense (CWE-1236) including tabs, CR/LF, and formula prefixes after whitespace
+  const needsPrefix =
+    str.startsWith('\t') ||
+    str.startsWith('\r') ||
+    str.startsWith('\n') ||
+    ['=', '+', '-', '@', '|', '%'].some(c => trimmed.startsWith(c));
+  const sanitized = needsPrefix ? `'${str}` : str;
   const clean = sanitized.replace(/"/g, '""');
   return `"${clean}"`;
+}
+
+function escapeMd(val: string): string {
+  return String(val || '').replace(/\|/g, '\\|').replace(/[\r\n`]+/g, ' ');
 }
 
 /** Comprehensive GitHub-flavored Markdown report */
@@ -148,9 +157,9 @@ export function generateMarkdownReport(
   bundle?: FullAuditReportBundle
 ): string {
   let md = `# PQCanary Post-Quantum Security Audit Report\n\n`;
-  md += `- **Audit Target**: \`${target || 'Local Workspace'}\`\n`;
-  md += `- **Security Health Grade**: **${grade.grade}** (${grade.status})\n`;
-  md += `- **Evaluation Date**: \`${timestamp || new Date().toUTCString()}\`\n`;
+  md += `- **Audit Target**: \`${escapeMd(target || 'Local Workspace')}\`\n`;
+  md += `- **Security Health Grade**: **${escapeMd(grade.grade)}** (${escapeMd(grade.status)})\n`;
+  md += `- **Evaluation Date**: \`${escapeMd(timestamp || new Date().toUTCString())}\`\n`;
   md += `- **Total Code Diagnostics**: \`${findings.length}\`\n`;
   if (bundle?.runtimeProcessReport) {
     md += `- **Runtime Processes Inspected**: \`${bundle.runtimeProcessReport.total_processes_inspected}\` (\`${bundle.runtimeProcessReport.quantum_vulnerable_processes_count}\` Vulnerable)\n`;
@@ -159,7 +168,7 @@ export function generateMarkdownReport(
 
   md += `## Actionable Executive Recommendations\n\n`;
   if (grade.recommendations.length > 0) {
-    grade.recommendations.forEach(r => { md += `- ${r}\n`; });
+    grade.recommendations.forEach(r => { md += `- ${escapeMd(r)}\n`; });
   } else {
     md += `- Zero post-quantum cryptographic vulnerabilities detected.\n`;
   }
@@ -170,10 +179,10 @@ export function generateMarkdownReport(
     md += `\n## Host Operating System Cryptographic Environment\n\n`;
     md += `| Environment Property | Observed Value |\n`;
     md += `|---|---|\n`;
-    md += `| **Operating System** | \`${h.os_name} (${h.arch})\` |\n`;
-    md += `| **OpenSSL CLI Runtime** | \`${h.openssl_detected ? (h.openssl_version || 'Detected') : 'Not found in system PATH'}\` |\n`;
-    md += `| **Quantum Readiness Posture** | **${h.quantum_readiness_posture}** |\n`;
-    md += `| **System Trust Store** | \`${h.trust_store_path || 'Windows/OS Certificate Store'}\` |\n`;
+    md += `| **Operating System** | \`${escapeMd(h.os_name)} (${escapeMd(h.arch)})\` |\n`;
+    md += `| **OpenSSL CLI Runtime** | \`${escapeMd(h.openssl_detected ? (h.openssl_version || 'Detected') : 'Not found in system PATH')}\` |\n`;
+    md += `| **Quantum Readiness Posture** | **${escapeMd(h.quantum_readiness_posture)}** |\n`;
+    md += `| **System Trust Store** | \`${escapeMd(h.trust_store_path || 'Windows/OS Certificate Store')}\` |\n`;
   }
 
   // Runtime Process Memory Inspection
@@ -183,13 +192,13 @@ export function generateMarkdownReport(
     md += `- **Total Processes Scanned**: \`${rp.total_processes_inspected}\`\n`;
     md += `- **Crypto Active Processes**: \`${rp.crypto_active_processes_count}\`\n`;
     md += `- **Vulnerable Processes**: \`${rp.quantum_vulnerable_processes_count}\`\n`;
-    md += `- **System Runtime Posture**: \`${rp.system_runtime_posture}\`\n\n`;
+    md += `- **System Runtime Posture**: \`${escapeMd(rp.system_runtime_posture)}\`\n\n`;
 
     if (rp.processes.length > 0) {
       md += `| PID | Process Name | Runtime Posture | Loaded Crypto Modules | Recommendation |\n`;
       md += `|---|---|---|---|---|\n`;
       rp.processes.slice(0, 30).forEach(p => {
-        md += `| \`${p.pid}\` | \`${p.name}\` | **${p.runtime_posture}** | \`${p.loaded_crypto_modules.join(', ')}\` | ${p.recommendation} |\n`;
+        md += `| \`${p.pid}\` | \`${escapeMd(p.name)}\` | **${escapeMd(p.runtime_posture)}** | \`${escapeMd(p.loaded_crypto_modules.join(', '))}\` | ${escapeMd(p.recommendation)} |\n`;
       });
       if (rp.processes.length > 30) {
         md += `| ... | *(${rp.processes.length - 30} additional processes inspected)* | ... | ... | ... |\n`;
@@ -212,7 +221,7 @@ export function generateMarkdownReport(
     const hndl = bundle.hndlReport;
     md += `\n## Mosca Theorem HNDL Exposure Analysis\n\n`;
     md += `- **Mosca Theorem Satisfied**: **${hndl.mosca_theorem_satisfied ? 'YES (VULNERABLE: X + Y > Z)' : 'NO (RESILIENT)'}**\n`;
-    md += `- **HNDL Criticality Index**: \`${hndl.hndl_criticality_index} / 100\`\n`;
+    md += `- **HNDL Criticality Index**: \`${hndl.hndl_criticality_index} / 10\`\n`;
     md += `- **Quantum Threat Horizon (Z)**: \`${hndl.quantum_threat_years_z} years\`\n`;
     md += `- **Overall Posture**: **${hndl.overall_posture}**\n`;
   }
@@ -226,7 +235,7 @@ export function generateMarkdownReport(
     md += `| - | **CLEAN** | SAFE | No classical or quantum-vulnerable code findings | - | Conforms to post-quantum standards |\n`;
   } else {
     findings.forEach((f, i) => {
-      md += `| ${i + 1} | **${f.severity}** | ${f.quantum_risk || 'VULNERABLE'} | \`${f.vulnerability_class}\` | \`${f.file_path}:${f.line_number}\` | ${f.remediation} |\n`;
+      md += `| ${i + 1} | **${escapeMd(f.severity)}** | ${escapeMd(f.quantum_risk || 'VULNERABLE')} | \`${escapeMd(f.vulnerability_class)}\` | \`${escapeMd(f.file_path)}:${f.line_number}\` | ${escapeMd(f.remediation)} |\n`;
     });
   }
 
@@ -293,13 +302,13 @@ export function generateInteractiveHtmlReport(
       background-color: var(--bg);
       background-image: radial-gradient(circle 800px at 50% 100vh, rgba(245, 158, 11, 0.12) 0%, rgba(217, 119, 6, 0.04) 40%, transparent 80%);
       color: var(--text);
-      font-family: 'Outfit', sans-serif;
+      font-family: 'Outfit', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
       padding: 3rem 1.5rem;
       min-height: 100vh;
     }
     .container { max-width: 1080px; margin: 0 auto; }
     header { text-align: center; margin-bottom: 2.5rem; }
-    header h1 { font-family: 'Syne', sans-serif; font-size: 2rem; font-weight: 600; letter-spacing: -0.02em; color: #fff; margin-bottom: 0.5rem; }
+    header h1 { font-family: 'Syne', 'Space Grotesk', system-ui, sans-serif; font-size: 2rem; font-weight: 600; letter-spacing: -0.02em; color: #fff; margin-bottom: 0.5rem; }
     header p { color: var(--text-muted); font-size: 0.9rem; font-weight: 300; }
     .verdict-card {
       background: var(--card-bg);
@@ -371,6 +380,7 @@ export function generateInteractiveHtmlReport(
     .badge-HIGH { background: rgba(249, 115, 22, 0.2); color: #f97316; border: 1px solid rgba(249, 115, 22, 0.4); }
     .badge-MEDIUM { background: rgba(245, 158, 11, 0.2); color: #f59e0b; border: 1px solid rgba(245, 158, 11, 0.4); }
     .badge-LOW { background: rgba(59, 130, 246, 0.2); color: #3b82f6; border: 1px solid rgba(59, 130, 246, 0.4); }
+    .badge-INFO, .badge-CLEAN { background: rgba(16, 185, 129, 0.16); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.35); }
     .table-container { width: 100%; overflow-x: auto; margin-bottom: 1.5rem; }
     table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
     th { text-align: left; padding: 0.75rem 1rem; border-bottom: 1px solid rgba(255,255,255,0.1); color: var(--text-muted); font-family: 'Space Grotesk', sans-serif; }
@@ -444,7 +454,7 @@ ${embeddedJson}
               <tr>
                 <td><code>${p.pid}</code></td>
                 <td><strong>${escapeHtml(p.name)}</strong></td>
-                <td><span class="badge badge-${p.runtime_posture === 'VULNERABLE' ? 'CRITICAL' : 'MEDIUM'}">${escapeHtml(p.runtime_posture)}</span></td>
+                <td><span class="badge badge-${p.runtime_posture.includes('VULNERABLE') ? 'CRITICAL' : (p.runtime_posture === 'TRANSITIONING' ? 'MEDIUM' : 'LOW')}">${escapeHtml(p.runtime_posture)}</span></td>
                 <td><code>${escapeHtml(p.loaded_crypto_modules.join(', '))}</code></td>
                 <td>${escapeHtml(p.recommendation)}</td>
               </tr>
@@ -475,7 +485,6 @@ ${embeddedJson}
       Generated by PQCanary &bull; NIST FIPS 203 / 204 Enterprise Post-Quantum Security Platform
     </footer>
   </div>
-  <script id="pqcanary-audit-data" type="application/json">${embeddedJson}</script>
 </body>
 </html>`;
 }

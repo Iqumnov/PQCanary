@@ -40,7 +40,7 @@ FROM debian:bookworm-slim AS runner
 # OCI Standard Image Annotations
 LABEL org.opencontainers.image.title="PQCanary" \
       org.opencontainers.image.description="Post-Quantum Cryptographic Security Scanner, Concolic Execution Engine & Side-Channel Audit Platform" \
-      org.opencontainers.image.version="0.1.0" \
+      org.opencontainers.image.version="1.0.0" \
       org.opencontainers.image.authors="Matvei Igumnov" \
       org.opencontainers.image.vendor="Matvei Igumnov" \
       org.opencontainers.image.licenses="Apache-2.0" \
@@ -69,10 +69,9 @@ COPY --from=rust-builder /usr/src/pqcanary/target/release/pqcanary-mcp /usr/loca
 COPY --from=web-builder /usr/src/pqcanary/web/.output /app/web/.output
 COPY --from=web-builder /usr/src/pqcanary/web/.output/public /app/web_dist
 
-# Expose ports:
-#   8080 — PQCanary REST API & Public URL Scanner Daemon
-#   9090 — Prometheus Metrics / Secondary service port
-EXPOSE 8080 9090
+# Expose port:
+#   8080 — PQCanary REST API, Prometheus /metrics, & Web UI
+EXPOSE 8080
 
 # Default environment variables
 ENV PQCANARY_PORT=8080 \
@@ -87,6 +86,7 @@ USER pqcanary
 HEALTHCHECK --interval=15s --timeout=5s --start-period=5s --retries=3 \
   CMD curl -f http://localhost:8080/health || exit 1
 
-# Default entrypoint starts the PQCanary REST API daemon
-ENTRYPOINT ["pqcanary", "serve", "--port", "8080"]
+# Allow running both `docker run pqcanary scan ...` and default `serve --port 8080`
+ENTRYPOINT ["pqcanary"]
+CMD ["serve", "--port", "8080"]
 

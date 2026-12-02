@@ -24,39 +24,46 @@ impl HtmlReporter {
         let mut hybrid_count = 0;
 
         for f in findings {
-            match f.severity.to_uppercase().as_str() {
+            let qr_upper = f.quantum_risk.as_deref().unwrap_or("UNKNOWN").to_uppercase();
+            let sev_upper = f.severity.to_uppercase();
+            let is_actionable_flaw = matches!(sev_upper.as_str(), "CRITICAL" | "HIGH" | "MEDIUM");
+            match qr_upper.as_str() {
+                "SAFE" if !is_actionable_flaw => safe_count += 1,
+                "HYBRID" => hybrid_count += 1,
+                "VULNERABLE" => vulnerable_count += 1,
+                _ => {}
+            }
+            if qr_upper == "SAFE" && !is_actionable_flaw {
+                info_count += 1;
+                continue;
+            }
+            match sev_upper.as_str() {
                 "CRITICAL" => critical_count += 1,
                 "HIGH" => high_count += 1,
                 "MEDIUM" => medium_count += 1,
                 "LOW" => low_count += 1,
                 _ => info_count += 1,
             }
-            match f.quantum_risk.as_deref().unwrap_or("UNKNOWN").to_uppercase().as_str() {
-                "SAFE" => safe_count += 1,
-                "HYBRID" => hybrid_count += 1,
-                "VULNERABLE" => vulnerable_count += 1,
-                _ => {}
-            }
         }
 
         let total = findings.len();
-        let (grade, grade_color, grade_desc) = if critical_count > 0 {
-            ("F", "#ef4444", "Critical Post-Quantum Vulnerabilities Detected")
-        } else if high_count > 0 {
-            ("C", "#f97316", "High-Risk Classical Cryptography Present")
-        } else if medium_count > 0 {
-            ("B", "#eab308", "Actionable Tech Debt (Short-Term Migration Needed)")
-        } else if total > 0 {
-            ("A", "#10b981", "Minor Issues Only — Excellent Post-Quantum Stance")
-        } else {
-            ("A+", "#10b981", "Post-Quantum Ready & NIST Compliant")
-        };
-
         let readiness_score = if total == 0 {
             100
         } else {
             let penalty = (critical_count * 25) + (high_count * 15) + (medium_count * 5) + low_count;
-            100usize.saturating_sub(penalty).max(5)
+            100usize.saturating_sub(penalty)
+        };
+
+        let (grade, grade_color, grade_desc) = if readiness_score < 50 || critical_count > 0 && readiness_score < 70 {
+            ("F", "#ef4444", "Critical Post-Quantum Vulnerabilities Detected")
+        } else if critical_count > 0 || readiness_score < 80 {
+            ("C", "#f97316", "High-Risk Classical Cryptography Present")
+        } else if high_count > 0 || medium_count > 0 || readiness_score < 95 {
+            ("B", "#eab308", "Actionable Tech Debt (Short-Term Migration Needed)")
+        } else if low_count > 0 {
+            ("A", "#10b981", "Minor Issues Only — Strong Post-Quantum Stance")
+        } else {
+            ("A+", "#10b981", "Post-Quantum Ready & NIST Compliant")
         };
 
         let target_path_html = Self::escape_html(target_path);
@@ -287,7 +294,7 @@ impl HtmlReporter {
         <span class="logo-badge">PQCANARY</span>
         <div>
           <h1>Post-Quantum Cryptographic Audit</h1>
-          <div class="subtext">Target: <code>{target_path_html}</code> &bull; Engine v0.1.0</div>
+          <div class="subtext">Target: <code>{target_path_html}</code> &bull; Engine v1.0.0</div>
         </div>
       </div>
       <div class="actions">
@@ -368,7 +375,7 @@ impl HtmlReporter {
         return;
       }}
       container.innerHTML = items.map(f => {{
-        const sevClass = (f.severity || 'info').toLowerCase();
+        const sevClass = String(f.severity || 'info').toLowerCase().replace(/[^a-z]/g, '');
         const qRisk = f.quantum_risk || 'UNKNOWN';
         const qBadgeClass = qRisk === 'SAFE' ? 'safe' : (qRisk === 'HYBRID' ? 'medium' : 'critical');
         return `
@@ -376,9 +383,9 @@ impl HtmlReporter {
             <div class="finding-header">
               <div class="rule-title">${{escapeHtml(f.vulnerability_class)}}</div>
               <div class="badges">
-                <span class="badge ${{sevClass}}">${{f.severity}}</span>
-                <span class="badge ${{qBadgeClass}}">${{qRisk}}</span>
-                ${{f.rule_id ? `<span class="badge" style="background:var(--border); color:var(--text-muted);">${{f.rule_id}}</span>` : ''}}
+                <span class="badge ${{sevClass}}">${{escapeHtml(f.severity || 'INFO')}}</span>
+                <span class="badge ${{qBadgeClass}}">${{escapeHtml(qRisk)}}</span>
+                ${{f.rule_id ? `<span class="badge" style="background:var(--border); color:var(--text-muted);">${{escapeHtml(f.rule_id)}}</span>` : ''}}
               </div>
             </div>
             <div class="file-loc">${{escapeHtml(f.file_path)}}:${{f.line_number || 1}}</div>
@@ -423,11 +430,62 @@ impl HtmlReporter {
       a.href = url;
       a.download = 'pqcanary_findings.json';
       a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     }}
 
     function downloadSarif() {{
-      window.location.href = '#';
-      alert('To export SARIF 2.1.0 format, run: pqcanary scan {target_path_js} --format sarif -o pqcanary.sarif');
+      const ruleSet = new Map();
+      const results = [];
+      for (const f of FINDINGS_DATA) {{
+        const ruleId = f.rule_id || 'PQC-GENERIC';
+        const sev = String(f.severity || 'INFO').toUpperCase();
+        const level = (sev === 'CRITICAL' || sev === 'HIGH') ? 'error' : (sev === 'MEDIUM' ? 'warning' : 'note');
+        if (!ruleSet.has(ruleId)) {{
+          ruleSet.set(ruleId, {{
+            id: ruleId,
+            name: f.vulnerability_class || ruleId,
+            shortDescription: {{ text: f.description || ruleId }},
+            defaultConfiguration: {{ level }}
+          }});
+        }}
+        const rawUri = String(f.file_path || '{target_path_js}').replace(/\\\\/g, '/');
+        const isAbs = rawUri.startsWith('/') || /^[A-Za-z]:/.test(rawUri);
+        const artifactLoc = isAbs ? {{ uri: rawUri }} : {{ uri: rawUri, uriBaseId: '%SRCROOT%' }};
+        results.push({{
+          ruleId,
+          level,
+          message: {{ text: f.description || f.vulnerability_class || ruleId }},
+          locations: [{{
+            physicalLocation: {{
+              artifactLocation: artifactLoc,
+              region: {{ startLine: Math.max(1, Number(f.line_number) || 1), startColumn: Math.max(1, Number(f.column_number) || 1) }}
+            }}
+          }}],
+          properties: {{
+            severity: sev,
+            category: f.vulnerability_class || ruleId,
+            quantumRisk: f.quantum_risk || null,
+            confidence: f.confidence || null,
+            remediation: f.remediation || null,
+            fingerprint: f.fingerprint || null
+          }}
+        }});
+      }}
+      const sarif = {{
+        $schema: 'https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json',
+        version: '2.1.0',
+        runs: [{{
+          tool: {{ driver: {{ name: 'PQCanary', version: '1.0.0', informationUri: 'https://github.com/Iqumnov/PQCanary', rules: Array.from(ruleSet.values()) }} }},
+          results
+        }}]
+      }};
+      const blob = new Blob([JSON.stringify(sarif, null, 2)], {{ type: 'application/sarif+json' }});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'pqcanary.sarif';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     }}
 
     function escapeHtml(str) {{
@@ -464,10 +522,10 @@ impl MarkdownReporter {
         let total = findings.len();
         let mut md = String::with_capacity(total.saturating_mul(160) + 2048);
         use std::fmt::Write;
-        let mut counts: HashMap<&str, usize> = HashMap::new();
+        let mut counts: HashMap<String, usize> = HashMap::new();
 
         for f in findings {
-            *counts.entry(&f.severity).or_default() += 1;
+            *counts.entry(f.severity.to_ascii_uppercase()).or_default() += 1;
         }
 
         let crit = counts.get("CRITICAL").copied().unwrap_or(0);
@@ -476,7 +534,8 @@ impl MarkdownReporter {
         let low = counts.get("LOW").copied().unwrap_or(0);
 
         let _ = writeln!(&mut md, "# PQCanary Post-Quantum Security Report\n");
-        let _ = writeln!(&mut md, "**Target:** `{}` &bull; **Total Findings:** {}\n", target_path, total);
+        let target_clean = target_path.replace('`', "'");
+        let _ = writeln!(&mut md, "**Target:** `{}` &bull; **Total Findings:** {}\n", target_clean, total);
 
         md.push_str("### Executive Summary\n\n");
         md.push_str("| Severity | Count | Status |\n");
@@ -499,13 +558,13 @@ impl MarkdownReporter {
         md.push_str("| File | Line | Rule ID | Severity | Quantum Risk | Description |\n");
         md.push_str("| :--- | :---: | :--- | :---: | :---: | :--- |\n");
 
+        let esc_md = |s: &str| s.replace('|', "\\|").replace(['\r', '\n', '`'], " ");
         for f in findings {
-            let file_short = f.file_path.split(['/', '\\']).next_back().unwrap_or(&f.file_path);
-            let file_clean = file_short.replace('|', "\\|").replace('\n', " ");
-            let rule = f.rule_id.as_deref().unwrap_or("-").replace('|', "\\|");
-            let sev_clean = f.severity.replace('|', "\\|");
-            let q_risk = f.quantum_risk.as_deref().unwrap_or("UNKNOWN").replace('|', "\\|");
-            let desc_clean = f.description.replace('|', "\\|").replace('\n', " ");
+            let file_clean = esc_md(&f.file_path);
+            let rule = esc_md(f.rule_id.as_deref().unwrap_or("-"));
+            let sev_clean = esc_md(&f.severity);
+            let q_risk = esc_md(f.quantum_risk.as_deref().unwrap_or("UNKNOWN"));
+            let desc_clean = esc_md(&f.description);
             let _ = writeln!(
                 &mut md,
                 "| `{}` | {} | `{}` | **{}** | `{}` | {} |",
@@ -555,13 +614,13 @@ impl CsvReporter {
     }
 
     fn escape_csv(val: &str) -> String {
-        let trimmed = val.trim_start();
-        // CSV Injection Defense (CWE-1236): Neutralize formula execution triggers in Excel / LibreOffice
-        let needs_prefix = trimmed.starts_with('=')
+        let trimmed = val.trim_start_matches(' ');
+        // CSV Injection Defense (CWE-1236): Neutralize formula triggers before stripping tabs
+        let needs_prefix = val.starts_with('\t')
+            || trimmed.starts_with('=')
             || trimmed.starts_with('+')
             || trimmed.starts_with('-')
             || trimmed.starts_with('@')
-            || trimmed.starts_with('\t')
             || trimmed.starts_with('|')
             || trimmed.starts_with('%');
 
@@ -571,7 +630,12 @@ impl CsvReporter {
             val.to_string()
         };
 
-        if sanitized.contains(',') || sanitized.contains('"') || sanitized.contains('\n') || sanitized.contains('\r') {
+        if sanitized.contains(',')
+            || sanitized.contains('"')
+            || sanitized.contains('\n')
+            || sanitized.contains('\r')
+            || sanitized.contains('\t')
+        {
             format!("\"{}\"", sanitized.replace('"', "\"\""))
         } else {
             sanitized

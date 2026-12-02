@@ -122,10 +122,23 @@ impl WasmScanner {
     /// Compare current findings against a baseline report (JSON or SARIF 2.1.0) in WebAssembly
     #[wasm_bindgen]
     pub fn compare_baseline(current_json: &str, baseline_json: &str) -> String {
-        let current: Vec<ComprehensiveFinding> = BaselineEngine::parse_baseline_content(current_json)
-            .unwrap_or_else(|_| serde_json::from_str(current_json).unwrap_or_default());
-        let baseline: Vec<ComprehensiveFinding> = BaselineEngine::parse_baseline_content(baseline_json)
-            .unwrap_or_else(|_| serde_json::from_str(baseline_json).unwrap_or_default());
+        let parse_findings = |raw: &str, label: &str| -> Result<Vec<ComprehensiveFinding>, String> {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Ok(Vec::new());
+            }
+            BaselineEngine::parse_baseline_content(trimmed)
+                .or_else(|_| serde_json::from_str::<Vec<ComprehensiveFinding>>(trimmed))
+                .map_err(|e| format!("Invalid {} JSON/SARIF: {}", label, e))
+        };
+        let current = match parse_findings(current_json, "current") {
+            Ok(v) => v,
+            Err(err) => return serde_json::json!({ "error": err }).to_string(),
+        };
+        let baseline = match parse_findings(baseline_json, "baseline") {
+            Ok(v) => v,
+            Err(err) => return serde_json::json!({ "error": err }).to_string(),
+        };
         let report = BaselineEngine::compare(&current, &baseline);
         serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string())
     }
@@ -251,16 +264,10 @@ impl WasmScanner {
     /// Passive eBPF wire telemetry: parse TLS handshake hex payload
     #[wasm_bindgen]
     pub fn analyze_ebpf_handshake(payload_hex: &str, src: &str, dst: &str) -> String {
-        let bytes = (0..payload_hex.len())
-            .step_by(2)
-            .filter_map(|i| {
-                if i + 2 <= payload_hex.len() {
-                    u8::from_str_radix(&payload_hex[i..i + 2], 16).ok()
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<u8>>();
+        let bytes = match decode_hex_strict(payload_hex) {
+            Ok(b) => b,
+            Err(e) => return serde_json::json!({ "error": e }).to_string(),
+        };
         match EbpfSniffer::parse_handshake_bytes(&bytes, src, dst) {
             Ok(res) => serde_json::to_string(&res).unwrap_or_else(|_| "{}".to_string()),
             Err(e) => serde_json::json!({ "error": e }).to_string(),
@@ -312,10 +319,14 @@ impl WasmScanner {
     /// Generate dynamic runtime cryptographic interception C shim (LD_PRELOAD / Detours)
     #[wasm_bindgen]
     pub fn generate_runtime_interceptor_shim(mode: &str, log_path: &str, force_hybrid: &str) -> String {
-        let m = if mode.to_lowercase() == "enforce" {
-            ShimInterceptionMode::ActiveEnforcementAndPqcUpgrade
-        } else {
-            ShimInterceptionMode::AuditAndLogOnly
+        let m = match mode.trim().to_ascii_lowercase().as_str() {
+            "enforce" | "active" | "active_enforcement" | "activeenforcementandpqcupgrade" => {
+                ShimInterceptionMode::ActiveEnforcementAndPqcUpgrade
+            }
+            "audit" | "log" | "monitor" | "auditandlogonly" | "" => {
+                ShimInterceptionMode::AuditAndLogOnly
+            }
+            _ => ShimInterceptionMode::AuditAndLogOnly,
         };
         let cfg = RuntimeShimConfig {
             mode: m,
@@ -335,13 +346,22 @@ impl WasmScanner {
     #[wasm_bindgen]
     pub fn generate_autonomous_remediation_pr(repo_name: &str, branch: &str, commit_sha: &str, author: &str, findings_json: &str) -> String {
         let findings: Vec<ComprehensiveFinding> = serde_json::from_str(findings_json).unwrap_or_default();
+        let mut modified_files: Vec<String> = Vec::new();
+        for f in &findings {
+            if !f.file_path.is_empty() && !modified_files.contains(&f.file_path) {
+                modified_files.push(f.file_path.clone());
+            }
+        }
+        if modified_files.is_empty() {
+            modified_files.push("src/crypto.ts".to_string());
+        }
         let evt = GitWebhookPushEvent {
             provider: GitPlatformProvider::GitHub,
             repository_name: repo_name.to_string(),
             default_branch: if branch.is_empty() { "main".to_string() } else { branch.to_string() },
             commit_sha: if commit_sha.is_empty() { "a1b2c3d4e5f6".to_string() } else { commit_sha.to_string() },
             author_name: if author.is_empty() { "Developer".to_string() } else { author.to_string() },
-            modified_files: vec!["src/crypto.ts".to_string()],
+            modified_files,
         };
         match AutonomousBotEngine::process_event(&evt, &findings) {
             Some(pr) => serde_json::to_string(&pr).unwrap_or_else(|_| "{}".to_string()),
@@ -428,12 +448,28 @@ impl WasmScanner {
         serde_json::to_string(&plan).unwrap_or_else(|_| "{}".to_string())
     }
 
-    /// Continuous filesystem watch delta evaluation
+    /// Continuous filesystem watch delta evaluation (supports array or { previous, current })
     #[wasm_bindgen]
     pub fn evaluate_watch_delta(root: &str, findings_json: &str) -> String {
-        let findings: Vec<ComprehensiveFinding> = serde_json::from_str(findings_json).unwrap_or_default();
         let mut snapshot = WorkspaceWatcher::initialize_snapshot(root);
-        let delta = WorkspaceWatcher::evaluate_cycle(&mut snapshot, &findings);
+        let delta = if let Ok(obj) = serde_json::from_str::<serde_json::Value>(findings_json) {
+            if let Some(prev_val) = obj.get("previous") {
+                let prev: Vec<ComprehensiveFinding> =
+                    serde_json::from_value(prev_val.clone()).unwrap_or_default();
+                let curr: Vec<ComprehensiveFinding> = obj
+                    .get("current")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default();
+                snapshot.active_findings = prev;
+                WorkspaceWatcher::evaluate_cycle(&mut snapshot, &curr)
+            } else {
+                let findings: Vec<ComprehensiveFinding> =
+                    serde_json::from_str(findings_json).unwrap_or_default();
+                WorkspaceWatcher::evaluate_cycle(&mut snapshot, &findings)
+            }
+        } else {
+            WorkspaceWatcher::evaluate_cycle(&mut snapshot, &[])
+        };
         serde_json::to_string(&delta).unwrap_or_else(|_| "{}".to_string())
     }
 
@@ -447,16 +483,10 @@ impl WasmScanner {
     /// Inspect and patch 64-bit PE / ELF binary import tables (IAT/GOT)
     #[wasm_bindgen]
     pub fn patch_binary_imports(filename: &str, binary_hex: &str, orig_sym: &str, repl_sym: &str) -> String {
-        let bytes = (0..binary_hex.len())
-            .step_by(2)
-            .filter_map(|i| {
-                if i + 2 <= binary_hex.len() {
-                    u8::from_str_radix(&binary_hex[i..i + 2], 16).ok()
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<u8>>();
+        let bytes = match decode_hex_strict(binary_hex) {
+            Ok(b) => b,
+            Err(e) => return serde_json::json!({ "error": e }).to_string(),
+        };
         let custom_rule = if orig_sym.is_empty() { None } else { Some((orig_sym, repl_sym)) };
         let (result, patched_bytes) = BinaryPatcher::patch_binary(filename, &bytes, custom_rule);
         let patched_hex = patched_bytes.iter().map(|b| format!("{:02x}", b)).collect::<String>();
@@ -490,20 +520,14 @@ impl WasmScanner {
     /// Formally verify binary translation equivalence using SMT-LIB2 and Lean 4
     #[wasm_bindgen]
     pub fn validate_binary_translation(orig_name: &str, orig_hex: &str, patched_name: &str, patched_hex: &str) -> String {
-        let decode_hex = |s: &str| -> Vec<u8> {
-            (0..s.len())
-                .step_by(2)
-                .filter_map(|i| {
-                    if i + 2 <= s.len() {
-                        u8::from_str_radix(&s[i..i + 2], 16).ok()
-                    } else {
-                        None
-                    }
-                })
-                .collect()
+        let orig_bytes = match decode_hex_strict(orig_hex) {
+            Ok(b) => b,
+            Err(e) => return serde_json::json!({ "error": format!("Invalid original binary hex: {}", e) }).to_string(),
         };
-        let orig_bytes = decode_hex(orig_hex);
-        let patched_bytes = decode_hex(patched_hex);
+        let patched_bytes = match decode_hex_strict(patched_hex) {
+            Ok(b) => b,
+            Err(e) => return serde_json::json!({ "error": format!("Invalid patched binary hex: {}", e) }).to_string(),
+        };
         let report = BinaryTranslationValidator::validate_translation(orig_name, &orig_bytes, patched_name, &patched_bytes);
         serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string())
     }
@@ -525,17 +549,10 @@ impl WasmScanner {
     /// Evaluate physical noise source min-entropy conforming to NIST SP 800-90B
     #[wasm_bindgen]
     pub fn evaluate_qrng_entropy(source_name: &str, sample_hex: &str) -> String {
-        let clean = sample_hex.trim().replace("0x", "").replace(' ', "");
-        let bytes: Vec<u8> = (0..clean.len())
-            .step_by(2)
-            .filter_map(|i| {
-                if i + 2 <= clean.len() {
-                    u8::from_str_radix(&clean[i..i + 2], 16).ok()
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let bytes = match decode_hex_strict(sample_hex) {
+            Ok(b) => b,
+            Err(e) => return serde_json::json!({ "error": e }).to_string(),
+        };
         let report = QrngEntropyEvaluator::evaluate_sample(source_name, &bytes);
         serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string())
     }
@@ -554,6 +571,36 @@ impl WasmScanner {
         let decoded = KmipWireProtocol::decode_response_frame(&wire);
         serde_json::to_string(&decoded).unwrap_or_else(|_| "{}".to_string())
     }
+}
+
+fn decode_hex_strict(input: &str) -> Result<Vec<u8>, String> {
+    let trimmed = input.trim();
+    let no_prefix = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .unwrap_or(trimmed);
+    let clean: String = no_prefix
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    if clean.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !clean.len().is_multiple_of(2) {
+        return Err(format!(
+            "Hex payload has odd nibble count ({} hex characters)",
+            clean.len()
+        ));
+    }
+    let mut out = Vec::with_capacity(clean.len() / 2);
+    for (idx, chunk) in clean.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+        let pair = std::str::from_utf8(chunk)
+            .map_err(|_| format!("Invalid UTF-8 byte in hex at byte index {}", idx))?;
+        let byte = u8::from_str_radix(pair, 16)
+            .map_err(|_| format!("Invalid hexadecimal byte '{}' at byte offset {}", pair, idx))?;
+        out.push(byte);
+    }
+    Ok(out)
 }
 
 

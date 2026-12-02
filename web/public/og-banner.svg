@@ -101,7 +101,7 @@
     <!-- Version Tag Pill -->
     <rect x="330" y="-46" width="76" height="32" rx="8" fill="rgba(245, 158, 11, 0.15)" stroke="#F59E0B" stroke-width="1.5" />
     <text x="368" y="-25" font-family="'JetBrains Mono', monospace" font-size="14" font-weight="700" fill="#FBBF24" text-anchor="middle">
-      v0.1.0
+      v1.0.0
     </text>
   </g>
 

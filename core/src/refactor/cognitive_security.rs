@@ -244,15 +244,50 @@ impl CognitiveSecurityAnalyzer {
         let mut metrics = HalsteadMetrics::default();
         let mut op_set = HashSet::new();
         let mut operand_set = HashSet::new();
+        let bytes = source_code.as_bytes();
+        let mut i = 0;
 
-        for token in source_code.split_whitespace() {
-            if self.operators.contains(token) {
-                metrics.total_operators += 1;
-                op_set.insert(token);
-            } else if token.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                metrics.total_operands += 1;
-                operand_set.insert(token);
+        while i < bytes.len() {
+            let b = bytes[i];
+            if !b.is_ascii() {
+                // Skip multi-byte UTF-8 characters safely on char boundaries
+                i += 1;
+                while i < bytes.len() && (bytes[i] & 0b1100_0000) == 0b1000_0000 {
+                    i += 1;
+                }
+                continue;
             }
+            if b.is_ascii_whitespace() {
+                i += 1;
+                continue;
+            }
+            // Identifier or numeric operand
+            if b.is_ascii_alphanumeric() || b == b'_' {
+                let start = i;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                let ident = &source_code[start..i];
+                metrics.total_operands += 1;
+                operand_set.insert(ident.to_string());
+                continue;
+            }
+            // Check two-character operator before single-character operator
+            if i + 1 < bytes.len() && bytes[i + 1].is_ascii() {
+                let two = &source_code[i..i + 2];
+                if self.operators.contains(two) {
+                    metrics.total_operators += 1;
+                    op_set.insert(two.to_string());
+                    i += 2;
+                    continue;
+                }
+            }
+            let one = &source_code[i..i + 1];
+            if self.operators.contains(one) {
+                metrics.total_operators += 1;
+                op_set.insert(one.to_string());
+            }
+            i += 1;
         }
 
         metrics.unique_operators = op_set.len();
@@ -270,6 +305,9 @@ impl CognitiveSecurityAnalyzer {
         cfg.add_edge(cfg.entry_id, current_block, EdgeKind::Unconditional);
 
         let mut block_counter = 0;
+        let mut brace_depth: isize = 0;
+        // Stack of (switch_header_id, switch_join_id, brace_depth_when_entered, has_open_arm)
+        let mut switch_stack: Vec<(usize, usize, isize, bool)> = Vec::new();
 
         for line in source_code.lines() {
             let trimmed = line.trim();
@@ -277,8 +315,30 @@ impl CognitiveSecurityAnalyzer {
                 continue;
             }
 
-            // If statement: creates branch condition with True and False edges
-            if trimmed.starts_with("if ") || trimmed.starts_with("if(") || trimmed.contains(" if ") {
+            let open_braces = trimmed.bytes().filter(|&b| b == b'{').count() as isize;
+            let close_braces = trimmed.bytes().filter(|&b| b == b'}').count() as isize;
+            let depth_before = brace_depth;
+            brace_depth += open_braces - close_braces;
+
+            // Pop switch scopes whose closing brace completed on this line
+            while let Some(&(_, switch_join, entry_depth, _)) = switch_stack.last() {
+                if brace_depth <= entry_depth && close_braces > 0 {
+                    cfg.add_edge(current_block, switch_join, EdgeKind::Fallthrough);
+                    current_block = switch_join;
+                    switch_stack.pop();
+                } else {
+                    break;
+                }
+            }
+
+            // If / else-if statement: creates branch condition with True and False edges
+            if trimmed.starts_with("if ")
+                || trimmed.starts_with("if(")
+                || trimmed.starts_with("else if ")
+                || trimmed.starts_with("else if(")
+                || trimmed.contains(" if ")
+                || trimmed.contains("else if ")
+            {
                 block_counter += 1;
                 let cond_block = cfg.add_block(BlockKind::BranchCondition, &format!("if_cond_{}", block_counter), 1);
                 let true_block = cfg.add_block(BlockKind::Normal, &format!("if_true_{}", block_counter), 1);
@@ -314,21 +374,36 @@ impl CognitiveSecurityAnalyzer {
 
                 current_block = exit;
             }
-            // Match / Switch / Case: creates multiple outgoing branch edges
+            // Match / Switch: pushes header + common join node onto stack so k arms add k - 1 complexity
             else if trimmed.starts_with("match ") || trimmed.starts_with("switch ") || trimmed.starts_with("switch(") {
                 block_counter += 1;
                 let switch_hdr = cfg.add_block(BlockKind::SwitchHeader, &format!("switch_{}", block_counter), 1);
+                let switch_join = cfg.add_block(BlockKind::Normal, &format!("switch_join_{}", block_counter), 1);
                 cfg.add_edge(current_block, switch_hdr, EdgeKind::Fallthrough);
+                switch_stack.push((switch_hdr, switch_join, depth_before, false));
                 current_block = switch_hdr;
             }
-            else if (trimmed.contains("=>") && !trimmed.starts_with("//")) || trimmed.starts_with("case ") {
-                block_counter += 1;
-                let case_block = cfg.add_block(BlockKind::SwitchCase, &format!("case_{}", block_counter), 1);
-                let next_join = cfg.add_block(BlockKind::Normal, &format!("case_join_{}", block_counter), 1);
-
-                cfg.add_edge(current_block, case_block, EdgeKind::SwitchCase);
-                cfg.add_edge(case_block, next_join, EdgeKind::Fallthrough);
-                current_block = next_join;
+            else if (switch_stack.last().is_some_and(|&(_, _, ed, _)| depth_before == ed + 1) && trimmed.contains("=>"))
+                || trimmed.starts_with("case ")
+                || trimmed.starts_with("default:")
+            {
+                if let Some(&mut (switch_hdr, switch_join, _, ref mut has_open_arm)) = switch_stack.last_mut() {
+                    if *has_open_arm {
+                        cfg.add_edge(current_block, switch_join, EdgeKind::Fallthrough);
+                    }
+                    block_counter += 1;
+                    let case_block = cfg.add_block(BlockKind::SwitchCase, &format!("case_{}", block_counter), 1);
+                    cfg.add_edge(switch_hdr, case_block, EdgeKind::SwitchCase);
+                    *has_open_arm = true;
+                    current_block = case_block;
+                } else {
+                    block_counter += 1;
+                    let case_block = cfg.add_block(BlockKind::SwitchCase, &format!("case_{}", block_counter), 1);
+                    let next_join = cfg.add_block(BlockKind::Normal, &format!("case_join_{}", block_counter), 1);
+                    cfg.add_edge(current_block, case_block, EdgeKind::SwitchCase);
+                    cfg.add_edge(case_block, next_join, EdgeKind::Fallthrough);
+                    current_block = next_join;
+                }
             }
             // Ternary operator (? :) adds branch decision
             else if trimmed.contains('?') && trimmed.contains(':') && !trimmed.contains("::") {
@@ -350,6 +425,12 @@ impl CognitiveSecurityAnalyzer {
                 let dead_or_next = cfg.add_block(BlockKind::Normal, "post_return", 0);
                 current_block = dead_or_next;
             }
+        }
+
+        // Flush any unclosed switch blocks cleanly to their join nodes
+        while let Some((_, switch_join, _, _)) = switch_stack.pop() {
+            cfg.add_edge(current_block, switch_join, EdgeKind::Fallthrough);
+            current_block = switch_join;
         }
 
         // Connect trailing block to CFG EXIT node

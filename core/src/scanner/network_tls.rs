@@ -54,12 +54,16 @@ impl RateLimiter {
 
     /// Paces the execution according to configured rate limit and timing jitter.
     pub async fn pace(&self) {
-        if self.max_rate <= 0.0 || self.max_rate.is_nan() || self.jitter_secs.is_nan() {
+        if self.max_rate <= 0.0 || !self.max_rate.is_finite() || !self.jitter_secs.is_finite() {
+            return;
+        }
+        let inv_rate = 1.0 / self.max_rate;
+        if !inv_rate.is_finite() || inv_rate > 3_600.0 {
             return;
         }
         let mut last_guard = self.last_call.lock().await;
         let now = std::time::Instant::now();
-        let min_interval = Duration::from_secs_f64(1.0 / self.max_rate);
+        let min_interval = Duration::from_secs_f64(inv_rate);
         
         let target_delay = if self.jitter_secs > 0.0 {
             let nanos = std::time::SystemTime::now()
@@ -68,7 +72,7 @@ impl RateLimiter {
                 .subsec_nanos();
             let jitter_ratio = ((nanos % 1000) as f64 / 500.0) - 1.0;
             let jitter = jitter_ratio * self.jitter_secs;
-            let secs = (min_interval.as_secs_f64() + jitter).max(0.01);
+            let secs = (min_interval.as_secs_f64() + jitter).clamp(0.01, 3_600.0);
             Duration::from_secs_f64(secs)
         } else {
             min_interval
@@ -127,10 +131,10 @@ impl NetworkTlsProbe {
 
     /// Performs live TLS 1.3 / PQC handshake probe against target host:port.
     pub async fn probe_endpoint(host: &str, port: u16) -> Result<TlsProbeResult, String> {
-        crate::api::validate_network_target(host)
+        let validated_addrs = crate::api::resolve_validated_addrs(host, port).await
             .map_err(|e| format!("SSRF protection blocked probe to '{}': {}", host, e))?;
 
-        let addr = if host.contains(':') && !host.starts_with('[') {
+        let addr_display = if host.contains(':') && !host.starts_with('[') {
             format!("[{}]:{}", host, port)
         } else {
             format!("{}:{}", host, port)
@@ -139,15 +143,15 @@ impl NetworkTlsProbe {
 
         let mut stream = tokio::time::timeout(
             Duration::from_secs(5),
-            TcpStream::connect(&addr),
+            TcpStream::connect(validated_addrs.as_slice()),
         )
         .await
-        .map_err(|_| format!("Connection timeout to {}", addr))?
-        .map_err(|e| format!("Failed to connect to {}: {}", addr, e))?;
+        .map_err(|_| format!("Connection timeout to {}", addr_display))?
+        .map_err(|e| format!("Failed to connect to {}: {}", addr_display, e))?;
 
         let client_hello = Self::build_pqc_client_hello(host);
         stream.write_all(&client_hello).await
-            .map_err(|e| format!("Failed to send ClientHello to {}: {}", addr, e))?;
+            .map_err(|e| format!("Failed to send ClientHello to {}: {}", addr_display, e))?;
 
         let mut buffer = vec![0u8; 20480];
         let mut bytes_read = tokio::time::timeout(
@@ -155,13 +159,13 @@ impl NetworkTlsProbe {
             stream.read(&mut buffer),
         )
         .await
-        .map_err(|_| format!("Handshake read timeout from {}", addr))?
-        .map_err(|e| format!("Failed to read ServerHello from {}: {}", addr, e))?;
+        .map_err(|_| format!("Handshake read timeout from {}", addr_display))?
+        .map_err(|e| format!("Failed to read ServerHello from {}: {}", addr_display, e))?;
 
         let rtt_ms = start_time.elapsed().as_millis();
 
         if bytes_read < 5 || (buffer[0] != 0x16 && buffer[0] != 0x15) {
-            return Err(format!("Invalid TLS handshake response from {}", addr));
+            return Err(format!("Invalid TLS handshake response from {}", addr_display));
         }
 
         let record_len = u16::from_be_bytes([buffer[3], buffer[4]]) as usize;
@@ -345,8 +349,11 @@ impl NetworkTlsProbe {
 
     /// Parses ServerHello response bytes to extract negotiated parameters.
     pub fn parse_server_hello(buf: &[u8], host: &str, port: u16, rtt_ms: u128) -> Result<TlsProbeResult, String> {
+        if buf.len() < 6 || (buf[0] != 0x16 && buf[0] != 0x15) {
+            return Err("Invalid TLS record header (expected Handshake 0x16 or Alert 0x15)".to_string());
+        }
         // Check for TLS Alert Record (0x15)
-        if !buf.is_empty() && buf[0] == 0x15 {
+        if buf[0] == 0x15 {
             let level = if buf.len() > 5 { buf[5] } else { 0 };
             let code = if buf.len() > 6 { buf[6] } else { 0 };
             let level_str = match level {

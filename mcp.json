@@ -1,7 +1,7 @@
 {
   "$schema": "https://modelcontextprotocol.io/schema/server.json",
   "name": "pqcanary",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Universal enterprise post-quantum cryptographic security scanner and CBOM generator",
   "author": "Matvei Igumnov <matvei@iqumnov.com>",
   "homepage": "https://pqcanary.iqumnov.com",
@@ -10,7 +10,7 @@
     "command": "pqcanary-mcp",
     "args": []
   },
-  "tools": 42,
+  "tools": 58,
   "protocolVersion": "2024-11-05"
 }
 

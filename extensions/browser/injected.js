@@ -32,21 +32,32 @@
     return null;
   }
 
+  function dispatchAlgo(formatted) {
+    try {
+      window.dispatchEvent(
+        new CustomEvent('__PQCANARY_CRYPTO_EVENT__', {
+          detail: formatted,
+        })
+      );
+    } catch {
+      // Fallback for sandboxed DOM
+    }
+  }
+
   function recordAlgo(algo) {
     const formatted = formatAlgorithm(algo);
     if (formatted && !capturedAlgos.has(formatted)) {
       capturedAlgos.add(formatted);
-      try {
-        window.dispatchEvent(
-          new CustomEvent('__PQCANARY_CRYPTO_EVENT__', {
-            detail: formatted,
-          })
-        );
-      } catch {
-        // Fallback for sandboxed DOM
-      }
+      dispatchAlgo(formatted);
     }
   }
+
+  // Replay early document_start WebCrypto usages once the content script attaches at document_idle
+  window.addEventListener('__PQCANARY_REQUEST_REPLAY__', function () {
+    for (const algo of capturedAlgos) {
+      dispatchAlgo(algo);
+    }
+  });
 
   // Hook WebCrypto SubtleCrypto methods
   try {

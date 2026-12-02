@@ -60,19 +60,19 @@ impl GateType {
     /// Returns the number of input bits erased by this gate per evaluation.
     /// An irreversible N-input gate maps 2^N inputs to 2^M outputs (M < N) → erases N-M bits.
     pub fn bits_erased(&self) -> f64 {
+        // Exact asymmetric Landauer entropy loss ΔH = H_in - H_out over uniform 2-bit inputs:
+        // AND/OR/NAND/NOR produce (3/4, 1/4) output bias => H_out = H_2(1/4) ≈ 0.8113 bits,
+        // so ΔH = 2 - H_2(1/4) ≈ 1.1887 bits erased per cycle.
+        // XOR/XNOR are balanced 2-to-1 maps (p=1/2) => ΔH = 2 - H_2(1/2) = 1.0 bit erased.
+        let asymmetric_two_input_erasure = 2.0 + 0.75 * 0.75f64.log2() + 0.25 * 0.25f64.log2();
         match self {
-            // AND(a,b) → c: 2 inputs → 1 output. We lose which (a,b) pair produced c.
-            // The information lost: H_in - H_out = log2(4) - log2(2) = 1 bit erased.
-            GateType::And  => 1.0,
-            GateType::Or   => 1.0,
-            GateType::Nand => 1.0,
-            GateType::Nor  => 1.0,
-            // XOR(a,b) → c: While c is 1-bit, knowing c doesn't tell you which (a,b).
-            // Still erases 1 bit.
+            GateType::And  => asymmetric_two_input_erasure,
+            GateType::Or   => asymmetric_two_input_erasure,
+            GateType::Nand => asymmetric_two_input_erasure,
+            GateType::Nor  => asymmetric_two_input_erasure,
             GateType::Xor  => 1.0,
             GateType::Xnor => 1.0,
-            // NOT(a) → !a: 1 input, 1 output. Bijection. Reversible. BUT in CMOS, the
-            // transistor switching still dissipates dynamic power (CV²f). Zero Landauer heat.
+            // NOT(a) → !a: 1 input, 1 output. Bijection. Reversible. Zero Landauer heat.
             GateType::Not  => 0.0,
             GateType::Buffer => 0.0,
             // Reversible gates: bijections — no information loss, zero Landauer heat.
@@ -92,9 +92,9 @@ impl GateType {
     pub fn reversible_equivalent(&self) -> Option<(GateType, &'static str)> {
         match self {
             GateType::And  => Some((GateType::Toffoli, "Toffoli(A, B, 0) → (A, B, A∧B) [ancilla bit required]")),
-            GateType::Or   => Some((GateType::Fredkin, "Fredkin(1, A, B) → (1, A∧¬B∨A∧B, ...) [CSWAP formulation]")),
+            GateType::Or   => Some((GateType::Fredkin, "Fredkin(A, B, 1) → (A, A∨B, ¬A∨B) [1 ancilla = 1]")),
             GateType::Nand => Some((GateType::Toffoli, "Toffoli(A, B, 1) → (A, B, ¬(A∧B)) [NAND via Toffoli with flipped ancilla]")),
-            GateType::Nor  => Some((GateType::Fredkin, "Fredkin(0, A, B) followed by NOT [NOR decomposition]")),
+            GateType::Nor  => Some((GateType::Fredkin, "Fredkin(A, B, 1) followed by NOT on wire 2 → ¬(A∨B) [NOR decomposition]")),
             GateType::Xor  => Some((GateType::Cnot, "CNOT(A, B) → (A, A⊕B) [zero ancilla XOR]")),
             GateType::Xnor => Some((GateType::Cnot, "CNOT(A, B) followed by PauliX → XNOR")),
             _ => None,

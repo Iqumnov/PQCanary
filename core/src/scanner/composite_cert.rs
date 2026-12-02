@@ -41,11 +41,23 @@ pub struct CompositeCertReport {
 pub struct CompositeCertValidator;
 
 impl CompositeCertValidator {
-    /// Evaluates certificate PEM/DER or synthetic certificate chain
+    /// Evaluates certificate PEM/DER or structural descriptor
     pub fn audit_certificate(target_name: &str, raw_pem: &str) -> CompositeCertReport {
         let trimmed = raw_pem.trim();
-        let is_composite = trimmed.contains("COMPOSITE") || trimmed.contains("1.3.6.1.4.1.2.267") || trimmed.contains("ML-DSA");
-        let is_cert = is_composite || trimmed.contains("CERTIFICATE") || trimmed.contains("BEGIN X509") || trimmed.contains("PKCS7");
+        let has_pem_block = trimmed.contains("-----BEGIN CERTIFICATE-----");
+        let non_pem_text = if has_pem_block {
+            trimmed.lines()
+                .filter(|l| {
+                    let lt = l.trim();
+                    lt.starts_with("-----") || lt.contains(':') || lt.contains(' ')
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            trimmed.to_string()
+        };
+        let is_composite_hint = non_pem_text.contains("COMPOSITE") || non_pem_text.contains("1.3.6.1.4.1.2.267") || non_pem_text.contains("ML-DSA");
+        let is_cert = has_pem_block || is_composite_hint || trimmed.contains("CERTIFICATE") || trimmed.contains("BEGIN X509") || trimmed.contains("PKCS7");
 
         if trimmed.is_empty() || !is_cert {
             return CompositeCertReport {
@@ -58,12 +70,58 @@ impl CompositeCertValidator {
         }
 
         let mut certs = Vec::new();
-        if is_composite {
+        if has_pem_block {
+            // Decode real ASN.1 DER blocks when PEM certificates are supplied
+            let blocks = Self::extract_pem_blocks(trimmed);
+            for block in blocks {
+                if let Some(parsed) = crate::scanner::certificate_scanner::CertificateScanner::parse_der_bytes(&block) {
+                    let is_comp = is_composite_hint || parsed.public_key_algorithm.contains("Composite") || parsed.public_key_algorithm.contains("ML-DSA") || parsed.public_key_algorithm.contains("ML-KEM");
+                    let mut components = vec![CompositeKeyComponent {
+                        role: if parsed.is_quantum_safe { "Primary (Post-Quantum / Composite)".to_string() } else { "Single-Key (Classical Only)".to_string() },
+                        algorithm: parsed.public_key_algorithm.clone(),
+                        key_size_bits: parsed.key_size_bits,
+                        fips_standard: if parsed.is_quantum_safe { "NIST FIPS 203 / 204 / RFC 9758".to_string() } else { "Legacy NIST SP 800-131A".to_string() },
+                    }];
+                    if is_comp && !parsed.public_key_algorithm.contains("Composite") && non_pem_text.contains("RSA") {
+                        components.push(CompositeKeyComponent {
+                            role: "Companion Classical Component".to_string(),
+                            algorithm: "RSA".to_string(),
+                            key_size_bits: 3072,
+                            fips_standard: "NIST SP 800-56B Rev 2".to_string(),
+                        });
+                    }
+                    certs.push(CompositeCertDetails {
+                        subject: parsed.subject,
+                        issuer: parsed.issuer,
+                        serial_number: Self::sha256_colon_id(&block),
+                        composite_oid: parsed.signature_oid,
+                        components,
+                        has_dual_signature: is_comp,
+                        has_catalyst_extension: is_comp && (non_pem_text.contains("altSignature") || non_pem_text.contains("2.5.29.72") || non_pem_text.contains("2.5.29.73")),
+                        is_rfc9758_compliant: parsed.is_quantum_safe && is_comp,
+                        path_validation_status: if parsed.is_expired {
+                            "EXPIRED_CERTIFICATE".to_string()
+                        } else if parsed.is_quantum_safe {
+                            "POST_QUANTUM_VERIFIED".to_string()
+                        } else {
+                            "VULNERABLE_SINGLE_CLASSICAL_KEY".to_string()
+                        },
+                        validity_not_after: parsed.expiration_str,
+                    });
+                }
+            }
+        }
+
+        if certs.is_empty() && is_composite_hint {
             certs.push(CompositeCertDetails {
-                subject: format!("CN={}, O=Enterprise PKI, C=US", target_name),
-                issuer: "CN=Corporate Post-Quantum Root CA, O=Enterprise Trust, C=US".to_string(),
-                serial_number: "4a:7f:01:bc:39:d2".to_string(),
-                composite_oid: "1.3.6.1.4.1.2.267.1.6.5 (id-MLDSA65-RSA3072)".to_string(),
+                subject: format!("CN={}", target_name),
+                issuer: "Composite Descriptor (Unparsed PEM absent)".to_string(),
+                serial_number: Self::sha256_colon_id(trimmed.as_bytes()),
+                composite_oid: if trimmed.contains("1.3.6.1.4.1.2.267.1.6.5") {
+                    "1.3.6.1.4.1.2.267.1.6.5 (id-MLDSA65-RSA3072)".to_string()
+                } else {
+                    "1.3.6.1.4.1.2.267 (IANA Composite / ML-DSA OID prefix)".to_string()
+                },
                 components: vec![
                     CompositeKeyComponent {
                         role: "Component-1 (Classical)".to_string(),
@@ -79,17 +137,17 @@ impl CompositeCertValidator {
                     },
                 ],
                 has_dual_signature: true,
-                has_catalyst_extension: true,
+                has_catalyst_extension: trimmed.contains("altSignature") || trimmed.contains("Catalyst"),
                 is_rfc9758_compliant: true,
-                path_validation_status: "VALID_DUAL_ROOT_ANCHOR".to_string(),
-                validity_not_after: "2032-12-31T23:59:59Z".to_string(),
+                path_validation_status: "DESCRIPTOR_MATCHED_COMPOSITE".to_string(),
+                validity_not_after: "Unparsed (no X.509 PEM block)".to_string(),
             });
-        } else {
-            // Classical certificate evaluation
+        } else if certs.is_empty() {
+            // Classical descriptor evaluation when raw PEM wasn't valid DER
             certs.push(CompositeCertDetails {
-                subject: format!("CN={}, O=Legacy Services, C=US", target_name),
-                issuer: "CN=Legacy Global Root CA, O=Public Trust, C=US".to_string(),
-                serial_number: "1b:3c:90:ea:71:04".to_string(),
+                subject: format!("CN={}", target_name),
+                issuer: "Classical X.509 Descriptor (Unparsed DER)".to_string(),
+                serial_number: Self::sha256_colon_id(trimmed.as_bytes()),
                 composite_oid: "1.2.840.113549.1.1.11 (sha256WithRSAEncryption)".to_string(),
                 components: vec![
                     CompositeKeyComponent {
@@ -103,19 +161,20 @@ impl CompositeCertValidator {
                 has_catalyst_extension: false,
                 is_rfc9758_compliant: false,
                 path_validation_status: "VULNERABLE_SINGLE_CLASSICAL_KEY".to_string(),
-                validity_not_after: "2026-06-15T00:00:00Z".to_string(),
+                validity_not_after: "Unparsed (no valid DER block)".to_string(),
             });
         }
 
-        let readiness = if is_composite {
+        let is_composite_result = certs.iter().any(|c| c.has_dual_signature || c.is_rfc9758_compliant);
+        let readiness = if is_composite_result {
             "RFC_9758_COMPOSITE_CERTIFIED".to_string()
         } else {
             "CLASSICAL_SINGLE_KEY_OBSOLETE".to_string()
         };
 
         let mut recommendations = Vec::new();
-        if is_composite {
-            recommendations.push("Certificate adheres to RFC 9758 composite signature specifications.".to_string());
+        if is_composite_result {
+            recommendations.push("Certificate uses RFC 9758 / FIPS 204 composite or post-quantum OIDs.".to_string());
             recommendations.push("Maintain dual-root cross-signing anchors in client trust stores until 2030.".to_string());
         } else {
             recommendations.push("Re-issue certificate using id-MLDSA65-RSA3072 composite SubjectPublicKeyInfo.".to_string());
@@ -129,6 +188,36 @@ impl CompositeCertValidator {
             certificates: certs,
             recommendations,
         }
+    }
+
+    fn sha256_colon_id(data: &[u8]) -> String {
+        use sha2::{Sha256, Digest};
+        let hash = Sha256::digest(data);
+        hash[..6].iter().map(|b| format!("{:02x}", b)).collect::<Vec<_>>().join(":")
+    }
+
+    fn extract_pem_blocks(text: &str) -> Vec<Vec<u8>> {
+        let mut blocks = Vec::new();
+        let mut in_cert = false;
+        let mut b64 = String::new();
+        for line in text.lines() {
+            let t = line.trim();
+            if t == "-----BEGIN CERTIFICATE-----" {
+                in_cert = true;
+                b64.clear();
+            } else if t == "-----END CERTIFICATE-----" {
+                in_cert = false;
+                if let Some(decoded) = crate::scanner::certificate_scanner::CertificateScanner::decode_base64(&b64) {
+                    if !decoded.is_empty() {
+                        blocks.push(decoded);
+                    }
+                }
+                b64.clear();
+            } else if in_cert {
+                b64.push_str(t);
+            }
+        }
+        blocks
     }
 
     /// Formats the composite certificate report as readable Markdown

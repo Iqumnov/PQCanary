@@ -53,8 +53,12 @@ runs:
         if command -v pqcanary &> /dev/null; then
           echo "PQCanary is already installed on runner."
         else
-          echo "Building / verifying native PQCanary binary..."
-          cargo build --release --bin pqcanary || echo "Using prebuilt runner environment"
+          echo "Building native PQCanary binary from action repository..."
+          cargo install --path "${{ github.action_path }}/cli" --bin pqcanary --locked || cargo build --manifest-path "${{ github.action_path }}/Cargo.toml" --release --bin pqcanary
+          if [ -f "${{ github.action_path }}/target/release/pqcanary" ]; then
+            export PATH="${{ github.action_path }}/target/release:${PATH}"
+            echo "${{ github.action_path }}/target/release" >> "$GITHUB_PATH"
+          fi
         fi
         echo "::endgroup::"
 

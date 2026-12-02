@@ -90,7 +90,7 @@ impl TraceAligner {
                 let mut diff = 0.0f32;
                 for (i, &ref_val) in reference_trace.iter().enumerate() {
                     let d = (ref_val - trace[offset + i]).abs();
-                    diff += if d.is_finite() { d } else { 0.0 };
+                    diff += if d.is_finite() { d } else { 1e9 };
                 }
                 if diff.is_finite() && diff < min_diff {
                     min_diff = diff;

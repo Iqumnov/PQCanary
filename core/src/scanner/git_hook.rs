@@ -117,10 +117,22 @@ exit 0
         Ok(())
     }
 
-    /// Retrieves list of staged file paths from git
-    pub fn get_staged_files(repo_root: &Path) -> Result<Vec<PathBuf>, String> {
-        let output = Command::new("git")
+    /// Resolves git top-level root and retrieves staged file paths + repo-relative paths.
+    fn get_staged_entries(repo_root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
+        let top_out = Command::new("git")
             .current_dir(repo_root)
+            .args(["rev-parse", "--show-toplevel"])
+            .output();
+        let base_dir = match top_out {
+            Ok(out) if out.status.success() => {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if s.is_empty() { repo_root.to_path_buf() } else { PathBuf::from(s) }
+            }
+            _ => repo_root.to_path_buf(),
+        };
+
+        let output = Command::new("git")
+            .current_dir(&base_dir)
             .args(["diff", "--cached", "--name-only", "--diff-filter=ACM"])
             .output()
             .map_err(|e| format!("Failed to execute 'git diff': {}", e))?;
@@ -130,34 +142,57 @@ exit 0
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
-        let mut paths = Vec::new();
+        let mut entries = Vec::new();
         for line in stdout.lines() {
             let trimmed = line.trim();
             if !trimmed.is_empty() {
-                paths.push(repo_root.join(trimmed));
+                entries.push((base_dir.join(trimmed), trimmed.to_string()));
             }
         }
-        Ok(paths)
+        Ok(entries)
     }
 
-    /// Scans staged files incrementally in sub-15ms
+    /// Retrieves list of staged file paths from git
+    pub fn get_staged_files(repo_root: &Path) -> Result<Vec<PathBuf>, String> {
+        Ok(Self::get_staged_entries(repo_root)?.into_iter().map(|(p, _)| p).collect())
+    }
+
+    /// Scans staged index blobs incrementally in sub-15ms
     pub fn scan_staged_files(repo_root: &Path) -> Result<Vec<ComprehensiveFinding>, String> {
-        let files = Self::get_staged_files(repo_root)?;
+        let entries = Self::get_staged_entries(repo_root)?;
         let mut findings = Vec::new();
 
-        for file_path in files {
-            if !file_path.exists() || !file_path.is_file() {
-                continue;
-            }
-
+        for (file_path, rel_path) in entries {
             let path_str = file_path.to_string_lossy().to_string();
-            let content = match fs::read_to_string(&file_path) {
-                Ok(c) => c,
-                Err(_) => continue, // Skip binary files or unreadable text
+            // Read staged index object first so unstaged working-tree edits aren't misattributed
+            let staged_content = Command::new("git")
+                .current_dir(repo_root)
+                .args(["show", &format!(":{}", rel_path)])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| String::from_utf8(o.stdout).ok());
+
+            let content = match staged_content {
+                Some(c) => c,
+                None => {
+                    if !file_path.exists() || !file_path.is_file() {
+                        continue;
+                    }
+                    match fs::read_to_string(&file_path) {
+                        Ok(c) => c,
+                        Err(_) => continue,
+                    }
+                }
             };
 
             let lines: Vec<&str> = content.lines().collect();
             for pat in ALL_PATTERNS.iter() {
+                if pat.def.quantum_risk == crate::scanner::patterns::QuantumRisk::Safe
+                    && !matches!(pat.def.severity, "CRITICAL" | "HIGH" | "MEDIUM")
+                {
+                    continue;
+                }
                 for mat in pat.regex.find_iter(&content) {
                     let line_number = (content[..mat.start()].bytes().filter(|&b| b == b'\n').count() + 1) as u32;
 

@@ -378,10 +378,34 @@ impl SemanticPatcher {
         let mut rules_applied = Vec::new();
 
         for rule in &self.rules {
+            let needs_word_boundary = rule.detect_pattern.as_bytes().first().is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
             for line in patched_lines.iter_mut() {
+                let trimmed = line.trim_start();
+                if trimmed.starts_with("//") || trimmed.starts_with('#') || trimmed.starts_with("/*") || trimmed.starts_with('*') {
+                    continue;
+                }
                 if line.contains(rule.detect_pattern) {
                     let original_line = line.clone();
-                    *line = line.replace(rule.detect_pattern, rule.replacement);
+                    let mut new_line = String::with_capacity(line.len());
+                    let mut scan = 0usize;
+                    while let Some(rel) = line[scan..].find(rule.detect_pattern) {
+                        let abs = scan + rel;
+                        let boundary_ok = !needs_word_boundary || abs == 0 || {
+                            let prev = line.as_bytes()[abs - 1];
+                            !prev.is_ascii_alphanumeric() && prev != b'_'
+                        };
+                        if boundary_ok {
+                            new_line.push_str(&line[scan..abs]);
+                            new_line.push_str(rule.replacement);
+                            scan = abs + rule.detect_pattern.len();
+                        } else {
+                            let step = line[abs..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+                            new_line.push_str(&line[scan..abs + step]);
+                            scan = abs + step;
+                        }
+                    }
+                    new_line.push_str(&line[scan..]);
+                    *line = new_line;
                     if *line != original_line {
                         rules_applied.push(format!("[{}] {}", rule.id, rule.description));
                     }
@@ -392,7 +416,11 @@ impl SemanticPatcher {
         let patched_source = if rules_applied.is_empty() {
             source.to_string()
         } else {
-            patched_lines.join("\n")
+            let mut joined = patched_lines.join("\n");
+            if source.ends_with('\n') {
+                joined.push('\n');
+            }
+            joined
         };
         let unified_diff = if rules_applied.is_empty() || source == patched_source {
             String::from("(no changes)")
@@ -565,6 +593,7 @@ impl AutonomousPrGenerator {
 
     /// Physically execute the POST request to the GitHub REST API using reqwest.
     /// Requires a valid GitHub Personal Access Token (PAT).
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn execute_github_pr(
         &self,
         repo_owner: &str,
@@ -581,7 +610,11 @@ impl AutonomousPrGenerator {
         }
         let url = format!("https://api.github.com/repos/{}/{}/pulls", owner, repo);
         
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .map_err(|e| format!("HTTP client error: {}", e))?;
         let json_body = payload.to_json();
 
         let response = client

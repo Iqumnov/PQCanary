@@ -18,74 +18,74 @@ PQMesh unifies these environments into an interoperable fleet without requiring 
 
 ## 2. Supported Operational Mediums
 
-PQMesh nodes identify themselves via one of seven standardized operational mediums:
+PQMesh nodes identify themselves via one of ten standardized `OperationalMedium` variants:
 
-| Medium Identifier | Node Type | Typical Runtime Context |
+| Medium Identifier | Label (`as_str()`) | Typical Runtime Context |
 | :--- | :--- | :--- |
-| `CliNode` | Ephemeral Runner | Local workstation shells, GitHub Actions, GitLab CI runners |
-| `VsCodeExtension` | Developer Workspace | Visual Studio Code editor sessions |
-| `NeovimExtension` | Developer Workspace | Neovim text editor sessions |
-| `BrowserExtension` | Web Client | Chrome, Firefox, or Edge developer tools |
-| `KubernetesDaemonSet` | Infrastructure Node | In-cluster daemon auditing running pod volumes |
-| `WebDashboard` | Operator Console | Standalone Tauri desktop client or browser UI |
-| `McpAgent` | Autonomous Assistant | Model Context Protocol AI agents (Claude, GPT, Gemini) |
+| `Cli` | `CLI (Terminal / CI/CD)` | Local workstation shells, GitHub Actions, GitLab CI runners |
+| `VsCode` | `VS Code Extension` | Visual Studio Code editor sessions |
+| `Neovim` | `Neovim / Vim Plugin` | Neovim text editor sessions |
+| `BrowserExtension` | `Browser Extension` | Chrome, Firefox, or Edge developer tools |
+| `KubernetesDaemonSet` | `Kubernetes DaemonSet` | In-cluster daemon auditing running pod volumes |
+| `McpAgent` | `MCP AI Agent` | Model Context Protocol AI agents |
+| `WebDashboard` | `Web Dashboard` | Browser SPA operator console |
+| `TauriDesktop` | `Tauri Desktop App` | Native Tauri v2 desktop client |
+| `DockerContainer` | `Docker Container` | Containerized API/scanner deployments |
+| `ApiHeadNode` | `Head Node API` | Local/central `pqcanary serve` daemon head node |
 
 ---
 
-## 3. Protocol Message Structure
+## 3. Protocol Message Structure and HTTP Endpoints
 
-PQMesh messages are encoded as JSON payloads exchanged over WebSocket or HTTP SSE streams. Every message conforms to the following schema:
+PQMesh state is managed inside the `pqcanary serve` head node (`FleetMeshState`) and synchronized over authenticated HTTP JSON endpoints:
+
+- `POST /mesh/register`: Registers or refreshes a `MeshNode` (`node_id`, `medium`, `label`, `version`, `endpoint`, `status`, `registered_at_epoch`, `last_heartbeat_epoch`, `active_context`, `findings_count`, `scans_count`, `patches_applied`).
+- `POST /mesh/event`: Records a `MeshEvent` and fans it out to subscribed listeners / optional webhook targets.
+- `POST /mesh/sync`: Synchronizes local `ComprehensiveFinding` batches into the head node's deduplicated finding map.
+- `GET /mesh/summary` (alias `GET /mesh/nodes`): Returns `FleetMeshSummary` (`total_nodes_online`, `nodes_by_medium`, `total_fleet_findings`, `critical_findings_count`, `fleet_health_score`, `active_nodes`, `recent_events`).
+
+Every `MeshEvent` payload conforms to the following JSON schema:
 
 ```json
 {
   "event_id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
-  "timestamp_utc": "2026-10-09T03:30:00Z",
-  "source_node": {
-    "node_id": "node-us-east-4821",
-    "medium": "KubernetesDaemonSet",
-    "version": "0.1.0",
-    "hostname": "k8s-worker-prod-04"
-  },
-  "event_type": "SecurityFinding",
-  "payload": {
-    "file_path": "/var/run/secrets/tls.crt",
-    "vulnerability_class": "Quantum-Vulnerable RSA Public Key",
-    "rule_id": "PQC-CERT-RSA-OBSOLETE",
-    "severity": "CRITICAL",
-    "quantum_risk": "VULNERABLE",
-    "line_number": 1,
-    "fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "remediation": "Re-issue certificate with NIST FIPS 204 ML-DSA-65."
-  }
+  "timestamp_epoch": 1791516600,
+  "source_node_id": "node-us-east-4821",
+  "source_medium": "KubernetesDaemonSet",
+  "event_type": "FindingDiscovered",
+  "title": "Classical RSA key detected",
+  "details": "Legacy RSA public key detected in /var/run/secrets/tls.crt",
+  "severity": "CRITICAL",
+  "payload_json": "{\"rule_id\":\"PQC-CERT-RSA-OBSOLETE\",\"line_number\":1}"
 }
 ```
 
-### Event Types
+### Event Types (`MeshEventType`)
 
-PQMesh defines five standardized event types:
+PQMesh defines nine standardized event types:
 
-1. **`Discovery`**: Broadcast when a new node initializes and joins the mesh, announcing its capabilities and subscribed topics.
-2. **`SecurityFinding`**: Broadcast when an inspection engine detects a cryptographic vulnerability, expired certificate, or classical algorithm.
-3. **`PolicyViolation`**: Broadcast when a finding breaches an active compliance threshold (e.g., CNSA 2.0 deadline enforcement).
-4. **`RemediationTrigger`**: Dispatched to request an automated patch application or PR generation on a participating node.
-5. **`Heartbeat`**: Periodic keep-alive ping emitted every 30 seconds to maintain peer liveness tables.
+1. **`NodeJoined`**: Emitted when a new node registers with the head node.
+2. **`NodeHeartbeat`**: Periodic node liveness update updating `last_heartbeat_epoch`.
+3. **`FindingDiscovered`**: Emitted when a medium identifies a cryptographic vulnerability or classical asset.
+4. **`LiveEndpointAudited`**: Emitted after a TLS 1.3 or SSH 2.0 network probe completes.
+5. **`RuntimeProcessAlert`**: Emitted by host/runtime process inspection for loaded classical crypto libraries.
+6. **`PatchApplied`**: Emitted when a remediation transform or binary patch is executed.
+7. **`PolicyReloaded`**: Emitted when scan policy/rules are updated.
+8. **`CbomAggregated`**: Emitted when CycloneDX CBOM inventories are merged across mediums.
+9. **`DirectCommand`**: Targeted fleet synchronization or remediation coordination event.
 
 ---
 
-## 4. Finding Deduplication and Fingerprinting
+## 4. Finding Deduplication and Event Buffering
 
-To prevent finding storms across multiple concurrent scans of identical files or repositories, PQMesh uses deterministic finding fingerprints.
-
-A finding fingerprint is computed as:
-
-$$\text{Fingerprint} = \text{SHA-256}(\text{normalized\_path} \parallel \text{rule\_id} \parallel \text{line\_number})$$
-
-Nodes maintain an in-memory LRU ring buffer of recent fingerprints. Duplicate events observed within a configurable time window (default: 300 seconds) are acknowledged without re-broadcasting.
+`FleetMeshState` maintains:
+- `unified_findings`: a deduplicated `HashMap<String, ComprehensiveFinding>` keyed by finding identity so repeated scans across CLI, IDE, CI/CD, and DaemonSet nodes converge without duplicating inventory entries.
+- `events`: a bounded `VecDeque<MeshEvent>` plus a `tokio::sync::broadcast` channel (`broadcast_tx`) for streaming updates.
 
 ---
 
 ## 5. Security and Access Control
 
-1. **Transport Encryption**: All inter-node communications over the network require TLS 1.3.
-2. **Authentication**: Mesh nodes authenticate using shared pre-shared keys (PSK) or mutual TLS (mTLS) with certificates validated against an enterprise root CA.
-3. **Offline Air-Gap Fallback**: When deployed in air-gapped environments without network connectivity, PQMesh operates over local filesystem sockets or local Named Pipes (`\\.\pipe\pqmesh-*` on Windows, `/var/run/pqmesh.sock` on Linux/macOS).
+1. **Bearer Authentication**: When `PQCANARY_API_TOKEN` is set on the head node, `/mesh/*` HTTP endpoints enforce constant-time Bearer token verification via `auth_middleware`.
+2. **Webhook Forwarding**: Outbound webhook notifications (`webhook_url`) respect configured URL validation controls and timeout bounds.
+3. **Standalone Local Mode**: When running without an external head node, CLI and desktop workflows inspect local state directly in-process without transmitting findings externally.

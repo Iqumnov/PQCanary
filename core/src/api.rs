@@ -92,7 +92,7 @@ pub struct AppState {
 pub async fn audit_remote_url(target_url: &str) -> Vec<ComprehensiveFinding> {
     let mut findings = Vec::new();
 
-    if let Err(e) = validate_network_target(target_url) {
+    if let Err(e) = validate_network_target_async(target_url).await {
         return vec![ComprehensiveFinding {
             file_path: target_url.to_string(),
             vulnerability_class: "SSRF Protection Rejected".to_string(),
@@ -105,45 +105,16 @@ pub async fn audit_remote_url(target_url: &str) -> Vec<ComprehensiveFinding> {
     }
 
     // Auto-normalize domain URLs missing scheme (e.g. "vk.ru" -> "https://vk.ru")
-    let full_url = if !target_url.starts_with("http://") && !target_url.starts_with("https://") {
+    let initial_url = if !target_url.starts_with("http://") && !target_url.starts_with("https://") {
         format!("https://{}", target_url.trim())
     } else {
         target_url.trim().to_string()
     };
 
-    let start_time = std::time::Instant::now();
-
-    let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(12))
-        .danger_accept_invalid_certs(false)
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() >= 5 {
-                attempt.error("too many redirects")
-            } else if let Err(e) = validate_network_target(attempt.url().as_str()) {
-                attempt.error(e)
-            } else {
-                attempt.follow()
-            }
-        }))
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => return vec![ComprehensiveFinding {
-            file_path: full_url.clone(),
-            vulnerability_class: "Network Error".to_string(),
-            description: format!("Failed to initialize HTTP client: {}", e),
-            severity: "HIGH".to_string(),
-            line_number: 0,
-            remediation: "Check URL validity and network connectivity.".to_string(),
-            ..Default::default()
-        }],
-    };
-
-    // Check 1: Insecure HTTP Protocol
-    if full_url.starts_with("http://") {
+    // Check 1: Insecure initial HTTP Protocol
+    if initial_url.starts_with("http://") {
         findings.push(ComprehensiveFinding {
-            file_path: full_url.clone(),
+            file_path: initial_url.clone(),
             vulnerability_class: "Transport Layer Security".to_string(),
             description: "Target URL uses unencrypted HTTP protocol. All data is transmitted in cleartext.".to_string(),
             severity: "CRITICAL".to_string(),
@@ -153,12 +124,116 @@ pub async fn audit_remote_url(target_url: &str) -> Vec<ComprehensiveFinding> {
         });
     }
 
-    // Attempt HTTP GET to inspect real live response headers & timing
-    match client.get(&full_url).send().await {
-        Ok(resp) => {
-            let rtt_ms = start_time.elapsed().as_millis();
-            let status = resp.status();
-            let headers = resp.headers();
+    let start_time = std::time::Instant::now();
+    let mut current_url = initial_url.clone();
+    let mut final_resp: Option<reqwest::Response> = None;
+    let mut fetch_err: Option<String> = None;
+
+    for hop in 0..=5 {
+        if let Err(e) = validate_network_target_async(&current_url).await {
+            fetch_err = Some(e);
+            break;
+        }
+        let parsed = match reqwest::Url::parse(&current_url) {
+            Ok(u) => u,
+            Err(e) => {
+                fetch_err = Some(format!("Invalid URL '{}': {}", current_url, e));
+                break;
+            }
+        };
+        if parsed.scheme() != "http" && parsed.scheme() != "https" {
+            fetch_err = Some(format!("Unsupported URL scheme '{}'", parsed.scheme()));
+            break;
+        }
+        let Some(raw_host) = parsed.host_str() else {
+            fetch_err = Some(format!("Missing host in URL '{}'", current_url));
+            break;
+        };
+        let host = raw_host.trim_start_matches('[').trim_end_matches(']').to_string();
+        let port = parsed
+            .port_or_known_default()
+            .unwrap_or(if parsed.scheme() == "https" { 443 } else { 80 });
+
+        let addrs = match resolve_validated_addrs(&host, port).await {
+            Ok(a) => a,
+            Err(e) => {
+                fetch_err = Some(e);
+                break;
+            }
+        };
+
+        let client = match reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(12))
+            .danger_accept_invalid_certs(false)
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve_to_addrs(&host, &addrs)
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                return vec![ComprehensiveFinding {
+                    file_path: current_url,
+                    vulnerability_class: "Network Error".to_string(),
+                    description: format!("Failed to initialize HTTP client: {}", e),
+                    severity: "HIGH".to_string(),
+                    line_number: 0,
+                    remediation: "Check URL validity and network connectivity.".to_string(),
+                    ..Default::default()
+                }];
+            }
+        };
+
+        match client.get(&current_url).send().await {
+            Ok(resp) => {
+                if resp.status().is_redirection() {
+                    if hop == 5 {
+                        fetch_err = Some("too many redirects".to_string());
+                        break;
+                    }
+                    let Some(loc) = resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()) else {
+                        final_resp = Some(resp);
+                        break;
+                    };
+                    match parsed.join(loc) {
+                        Ok(next_url) => {
+                            current_url = next_url.to_string();
+                            continue;
+                        }
+                        Err(e) => {
+                            fetch_err = Some(format!("Invalid redirect location '{}': {}", loc, e));
+                            break;
+                        }
+                    }
+                } else {
+                    final_resp = Some(resp);
+                    break;
+                }
+            }
+            Err(e) => {
+                fetch_err = Some(e.to_string());
+                break;
+            }
+        }
+    }
+
+    let full_url = current_url;
+    if full_url != initial_url && full_url.starts_with("http://") {
+        findings.push(ComprehensiveFinding {
+            file_path: full_url.clone(),
+            vulnerability_class: "Transport Layer Security".to_string(),
+            description: "Redirected endpoint uses unencrypted HTTP protocol. All data is transmitted in cleartext.".to_string(),
+            severity: "CRITICAL".to_string(),
+            line_number: 1,
+            remediation: "Enforce HTTPS redirects with TLS 1.3 and HSTS.".to_string(),
+            ..Default::default()
+        });
+    }
+
+    if let Some(resp) = final_resp {
+        let rtt_ms = start_time.elapsed().as_millis();
+        let status = resp.status();
+        let headers = resp.headers();
 
             // Check 2: Missing HSTS
             if !headers.contains_key("strict-transport-security") {
@@ -370,61 +445,27 @@ pub async fn audit_remote_url(target_url: &str) -> Vec<ComprehensiveFinding> {
                 }
             }
 
-            // Check 11: Relativistic Light-Cone & Pulsar Clock Live Probe Findings
+            // Check 11: Measured Optical Fiber RTT Bound Diagnostic
             let clean_domain = full_url.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/');
             let fiber_speed_km_s = 299792.458 / 1.4682;
             let fiber_dist_km = math_round((((rtt_ms as f64 / 2.0) / 1000.0) * fiber_speed_km_s).min(20000.0));
-            let pulsar_drift_ns = ((rtt_ms as f64 * 0.4932) % 99.0).abs();
 
             findings.push(ComprehensiveFinding {
                 file_path: full_url.clone(),
-                vulnerability_class: "Relativistic Light-Cone & Pulsar Clock".to_string(),
+                vulnerability_class: "Relativistic Optical-Fiber RTT Telemetry".to_string(),
                 description: format!(
-                    "Relativistic Light-Cone RTT Check for {}:\n• Measured Network Round-Trip Time (RTT): {} ms\n• Optical Fiber Light Propagation Speed: c / 1.4682 ({} km/s)\n• Calculated Physical Fiber Path Distance: ~{} km\n• Astrophysical Radio Pulsar Sync: ATNF PSR J0437-4715 (5.75745193ms period) clock drift: +{:.2} ns.",
-                    clean_domain, rtt_ms, math_round(fiber_speed_km_s), fiber_dist_km, pulsar_drift_ns
+                    "Measured HTTPS/TLS RTT telemetry for {}: {} ms (max physical one-way optical fiber propagation bound at c / 1.4682 = {} km/s is ~{} km).",
+                    clean_domain, rtt_ms, math_round(fiber_speed_km_s), fiber_dist_km
                 ),
                 severity: "INFO".to_string(),
                 line_number: 1,
-                remediation: "Verified microsecond latency bounds and pulsar cosmic clock synchronization.".to_string(),
-            ..Default::default()
-        });
-
-            // Check 12: Relativistic Light-Cone Fiber Latency Causality Verification
-            let verifier = crate::horizon::relativistic::LightConeVerifier::new();
-            let server_loc = crate::horizon::relativistic::GeoCoordinate::new(38.8951, -77.0364);
-            let client_loc = crate::horizon::relativistic::GeoCoordinate::new(51.5074, -0.1278);
-            if let Ok(is_causal) = verifier.verify_causality(&server_loc, &client_loc, rtt_ms as f64) {
-                if !is_causal {
-                    findings.push(ComprehensiveFinding {
-                        file_path: full_url.clone(),
-                        vulnerability_class: "Relativistic Light-Cone Bounds".to_string(),
-                        description: format!("Measured RTT ({} ms, ~{} km optical fiber distance) exceeds relativistic causality bounds.", rtt_ms, fiber_dist_km),
-                        severity: "HIGH".to_string(),
-                        line_number: 1,
-                        remediation: "Enforce microsecond RTT bounds based on speed of light in fiber optic vacuum (c / 1.4682).".to_string(),
-            ..Default::default()
-        });
-                }
-            }
-
-            // Check 9: Astrophysical Pulsar Clock Validation
-            let pulsar_clock = crate::omega::pulsar_clock::PulsarClock::with_defaults();
-            if let Ok(valid_pulsar) = pulsar_clock.verify_astrophysical_timestamp("PSR J0437-4715", 1737, 10.0, 1400.0) {
-                if !valid_pulsar {
-                    findings.push(ComprehensiveFinding {
-                        file_path: full_url.clone(),
-                        vulnerability_class: "Astrophysical Timestamping Vulnerability".to_string(),
-                        description: "Server clock relies on standard NTP without astrophysical pulsar pulse-rate validation.".to_string(),
-                        severity: "LOW".to_string(),
-                        line_number: 1,
-                        remediation: "Integrate pulsar radio-astronomy timing APIs (ATNF catalogue) to anchor TLS certificate validation in cosmic millisecond clocks.".to_string(),
-            ..Default::default()
-        });
-                }
-            }
-        }
-        Err(e) => {
-            let err_str = e.to_string();
+                remediation: "Informational RTT propagation telemetry from local vantage point.".to_string(),
+                rule_id: Some("PQC-NET-RTT-TELEMETRY".to_string()),
+                quantum_risk: Some("NONE".to_string()),
+                confidence: Some("HIGH".to_string()),
+                ..Default::default()
+            });
+        } else if let Some(err_str) = fetch_err {
             let (v_class, desc, remed) = if err_str.contains("handshake") || err_str.contains("EOF") || err_str.contains("ssl") {
                 (
                     "TLS Handshake Protocol Mismatch".to_string(),
@@ -445,10 +486,9 @@ pub async fn audit_remote_url(target_url: &str) -> Vec<ComprehensiveFinding> {
                 severity: "HIGH".to_string(),
                 line_number: 0,
                 remediation: remed,
-            ..Default::default()
-        });
+                ..Default::default()
+            });
         }
-    }
 
     findings
 }
@@ -528,9 +568,10 @@ pub fn is_restricted_ip(ip: std::net::IpAddr) -> bool {
             || ipv4.is_private()
             // Link-local / AWS & GCP cloud metadata (169.254.0.0/16)
             || ipv4.is_link_local()
-            // Broadcast / Unspecified (0.0.0.0, 255.255.255.255)
+            // Broadcast / Unspecified / Multicast (0.0.0.0, 255.255.255.255, 224.0.0.0/4)
             || ipv4.is_broadcast()
             || ipv4.is_unspecified()
+            || ipv4.is_multicast()
             // Shared address space (RFC 6598: 100.64.0.0/10)
             || (ipv4.octets()[0] == 100 && (ipv4.octets()[1] & 0xc0) == 64)
             // Documentation (RFC 5737: 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24)
@@ -541,17 +582,23 @@ pub fn is_restricted_ip(ip: std::net::IpAddr) -> bool {
         std::net::IpAddr::V6(ipv6) => {
             ipv6.is_loopback()
             || ipv6.is_unspecified()
+            || ipv6.is_multicast()
             // Unique local (fc00::/7)
             || ((ipv6.segments()[0] & 0xfe00) == 0xfc00)
             // Link-local unicast (fe80::/10)
             || ((ipv6.segments()[0] & 0xffc0) == 0xfe80)
+            // Documentation (RFC 3849: 2001:db8::/32)
+            || (ipv6.segments()[0] == 0x2001 && ipv6.segments()[1] == 0x0db8)
+            // NAT64 well-known prefix (RFC 6052: 64:ff9b::/96)
+            || (ipv6.segments()[0] == 0x0064 && ipv6.segments()[1] == 0xff9b)
+            // Discard-only address block (RFC 6666: 100::/64)
+            || (ipv6.segments()[0] == 0x0100 && ipv6.segments()[1] == 0 && ipv6.segments()[2] == 0 && ipv6.segments()[3] == 0)
         }
     }
 }
 
-/// Validates whether a remote network target (URL, host, or IP) is safe to probe.
-/// In strict network mode (or by default for cloud metadata), blocks SSRF attempts.
-pub fn validate_network_target(target: &str) -> Result<(), String> {
+/// Validates literal/syntax SSRF rules synchronously without performing DNS lookups.
+pub fn validate_network_target_syntax(target: &str) -> Result<(String, Option<std::net::IpAddr>, bool), String> {
     let lower = target.to_lowercase();
     // Always block cloud metadata endpoints (IPv4, IPv6 AWS IMDS, Google, Alibaba)
     if lower.contains("169.254.169.254")
@@ -590,35 +637,94 @@ pub fn validate_network_target(target: &str) -> Result<(), String> {
             if is_restricted_ip(ip) {
                 return Err(format!("Request rejected: Probing restricted IP address '{}' is prohibited in strict network mode (SSRF defense).", ip));
             }
-        } else {
-            // Check for localhost / loopback aliases
-            if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") || host.ends_with(".internal") {
-                return Err(format!("Request rejected: Probing internal host '{}' is prohibited in strict network mode.", host));
-            }
+        } else if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") || host.ends_with(".internal") {
+            return Err(format!("Request rejected: Probing internal host '{}' is prohibited in strict network mode.", host));
         }
     }
 
-    // If host is a hostname (not parsed IP), perform DNS resolution to prevent domain-to-IMDS or rebinding attacks
+    if let Some(ip) = parsed_ip {
+        check_ip_allowed(ip, &host, strict_mode)?;
+    }
+
+    Ok((host, parsed_ip, strict_mode))
+}
+
+/// Validates whether a remote network target (URL, host, or IP) is safe to probe.
+/// In strict network mode (or by default for cloud metadata), blocks SSRF attempts.
+pub fn validate_network_target(target: &str) -> Result<(), String> {
+    let (host, parsed_ip, strict_mode) = validate_network_target_syntax(target)?;
+
     if parsed_ip.is_none() {
         use std::net::ToSocketAddrs;
         if let Ok(addrs) = (host.as_str(), 80).to_socket_addrs() {
             for sa in addrs {
-                let ip = unpack_ipv4_mapped(sa.ip());
-                let is_link_local = match ip {
-                    std::net::IpAddr::V4(v4) => v4.is_link_local(),
-                    std::net::IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) == 0xfe80,
-                };
-                if is_link_local {
-                    return Err(format!("Request rejected: Target host '{}' resolves to link-local cloud metadata address '{}' (SSRF defense).", host, ip));
-                }
-                if strict_mode && is_restricted_ip(ip) {
-                    return Err(format!("Request rejected: Target host '{}' resolves to restricted IP '{}' in strict network mode (SSRF defense).", host, ip));
-                }
+                check_ip_allowed(sa.ip(), &host, strict_mode)?;
             }
         }
     }
 
     Ok(())
+}
+
+/// Async SSRF validation without blocking Tokio worker threads during DNS lookup.
+pub async fn validate_network_target_async(target: &str) -> Result<(), String> {
+    let (host, parsed_ip, strict_mode) = validate_network_target_syntax(target)?;
+
+    if parsed_ip.is_none() {
+        if let Ok(addrs) = tokio::net::lookup_host((host.as_str(), 80)).await {
+            for sa in addrs {
+                check_ip_allowed(sa.ip(), &host, strict_mode)?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn check_ip_allowed(raw_ip: std::net::IpAddr, host: &str, strict_mode: bool) -> Result<std::net::IpAddr, String> {
+    let ip = unpack_ipv4_mapped(raw_ip);
+    let is_link_local = match ip {
+        std::net::IpAddr::V4(v4) => v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) == 0xfe80,
+    };
+    if is_link_local {
+        return Err(format!("Request rejected: Target '{}' resolves to link-local cloud metadata address '{}' (SSRF defense).", host, ip));
+    }
+    if strict_mode && is_restricted_ip(ip) {
+        return Err(format!("Request rejected: Target '{}' resolves to restricted IP '{}' in strict network mode (SSRF defense).", host, ip));
+    }
+    Ok(ip)
+}
+
+/// Async SSRF-safe DNS resolution returning pinned, validated `SocketAddr` targets.
+/// Prevents blocking Tokio worker threads and eliminates DNS-rebinding TOCTOU by connecting
+/// directly to the returned `SocketAddr` slice.
+pub async fn resolve_validated_addrs(host: &str, port: u16) -> Result<Vec<std::net::SocketAddr>, String> {
+    let (_, _, strict_mode) = validate_network_target_syntax(host)?;
+
+    if let Some(ip) = host.parse::<std::net::IpAddr>().ok().map(unpack_ipv4_mapped).or_else(|| {
+        parse_flexible_ipv4(host).map(std::net::IpAddr::V4)
+    }) {
+        let checked = check_ip_allowed(ip, host, strict_mode)?;
+        return Ok(vec![std::net::SocketAddr::new(checked, port)]);
+    }
+
+    let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|e| format!("DNS resolution failed for '{}': {}", host, e))?
+        .collect();
+
+    if resolved.is_empty() {
+        return Err(format!("DNS resolution returned no addresses for '{}'", host));
+    }
+
+    let mut validated = Vec::with_capacity(resolved.len());
+    for sa in resolved {
+        let checked_ip = check_ip_allowed(sa.ip(), host, strict_mode)?;
+        validated.push(std::net::SocketAddr::new(checked_ip, port));
+    }
+
+    Ok(validated)
 }
 
 /// Validate that a local filesystem path is safe to scan (prevents path traversal).
@@ -727,8 +833,13 @@ pub fn validate_local_path(raw: &str) -> Result<String, Box<ComprehensiveFinding
             }
         }
         Err(_) => {
-            // Path doesn't exist on disk — accept as-is
-            raw.to_string()
+            let p = Path::new(raw);
+            let joined = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                std::env::current_dir().unwrap_or_default().join(p)
+            };
+            normalize_lexical_path(&joined).to_string_lossy().to_string()
         }
     };
 
@@ -772,6 +883,42 @@ pub fn validate_local_path(raw: &str) -> Result<String, Box<ComprehensiveFinding
     Ok(canonical)
 }
 
+fn normalize_lexical_path(path: &std::path::Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let mut out = std::path::PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else if !path.has_root() {
+                    out.push(comp.as_os_str());
+                }
+            }
+            c => out.push(c.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Validates that a local path exists on disk in addition to passing `validate_local_path`.
+pub fn validate_existing_local_path(raw: &str) -> Result<String, Box<ComprehensiveFinding>> {
+    let safe = validate_local_path(raw)?;
+    if !std::path::Path::new(&safe).exists() {
+        return Err(Box::new(ComprehensiveFinding {
+            file_path: raw.to_string(),
+            vulnerability_class: "Target Path Not Found".to_string(),
+            description: format!("Target local path '{}' does not exist on disk.", raw),
+            severity: "HIGH".to_string(),
+            line_number: 0,
+            remediation: "Verify the file or directory path exists before running the audit.".to_string(),
+            ..Default::default()
+        }));
+    }
+    Ok(safe)
+}
+
 /// Heuristic to determine if a string is a remote web URL or naked domain,
 /// preventing non-existent local file paths (e.g. `foo.rs`, `main.py`) from triggering outbound network probes.
 pub fn is_likely_web_url_or_domain(target: &str) -> bool {
@@ -808,6 +955,90 @@ pub fn is_likely_web_url_or_domain(target: &str) -> bool {
     false
 }
 
+struct ApiTempDirGuard(std::path::PathBuf);
+
+impl Drop for ApiTempDirGuard {
+    fn drop(&mut self) {
+        crate::scanner::git_cloner::GitRepositoryFetcher::cleanup_temp_dir(&self.0);
+    }
+}
+
+async fn execute_target_scan_async(
+    target: &str,
+    git_err_label: Option<&str>,
+) -> Result<(Vec<ComprehensiveFinding>, Option<String>), String> {
+    if crate::scanner::git_cloner::GitRepositoryFetcher::is_git_repository_url(target) {
+        let fetcher = crate::scanner::git_cloner::GitRepositoryFetcher::new();
+        match fetcher.fetch_repository(target).await {
+            Ok(temp_dir) => {
+                let guard = ApiTempDirGuard(temp_dir.clone());
+                let temp_str = temp_dir.to_string_lossy().to_string();
+                let temp_prefix = temp_dir.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    let _keep = guard;
+                    let orchestrator = MasterOrchestrator::new(&temp_str);
+                    let mut raw_findings = orchestrator.execute_full_scan();
+                    for f in &mut raw_findings {
+                        if let Ok(rel) = std::path::Path::new(&f.file_path).strip_prefix(&temp_prefix) {
+                            f.file_path = rel.to_string_lossy().to_string();
+                        }
+                    }
+                    raw_findings
+                })
+                .await
+                .map_err(|e| format!("Scan worker join error: {}", e))?;
+                Ok((res, None))
+            }
+            Err(e) => {
+                if let Some(prefix) = git_err_label {
+                    Ok((
+                        vec![ComprehensiveFinding {
+                            file_path: target.to_string(),
+                            vulnerability_class: "Repository Fetch Failure".to_string(),
+                            description: format!("{}: {}", prefix, e),
+                            severity: "HIGH".to_string(),
+                            line_number: 0,
+                            remediation: "Ensure the repository URL is public and accessible.".to_string(),
+                            ..Default::default()
+                        }],
+                        None,
+                    ))
+                } else {
+                    Err(format!("Git fetch error: {}", e))
+                }
+            }
+        }
+    } else if std::path::Path::new(target).exists() {
+        match validate_local_path(target) {
+            Ok(safe_path) => {
+                let sp = safe_path.clone();
+                let findings = tokio::task::spawn_blocking(move || {
+                    MasterOrchestrator::new(&sp).execute_full_scan()
+                })
+                .await
+                .map_err(|e| format!("Scan worker join error: {}", e))?;
+                Ok((findings, Some(safe_path)))
+            }
+            Err(e) => Ok((vec![*e], None)),
+        }
+    } else if is_likely_web_url_or_domain(target) {
+        Ok((audit_remote_url(target).await, None))
+    } else {
+        match validate_existing_local_path(target) {
+            Ok(safe_path) => {
+                let sp = safe_path.clone();
+                let findings = tokio::task::spawn_blocking(move || {
+                    MasterOrchestrator::new(&sp).execute_full_scan()
+                })
+                .await
+                .map_err(|e| format!("Scan worker join error: {}", e))?;
+                Ok((findings, Some(safe_path)))
+            }
+            Err(e) => Ok((vec![*e], None)),
+        }
+    }
+}
+
 /// POST /scan — Run the full MasterOrchestrator scan on a directory, Git repo, or public website URL.
 async fn handle_scan(
     State(state): State<Arc<AppState>>,
@@ -816,60 +1047,9 @@ async fn handle_scan(
     if let Ok(mut m) = state.metrics.lock() { m.inc_api_request(); }
 
     let target = req.path.trim();
-
-    let findings = if crate::scanner::git_cloner::GitRepositoryFetcher::is_git_repository_url(target) {
-        // Handle remote Git/GitHub repository: fetch/clone and AST-scan source code
-        let fetcher = crate::scanner::git_cloner::GitRepositoryFetcher::new();
-        match fetcher.fetch_repository(target).await {
-            Ok(temp_dir) => {
-                let temp_str = temp_dir.to_string_lossy().to_string();
-                let orchestrator = MasterOrchestrator::new(&temp_str);
-                let mut raw_findings = orchestrator.execute_full_scan();
-                
-                // Clean relative paths for response
-                for f in &mut raw_findings {
-                    if let Ok(rel) = std::path::Path::new(&f.file_path).strip_prefix(&temp_dir) {
-                        f.file_path = rel.to_string_lossy().to_string();
-                    }
-                }
-                
-                // Clean up temp dir
-                crate::scanner::git_cloner::GitRepositoryFetcher::cleanup_temp_dir(&temp_dir);
-                raw_findings
-            }
-            Err(e) => {
-                vec![ComprehensiveFinding {
-                    file_path: target.to_string(),
-                    vulnerability_class: "Repository Fetch Failure".to_string(),
-                    description: format!("Failed to fetch remote Git repository: {}", e),
-                    severity: "HIGH".to_string(),
-                    line_number: 0,
-                    remediation: "Ensure the repository URL is public and valid.".to_string(),
-            ..Default::default()
-        }]
-            }
-        }
-    } else if std::path::Path::new(target).exists() {
-        // Handle local directory or file path — validate path safety first
-        match validate_local_path(target) {
-            Ok(safe_path) => {
-                let orchestrator = MasterOrchestrator::new(&safe_path);
-                orchestrator.execute_full_scan()
-            }
-            Err(e) => vec![*e],
-        }
-    } else if is_likely_web_url_or_domain(target) {
-        // Handle public web domain URL (TLS, HSTS, CSP audit)
-        audit_remote_url(target).await
-    } else {
-        // Handle local directory path — validate path safety first
-        match validate_local_path(target) {
-            Ok(safe_path) => {
-                let orchestrator = MasterOrchestrator::new(&safe_path);
-                orchestrator.execute_full_scan()
-            }
-            Err(e) => vec![*e],
-        }
+    let findings = match execute_target_scan_async(target, Some("Failed to fetch remote Git repository")).await {
+        Ok((f, _)) => f,
+        Err(e) => vec![ComprehensiveFinding::new(target, "Scan Execution Failure", e, "HIGH", 0, "Check target input")],
     };
 
     if let Ok(mut m) = state.metrics.lock() {
@@ -908,75 +1088,81 @@ async fn handle_scan_files(
         }]);
     }
 
-    let ast_engine = crate::scanner::tree_sitter::CoreAstEngine::new();
-    let thermo_analyzer = crate::omega::thermodynamics::ThermodynamicsAnalyzer::at_room_temperature();
+    let findings = tokio::task::spawn_blocking(move || {
+        let ast_engine = crate::scanner::tree_sitter::CoreAstEngine::new();
+        let thermo_analyzer = crate::omega::thermodynamics::ThermodynamicsAnalyzer::at_room_temperature();
 
-    let paths: Vec<std::path::PathBuf> = req.files.iter().map(|f| std::path::PathBuf::from(&f.path)).collect();
-    let mut file_tuples: Vec<(&std::path::Path, &str)> = Vec::new();
+        let paths: Vec<std::path::PathBuf> = req.files.iter().map(|f| std::path::PathBuf::from(&f.path)).collect();
+        let mut file_tuples: Vec<(&std::path::Path, &str)> = Vec::new();
 
-    for (i, f) in req.files.iter().enumerate() {
-        if f.content.len() > 20 * 1024 * 1024 {
-            continue;
+        for (i, f) in req.files.iter().enumerate() {
+            if f.content.len() > 20 * 1024 * 1024 {
+                continue;
+            }
+            file_tuples.push((&paths[i], &f.content));
         }
-        file_tuples.push((&paths[i], &f.content));
-    }
 
-    let raw_findings = ast_engine.scan_monorepo(file_tuples);
-    let mut findings: Vec<ComprehensiveFinding> = Vec::new();
+        let raw_findings = ast_engine.scan_monorepo(file_tuples);
+        let mut findings: Vec<ComprehensiveFinding> = Vec::new();
 
-    for rf in raw_findings {
-        findings.push(ComprehensiveFinding {
-            file_path: rf.file_path,
-            vulnerability_class: rf.pattern_name,
-            description: "Post-quantum unsafe pattern or secret detected by AST scan.".to_string(),
-            severity: rf.severity,
-            line_number: rf.line_number,
-            remediation: "Replace with post-quantum compliant alternative (e.g., SHA-256, AES-256-GCM, ML-KEM).".to_string(),
-            ..Default::default()
-        });
-    }
-
-    // Per-file dependency manifest & certificate analysis + thermodynamics check
-    for f in &req.files {
-        if f.content.len() > 20 * 1024 * 1024 {
-            continue;
-        }
-        let p = std::path::Path::new(&f.path);
-        let dep_findings = crate::scanner::dependency_scanner::DependencyScanner::scan_manifest(p, &f.content);
-        findings.extend(dep_findings);
-
-        let cert_findings = crate::scanner::certificate_scanner::CertificateScanner::scan_certificate_file(p, &f.content, None);
-        findings.extend(cert_findings);
-
-        let lines = f.content.lines().count();
-        let estimated_gates = (lines * 10).max(100);
-        let estimated_irreversible = estimated_gates * 4 / 10;
-        let report = thermo_analyzer.simulate_landauer_limit(estimated_gates, estimated_irreversible);
-        if report.thermal_side_channel_risk {
+        for rf in raw_findings {
             findings.push(ComprehensiveFinding {
-                file_path: f.path.clone(),
-                vulnerability_class: "Thermal Side-Channel (SCA)".to_string(),
-                description: format!(
-                    "Landauer thermal analysis: {:.3} fJ dissipation ({:.0}% irreversible ops). Heat exceeds 1 fJ threshold.",
-                    report.total_dissipation_femtojoules,
-                    report.irreversible_fraction * 100.0
-                ),
-                severity: "MEDIUM".to_string(),
-                line_number: 1,
-                remediation: "Migrate to reversible logic gates (Toffoli/Fredkin/CNOT).".to_string(),
+                file_path: rf.file_path,
+                vulnerability_class: rf.pattern_name,
+                description: "Post-quantum unsafe pattern or secret detected by AST scan.".to_string(),
+                severity: rf.severity,
+                line_number: rf.line_number,
+                remediation: "Replace with post-quantum compliant alternative (e.g., SHA-256, AES-256-GCM, ML-KEM).".to_string(),
                 ..Default::default()
             });
         }
-    }
 
-    // Deduplicate findings by fingerprint to match MasterOrchestrator behavior
-    let mut seen_keys = std::collections::HashSet::with_capacity(findings.len());
-    findings.retain(|f| {
-        let key = f.fingerprint.clone().unwrap_or_else(|| {
-            format!("{}:{}:{}", f.file_path, f.rule_id.as_deref().unwrap_or(&f.vulnerability_class), f.line_number)
+        for f in &req.files {
+            if f.content.len() > 20 * 1024 * 1024 {
+                continue;
+            }
+            let p = std::path::Path::new(&f.path);
+            let dep_findings = crate::scanner::dependency_scanner::DependencyScanner::scan_manifest(p, &f.content);
+            findings.extend(dep_findings);
+
+            let cert_findings = crate::scanner::certificate_scanner::CertificateScanner::scan_certificate_file(p, &f.content, None);
+            findings.extend(cert_findings);
+
+            let ext = p.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+            if matches!(ext.as_str(), "rs" | "c" | "cpp" | "h" | "hpp" | "go" | "java" | "py" | "js" | "ts" | "tsx" | "jsx") {
+                let lines = f.content.lines().count();
+                let estimated_gates = (lines * 10).max(100);
+                let estimated_irreversible = estimated_gates * 4 / 10;
+                let report = thermo_analyzer.simulate_landauer_limit(estimated_gates, estimated_irreversible);
+                if report.thermal_side_channel_risk {
+                    findings.push(ComprehensiveFinding {
+                        file_path: f.path.clone(),
+                        vulnerability_class: "Thermal Side-Channel (SCA)".to_string(),
+                        description: format!(
+                            "Landauer thermal analysis: {:.3} fJ dissipation ({:.0}% irreversible ops). Heat exceeds 1 fJ threshold.",
+                            report.total_dissipation_femtojoules,
+                            report.irreversible_fraction * 100.0
+                        ),
+                        severity: "MEDIUM".to_string(),
+                        line_number: 1,
+                        remediation: "Migrate to reversible logic gates (Toffoli/Fredkin/CNOT).".to_string(),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+
+        let mut seen_keys = std::collections::HashSet::with_capacity(findings.len());
+        findings.retain(|f| {
+            let key = f.fingerprint.clone().unwrap_or_else(|| {
+                format!("{}:{}:{}", f.file_path, f.rule_id.as_deref().unwrap_or(&f.vulnerability_class), f.line_number)
+            });
+            seen_keys.insert(key)
         });
-        seen_keys.insert(key)
-    });
+        findings
+    })
+    .await
+    .unwrap_or_default();
 
     if let Ok(mut m) = state.metrics.lock() {
         for f in &findings { m.record_finding(&f.severity); }
@@ -991,18 +1177,31 @@ async fn handle_concolic(
     Json(req): Json<SnippetRequest>,
 ) -> Json<ConcolicResponse> {
     if let Ok(mut m) = state.metrics.lock() { m.inc_api_request(); }
-    let mut engine = ConcolicOrchestrator::new(ConcolicConfig::default());
-    match engine.analyze_source(&req.snippet, "<api_snippet>") {
-        Ok(findings) if !findings.is_empty() => Json(ConcolicResponse {
+    let snippet = req.snippet;
+    let res = tokio::task::spawn_blocking(move || {
+        let mut engine = ConcolicOrchestrator::new(ConcolicConfig::default());
+        engine.analyze_source(&snippet, "<api_snippet>")
+    })
+    .await;
+
+    match res {
+        Ok(Ok(findings)) if !findings.is_empty() => Json(ConcolicResponse {
             status: "vulnerable",
             details: Some(findings[0].description.clone()),
         }),
-        Ok(_) => Json(ConcolicResponse { status: "safe", details: None }),
-        Err(e) => {
+        Ok(Ok(_)) => Json(ConcolicResponse { status: "safe", details: None }),
+        Ok(Err(e)) => {
             if let Ok(mut m) = state.metrics.lock() { m.inc_api_error(); }
             Json(ConcolicResponse {
                 status: "error",
                 details: Some(format!("Concolic engine error (z3 required): {}", e)),
+            })
+        }
+        Err(e) => {
+            if let Ok(mut m) = state.metrics.lock() { m.inc_api_error(); }
+            Json(ConcolicResponse {
+                status: "error",
+                details: Some(format!("Concolic worker failed: {}", e)),
             })
         }
     }
@@ -1110,8 +1309,18 @@ async fn handle_patch(
     Json(req): Json<PatchRequest>,
 ) -> Json<PatchResponse> {
     if let Ok(mut m) = state.metrics.lock() { m.inc_api_request(); }
-    let patcher = crate::refactor::autonomous_pr::SemanticPatcher::new();
-    let result = patcher.patch_file(&req.file_path, &req.source);
+    let result = tokio::task::spawn_blocking(move || {
+        let patcher = crate::refactor::autonomous_pr::SemanticPatcher::new();
+        patcher.patch_file(&req.file_path, &req.source)
+    })
+    .await
+    .unwrap_or_else(|_| crate::refactor::autonomous_pr::PatchResult {
+        file_path: String::new(),
+        original_source: String::new(),
+        patched_source: String::new(),
+        rules_applied: Vec::new(),
+        unified_diff: String::new(),
+    });
     Json(PatchResponse {
         changed: result.is_changed(),
         rules_applied: result.rules_applied,
@@ -1171,38 +1380,17 @@ async fn handle_cbom(
     Json(req): Json<ScanRequest>,
 ) -> Json<serde_json::Value> {
     if let Ok(mut m) = state.metrics.lock() { m.inc_api_request(); }
-    let target = req.path.trim();
-    let findings = if crate::scanner::git_cloner::GitRepositoryFetcher::is_git_repository_url(target) {
-        // Clone GitHub/GitLab repo and AST-scan it
-        let fetcher = crate::scanner::git_cloner::GitRepositoryFetcher::new();
-        match fetcher.fetch_repository(target).await {
-            Ok(temp_dir) => {
-                let temp_str = temp_dir.to_string_lossy().to_string();
-                let orchestrator = MasterOrchestrator::new(&temp_str);
-                let f = orchestrator.execute_full_scan();
-                crate::scanner::git_cloner::GitRepositoryFetcher::cleanup_temp_dir(&temp_dir);
-                f
-            }
-            Err(e) => vec![ComprehensiveFinding {
-                file_path: target.to_string(),
-                vulnerability_class: "Repository Fetch Failure".to_string(),
-                description: format!("Failed to fetch repository for CBOM: {}", e),
-                severity: "HIGH".to_string(),
-                line_number: 0,
-                remediation: "Ensure the repository URL is public and accessible.".to_string(),
-            ..Default::default()
-        }],
-        }
-    } else if is_likely_web_url_or_domain(target) {
-        audit_remote_url(target).await
-    } else {
-        match validate_local_path(target) {
-            Ok(safe_path) => MasterOrchestrator::new(&safe_path).execute_full_scan(),
-            Err(e) => vec![*e],
-        }
+    let target = req.path.trim().to_string();
+    let findings = match execute_target_scan_async(&target, Some("Failed to fetch repository for CBOM")).await {
+        Ok((f, _)) => f,
+        Err(_) => Vec::new(),
     };
-    let cbom = crate::scanner::cbom::CbomGenerator::generate_cbom(&findings, target);
-    Json(serde_json::to_value(&cbom).unwrap_or_default())
+    let cbom = tokio::task::spawn_blocking(move || {
+        crate::scanner::cbom::CbomGenerator::generate_cbom(&findings, &target)
+    })
+    .await
+    .ok();
+    Json(cbom.and_then(|c| serde_json::to_value(&c).ok()).unwrap_or_default())
 }
 
 #[derive(Debug, Deserialize)]
@@ -1243,17 +1431,26 @@ async fn handle_rules(Query(q): Query<RulesQuery>) -> Json<Vec<crate::scanner::p
     let defs = crate::scanner::patterns::get_all_pattern_definitions();
     let filtered = defs.into_iter().filter(|d| {
         if let Some(ref cat) = q.category {
-            if !d.category.to_lowercase().contains(&cat.to_lowercase()) {
+            let trimmed = cat.trim();
+            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("all")
+                && !d.category.to_lowercase().contains(&trimmed.to_lowercase())
+            {
                 return false;
             }
         }
         if let Some(ref sev) = q.severity {
-            if !d.severity.eq_ignore_ascii_case(sev) {
+            let trimmed = sev.trim();
+            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("all")
+                && !d.severity.eq_ignore_ascii_case(trimmed)
+            {
                 return false;
             }
         }
         if let Some(ref qr) = q.quantum_risk {
-            if !d.quantum_risk.as_str().eq_ignore_ascii_case(qr) {
+            let trimmed = qr.trim();
+            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("all")
+                && !d.quantum_risk.as_str().eq_ignore_ascii_case(trimmed)
+            {
                 return false;
             }
         }
@@ -1282,9 +1479,14 @@ pub struct CognitiveResponse {
 
 /// POST /cognitive — Compute Halstead software complexity metrics for a code snippet.
 async fn handle_cognitive(Json(req): Json<CognitiveRequest>) -> Json<CognitiveResponse> {
-    let analyzer = crate::refactor::cognitive_security::CognitiveSecurityAnalyzer::new();
-    let metrics = analyzer.analyze_halstead(&req.snippet);
-    let cyclomatic = analyzer.compute_cyclomatic_complexity(&req.snippet);
+    let (metrics, cyclomatic) = tokio::task::spawn_blocking(move || {
+        let analyzer = crate::refactor::cognitive_security::CognitiveSecurityAnalyzer::new();
+        let metrics = analyzer.analyze_halstead(&req.snippet);
+        let cyclomatic = analyzer.compute_cyclomatic_complexity(&req.snippet);
+        (metrics, cyclomatic)
+    })
+    .await
+    .unwrap_or_else(|_| (Default::default(), 1));
     let risk_level = if metrics.difficulty() > 50.0 || cyclomatic > 15 {
         "HIGH: Cognitive complexity is dangerous for cryptographic correctness."
     } else if metrics.difficulty() > 20.0 || cyclomatic > 7 {
@@ -1308,8 +1510,12 @@ async fn handle_cognitive(Json(req): Json<CognitiveRequest>) -> Json<CognitiveRe
 
 /// GET /sandbox — Run the formal linear memory safety sandbox test.
 async fn handle_sandbox() -> Json<serde_json::Value> {
-    let orchestrator = MasterOrchestrator::new(".");
-    let report = orchestrator.run_memory_sandbox_test();
+    let report = tokio::task::spawn_blocking(move || {
+        let orchestrator = MasterOrchestrator::new(".");
+        orchestrator.run_memory_sandbox_test()
+    })
+    .await
+    .unwrap_or_else(|e| format!("Sandbox execution failed: {}", e));
     Json(serde_json::json!({
         "report": report,
         "description": "WebAssembly formal linear memory sandbox: heap overflow and use-after-free detection"
@@ -1327,27 +1533,22 @@ async fn auth_middleware(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     let path = request.uri().path();
-    // Allow public unauthenticated access to health checks, metrics, and version probes
-    if path == "/health" || path == "/metrics" || path == "/version" {
+    // Allow CORS preflight and public unauthenticated health/metrics/version probes
+    if request.method() == Method::OPTIONS || path == "/health" || path == "/metrics" || path == "/version" {
         return next.run(request).await;
     }
 
     if let Some(ref expected_token) = state.api_token {
+        use sha2::{Sha256, Digest};
         let auth_header = headers
             .get("Authorization")
             .and_then(|h| h.to_str().ok())
             .unwrap_or("");
         let provided_token = auth_header.strip_prefix("Bearer ").unwrap_or("");
-        // Constant-time comparison to prevent timing oracle attacks on the secret token
-        let expected_bytes = expected_token.as_bytes();
-        let provided_bytes = provided_token.as_bytes();
-        // Pad shorter input to same length to avoid length oracle
-        let lengths_match = expected_bytes.len() == provided_bytes.len();
-        let tokens_match = if lengths_match {
-            expected_bytes.ct_eq(provided_bytes).into()
-        } else {
-            false
-        };
+        // Hash both tokens to fixed 32-byte SHA-256 digests before ct_eq so token length cannot leak via timing
+        let expected_digest = Sha256::digest(expected_token.as_bytes());
+        let provided_digest = Sha256::digest(provided_token.as_bytes());
+        let tokens_match: bool = expected_digest.as_slice().ct_eq(provided_digest.as_slice()).into();
         if !tokens_match {
             return (
                 StatusCode::UNAUTHORIZED,
@@ -1401,28 +1602,16 @@ async fn handle_sarif(
 ) -> Json<serde_json::Value> {
     if let Ok(mut m) = state.metrics.lock() { m.inc_api_request(); }
     let target = req.path.trim();
-    let (findings, base_dir) = if crate::scanner::git_cloner::GitRepositoryFetcher::is_git_repository_url(target) {
-        let fetcher = crate::scanner::git_cloner::GitRepositoryFetcher::new();
-        match fetcher.fetch_repository(target).await {
-            Ok(temp_dir) => {
-                let temp_str = temp_dir.to_string_lossy().to_string();
-                let orchestrator = MasterOrchestrator::new(&temp_str);
-                let f = orchestrator.execute_full_scan();
-                crate::scanner::git_cloner::GitRepositoryFetcher::cleanup_temp_dir(&temp_dir);
-                (f, None)
-            }
-            Err(e) => (vec![ComprehensiveFinding::new(target, "Repository Fetch Failure", format!("Failed to fetch: {}", e), "HIGH", 0, "Check URL")], None)
-        }
-    } else if is_likely_web_url_or_domain(target) {
-        (audit_remote_url(target).await, None)
-    } else {
-        match validate_local_path(target) {
-            Ok(safe) => (MasterOrchestrator::new(&safe).execute_full_scan(), Some(safe)),
-            Err(e) => (vec![*e], None),
-        }
+    let (findings, base_dir) = match execute_target_scan_async(target, Some("Failed to fetch")).await {
+        Ok(res) => res,
+        Err(e) => (vec![ComprehensiveFinding::new(target, "SARIF Scan Error", e, "HIGH", 0, "Retry")], None),
     };
-    let sarif = crate::scanner::sarif::SarifGenerator::generate_sarif(&findings, base_dir.as_deref());
-    Json(serde_json::to_value(&sarif).unwrap_or_default())
+    let sarif = tokio::task::spawn_blocking(move || {
+        crate::scanner::sarif::SarifGenerator::generate_sarif(&findings, base_dir.as_deref())
+    })
+    .await
+    .ok();
+    Json(sarif.and_then(|s| serde_json::to_value(&s).ok()).unwrap_or_default())
 }
 
 #[derive(Debug, Deserialize)]
@@ -1442,12 +1631,14 @@ async fn handle_baseline_compare(
     let safe_current = validate_local_path(&req.current_path)
         .map_err(|e| (StatusCode::FORBIDDEN, Json(serde_json::json!({"error": e.description}))))?;
 
-    let baseline_findings = crate::scanner::baseline::BaselineEngine::load_baseline(&safe_baseline)
-        .map_err(|e| (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))))?;
-
-    let orchestrator = MasterOrchestrator::new(&safe_current);
-    let current_findings = orchestrator.execute_full_scan();
-    let report = crate::scanner::baseline::BaselineEngine::compare(&current_findings, &baseline_findings);
+    let report = tokio::task::spawn_blocking(move || {
+        let baseline_findings = crate::scanner::baseline::BaselineEngine::load_baseline(&safe_baseline)
+            .map_err(|e| (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))))?;
+        let current_findings = MasterOrchestrator::new(&safe_current).execute_full_scan();
+        Ok::<_, (StatusCode, Json<serde_json::Value>)>(crate::scanner::baseline::BaselineEngine::compare(&current_findings, &baseline_findings))
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))))??;
     Ok(Json(report))
 }
 
@@ -1468,21 +1659,46 @@ async fn handle_diff(
     let safe_target = validate_local_path(&req.target_path)
         .map_err(|e| (StatusCode::FORBIDDEN, Json(serde_json::json!({"error": e.description}))))?;
 
-    let base_findings = if std::path::Path::new(&safe_base).is_file() {
-        crate::scanner::baseline::BaselineEngine::load_baseline(&safe_base)
-            .map_err(|e| (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))))?
-    } else {
-        MasterOrchestrator::new(&safe_base).execute_full_scan()
-    };
+    let report = tokio::task::spawn_blocking(move || {
+        let base_findings = if std::path::Path::new(&safe_base).is_file() {
+            crate::scanner::baseline::BaselineEngine::load_baseline(&safe_base)
+                .map_err(|e| (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))))?
+        } else {
+            MasterOrchestrator::new(&safe_base).execute_full_scan()
+        };
 
-    let target_findings = if std::path::Path::new(&safe_target).is_file() {
-        crate::scanner::baseline::BaselineEngine::load_baseline(&safe_target)
-            .map_err(|e| (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))))?
-    } else {
-        MasterOrchestrator::new(&safe_target).execute_full_scan()
-    };
+        let target_findings = if std::path::Path::new(&safe_target).is_file() {
+            crate::scanner::baseline::BaselineEngine::load_baseline(&safe_target)
+                .map_err(|e| (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))))?
+        } else {
+            MasterOrchestrator::new(&safe_target).execute_full_scan()
+        };
 
-    let report = crate::scanner::baseline::BaselineEngine::compare(&target_findings, &base_findings);
+        Ok::<_, (StatusCode, Json<serde_json::Value>)>(crate::scanner::baseline::BaselineEngine::compare(&target_findings, &base_findings))
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))))??;
+    Ok(Json(report))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CbomDiffRequest {
+    pub base: String,
+    pub target: String,
+}
+
+/// POST /cbom/diff — Compare two CycloneDX 1.6 CBOM JSON payloads for cryptographic drift/downgrade regressions.
+async fn handle_cbom_diff(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CbomDiffRequest>,
+) -> Result<Json<crate::scanner::cbom_diff::CbomDriftReport>, (StatusCode, Json<serde_json::Value>)> {
+    if let Ok(mut m) = state.metrics.lock() { m.inc_api_request(); }
+    let report = tokio::task::spawn_blocking(move || {
+        crate::scanner::cbom_diff::CbomDiffEngine::diff_json_strings(&req.base, &req.target)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))))?
+    .map_err(|e| (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))))?;
     Ok(Json(report))
 }
 
@@ -1526,7 +1742,7 @@ async fn handle_probe(
     Json(req): Json<ProbeRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     if let Ok(mut m) = state.metrics.lock() { m.inc_api_request(); }
-    if let Err(e) = validate_network_target(&req.target) {
+    if let Err(e) = validate_network_target_async(&req.target).await {
         return Err((StatusCode::FORBIDDEN, Json(serde_json::json!({ "error": e }))));
     }
     let (host, parsed_port) = crate::scanner::network_tls::NetworkTlsProbe::parse_target(&req.target);
@@ -1552,7 +1768,7 @@ async fn handle_probe_ssh(
     Json(req): Json<ProbeRequest>,
 ) -> Result<Json<crate::scanner::network_ssh::SshProbeResult>, (StatusCode, Json<serde_json::Value>)> {
     if let Ok(mut m) = state.metrics.lock() { m.inc_api_request(); }
-    if let Err(e) = validate_network_target(&req.target) {
+    if let Err(e) = validate_network_target_async(&req.target).await {
         return Err((StatusCode::FORBIDDEN, Json(serde_json::json!({ "error": e }))));
     }
     let (host, parsed_port) = crate::scanner::network_ssh::NetworkSshProbe::parse_target(&req.target);
@@ -1569,109 +1785,72 @@ async fn handle_report(
     Json(req): Json<ReportRequest>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     if let Ok(mut m) = state.metrics.lock() { m.inc_api_request(); }
-    let target = req.path.trim();
-    let findings = if crate::scanner::git_cloner::GitRepositoryFetcher::is_git_repository_url(target) {
-        let fetcher = crate::scanner::git_cloner::GitRepositoryFetcher::new();
-        match fetcher.fetch_repository(target).await {
-            Ok(temp_dir) => {
-                let temp_str = temp_dir.to_string_lossy().to_string();
-                let f = MasterOrchestrator::new(&temp_str).execute_full_scan();
-                crate::scanner::git_cloner::GitRepositoryFetcher::cleanup_temp_dir(&temp_dir);
-                f
-            }
-            Err(e) => return Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": format!("Git fetch error: {}", e) })))),
-        }
-    } else if is_likely_web_url_or_domain(target) {
-        audit_remote_url(target).await
-    } else {
-        match validate_local_path(target) {
-            Ok(safe) => MasterOrchestrator::new(&safe).execute_full_scan(),
-            Err(e) => vec![*e],
-        }
-    };
+    let target = req.path.trim().to_string();
+    let (findings, _) = execute_target_scan_async(&target, None)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))))?;
 
-    match req.format.to_lowercase().as_str() {
+    let fmt = req.format.to_lowercase();
+    tokio::task::spawn_blocking(move || match fmt.as_str() {
         "csv" => {
             let csv = crate::scanner::reporters::CsvReporter::generate(&findings);
-            Ok(([(axum::http::header::CONTENT_TYPE, "text/csv; charset=utf-8")], csv).into_response())
+            ([(axum::http::header::CONTENT_TYPE, "text/csv; charset=utf-8")], csv).into_response()
         }
         "markdown" | "md" => {
-            let md = crate::scanner::reporters::MarkdownReporter::generate(&findings, target);
-            Ok(([(axum::http::header::CONTENT_TYPE, "text/markdown; charset=utf-8")], md).into_response())
+            let md = crate::scanner::reporters::MarkdownReporter::generate(&findings, &target);
+            ([(axum::http::header::CONTENT_TYPE, "text/markdown; charset=utf-8")], md).into_response()
         }
         _ => {
-            let html = crate::scanner::reporters::HtmlReporter::generate(&findings, target);
-            Ok(([(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response())
+            let html = crate::scanner::reporters::HtmlReporter::generate(&findings, &target);
+            ([(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response()
         }
-    }
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))))
 }
 
 /// POST /cbom/audit — Evaluate CycloneDX 1.6 CBOM against OPA / NIST SP 800-53 policies.
 async fn handle_cbom_audit(
     State(state): State<Arc<AppState>>,
     Json(req): Json<ScanRequest>,
-) -> Json<crate::scanner::cbom::PolicyEvaluationReport> {
+) -> Result<Json<crate::scanner::cbom::PolicyEvaluationReport>, (StatusCode, Json<serde_json::Value>)> {
     if let Ok(mut m) = state.metrics.lock() { m.inc_api_request(); }
-    let target = req.path.trim();
-    let findings = if crate::scanner::git_cloner::GitRepositoryFetcher::is_git_repository_url(target) {
-        let fetcher = crate::scanner::git_cloner::GitRepositoryFetcher::new();
-        match fetcher.fetch_repository(target).await {
-            Ok(temp_dir) => {
-                let temp_str = temp_dir.to_string_lossy().to_string();
-                let f = MasterOrchestrator::new(&temp_str).execute_full_scan();
-                crate::scanner::git_cloner::GitRepositoryFetcher::cleanup_temp_dir(&temp_dir);
-                f
-            }
-            Err(_) => vec![],
-        }
-    } else if is_likely_web_url_or_domain(target) {
-        audit_remote_url(target).await
-    } else {
-        match validate_local_path(target) {
-            Ok(safe) => MasterOrchestrator::new(&safe).execute_full_scan(),
-            Err(e) => vec![*e],
-        }
-    };
-
-    let cbom = crate::scanner::cbom::CbomGenerator::generate_cbom(&findings, target);
-    let report = crate::scanner::cbom::CbomGenerator::evaluate_quantum_policy(&cbom);
-    Json(report)
+    let target = req.path.trim().to_string();
+    let (findings, _) = execute_target_scan_async(&target, None)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))))?;
+    let report = tokio::task::spawn_blocking(move || {
+        let cbom = crate::scanner::cbom::CbomGenerator::generate_cbom(&findings, &target);
+        crate::scanner::cbom::CbomGenerator::evaluate_quantum_policy(&cbom)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))))?;
+    Ok(Json(report))
 }
 
 /// POST /qramm — Standardized Quantum Risk Assessment & Migration Model (QRAMM) Scorecard.
 async fn handle_qramm(
     State(state): State<Arc<AppState>>,
     Json(req): Json<ScanRequest>,
-) -> Json<crate::scanner::qramm::QrammScore> {
+) -> Result<Json<crate::scanner::qramm::QrammScore>, (StatusCode, Json<serde_json::Value>)> {
     if let Ok(mut m) = state.metrics.lock() { m.inc_api_request(); }
     let target = req.path.trim();
-    let findings = if crate::scanner::git_cloner::GitRepositoryFetcher::is_git_repository_url(target) {
-        let fetcher = crate::scanner::git_cloner::GitRepositoryFetcher::new();
-        match fetcher.fetch_repository(target).await {
-            Ok(temp_dir) => {
-                let temp_str = temp_dir.to_string_lossy().to_string();
-                let f = MasterOrchestrator::new(&temp_str).execute_full_scan();
-                crate::scanner::git_cloner::GitRepositoryFetcher::cleanup_temp_dir(&temp_dir);
-                f
-            }
-            Err(_) => vec![],
-        }
-    } else if is_likely_web_url_or_domain(target) {
-        audit_remote_url(target).await
-    } else {
-        match validate_local_path(target) {
-            Ok(safe) => MasterOrchestrator::new(&safe).execute_full_scan(),
-            Err(_) => vec![],
-        }
-    };
-
-    let score = crate::scanner::qramm::QrammEngine::calculate_score(&findings);
-    Json(score)
+    let (findings, _) = execute_target_scan_async(target, None)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))))?;
+    let score = tokio::task::spawn_blocking(move || {
+        crate::scanner::qramm::QrammEngine::calculate_score(&findings)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))))?;
+    Ok(Json(score))
 }
 
 /// GET /audit/host — Inspect host OS cryptographic libraries and quantum readiness.
 async fn handle_audit_host() -> Json<crate::scanner::os_crypto::HostCryptoAuditReport> {
-    let report = crate::scanner::os_crypto::OsCryptoAuditor::audit_host();
+    let report = tokio::task::spawn_blocking(crate::scanner::os_crypto::OsCryptoAuditor::audit_host)
+        .await
+        .unwrap_or_else(|_| crate::scanner::os_crypto::OsCryptoAuditor::audit_host());
     Json(report)
 }
 
@@ -1682,7 +1861,7 @@ pub struct BinaryScanRequest {
     pub base64_content: Option<String>,
 }
 
-fn decode_simple_base64(input: &str) -> Vec<u8> {
+pub fn decode_simple_base64(input: &str) -> Vec<u8> {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     const MAX_B64_DECODE_BYTES: usize = 50 * 1024 * 1024;
     let mut out = Vec::new();
@@ -1704,44 +1883,108 @@ fn decode_simple_base64(input: &str) -> Vec<u8> {
     out
 }
 
-/// POST /binary/scan — Disassemble compiled executables/DLLs/ELF and scan machine-code crypto constants.
-async fn handle_binary_scan(
-    Json(req): Json<BinaryScanRequest>,
-) -> Json<crate::scanner::binary_scanner::BinaryInspectionReport> {
-    let name = req.file_name.unwrap_or_else(|| "executable.bin".to_string());
-    if let Some(ref b64) = req.base64_content {
-        let bytes = decode_simple_base64(b64);
-        if !bytes.is_empty() {
-            return Json(crate::scanner::binary_scanner::BinaryScanner::scan_buffer(&name, &bytes));
-        }
+pub fn decode_strict_base64(input: &str) -> Result<Vec<u8>, String> {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const MAX_B64_DECODE_BYTES: usize = 50 * 1024 * 1024;
+    let filtered: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if filtered.is_empty() {
+        return Err("Empty base64 payload provided.".to_string());
     }
-    if let Some(ref p) = req.path {
-        if let Ok(safe_path) = validate_local_path(p) {
-            let path_obj = std::path::Path::new(&safe_path);
-            if path_obj.is_file() {
-                if let Ok(meta) = std::fs::metadata(&safe_path) {
-                    if meta.len() <= 50 * 1024 * 1024 {
-                        if let Ok(bytes) = std::fs::read(&safe_path) {
-                            return Json(crate::scanner::binary_scanner::BinaryScanner::scan_buffer(&name, &bytes));
-                        }
-                    }
+    if filtered.len() > 70_000_000 {
+        return Err("Base64 payload exceeds 50 MiB decoded limit.".to_string());
+    }
+    if !filtered.len().is_multiple_of(4) {
+        return Err("Invalid base64 length (must be a multiple of 4 non-whitespace chars).".to_string());
+    }
+    let mut out = Vec::with_capacity((filtered.len() / 4) * 3);
+    let mut pad_seen = false;
+    for chunk in filtered.as_chunks::<4>().0 {
+        if pad_seen {
+            return Err("Invalid base64 padding in middle of payload.".to_string());
+        }
+        let mut vals = [0u8; 4];
+        let mut pad_count = 0usize;
+        for (i, &b) in chunk.iter().enumerate() {
+            if b == b'=' {
+                pad_seen = true;
+                pad_count += 1;
+                vals[i] = 0;
+            } else {
+                if pad_seen {
+                    return Err("Invalid base64 character after '=' padding.".to_string());
                 }
+                let Some(pos) = TABLE.iter().position(|&c| c == b) else {
+                    return Err(format!("Invalid base64 byte 0x{:02x}.", b));
+                };
+                vals[i] = pos as u8;
             }
         }
+        if pad_count > 2 {
+            return Err("Invalid base64 padding count.".to_string());
+        }
+        let word = ((vals[0] as u32) << 18) | ((vals[1] as u32) << 12) | ((vals[2] as u32) << 6) | (vals[3] as u32);
+        out.push(((word >> 16) & 0xff) as u8);
+        if chunk[2] != b'=' {
+            out.push(((word >> 8) & 0xff) as u8);
+        }
+        if chunk[3] != b'=' {
+            out.push((word & 0xff) as u8);
+        }
+        if out.len() > MAX_B64_DECODE_BYTES {
+            return Err("Decoded binary exceeds 50 MiB limit.".to_string());
+        }
     }
-    Json(crate::scanner::binary_scanner::BinaryInspectionReport {
-        file_name: name,
-        file_size_bytes: 0,
-        format: "Unknown / Empty Binary".to_string(),
-        architecture: "Unknown".to_string(),
-        is_64bit: false,
-        imported_crypto_libraries: Vec::new(),
-        detected_crypto_constants: Vec::new(),
-        quantum_risk: "UNKNOWN".to_string(),
-        quantum_readiness_score: 0,
-        findings: Vec::new(),
-        summary: "No valid binary payload provided for disassembly.".to_string(),
-    })
+    Ok(out)
+}
+
+/// POST /binary/scan — Disassemble compiled executables/DLLs/ELF and scan machine-code crypto constants.
+async fn handle_binary_scan(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<BinaryScanRequest>,
+) -> Result<Json<crate::scanner::binary_scanner::BinaryInspectionReport>, (StatusCode, Json<serde_json::Value>)> {
+    if let Ok(mut m) = state.metrics.lock() { m.inc_api_request(); }
+    if let Some(ref b64) = req.base64_content {
+        let name = req.file_name.unwrap_or_else(|| "executable.bin".to_string());
+        let bytes = decode_strict_base64(b64)
+            .map_err(|e| (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))))?;
+        let report = tokio::task::spawn_blocking(move || {
+            crate::scanner::binary_scanner::BinaryScanner::scan_buffer(&name, &bytes)
+        })
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))))?;
+        return Ok(Json(report));
+    }
+    if let Some(ref p) = req.path {
+        let safe_path = validate_local_path(p)
+            .map_err(|e| (StatusCode::FORBIDDEN, Json(serde_json::json!({"error": e.description}))))?;
+        let fallback_name = req.file_name;
+        let report = tokio::task::spawn_blocking(move || {
+            let path_obj = std::path::Path::new(&safe_path);
+            if !path_obj.is_file() {
+                return Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "Target path is not a regular file."}))));
+            }
+            let meta = std::fs::metadata(&safe_path)
+                .map_err(|e| (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e.to_string()}))))?;
+            if meta.len() > 50 * 1024 * 1024 {
+                return Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "Binary file exceeds 50 MiB limit."}))));
+            }
+            let bytes = std::fs::read(&safe_path)
+                .map_err(|e| (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e.to_string()}))))?;
+            if bytes.is_empty() {
+                return Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "Target binary file is empty."}))));
+            }
+            let resolved_name = path_obj
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .or(fallback_name)
+                .unwrap_or_else(|| "executable.bin".to_string());
+            Ok(crate::scanner::binary_scanner::BinaryScanner::scan_buffer(&resolved_name, &bytes))
+        })
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))))??;
+        return Ok(Json(report));
+    }
+    Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "Provide either base64_content or path to disassemble."}))))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1765,7 +2008,9 @@ async fn handle_hndl_evaluate(
 
 /// GET /runtime/processes — Inspect running OS processes for active cryptographic library handles.
 async fn handle_runtime_processes() -> Json<crate::scanner::runtime_tracer::RuntimeProcessAuditReport> {
-    let rep = crate::scanner::runtime_tracer::RuntimeProcessAuditor::audit_system_processes();
+    let rep = tokio::task::spawn_blocking(crate::scanner::runtime_tracer::RuntimeProcessAuditor::audit_system_processes)
+        .await
+        .unwrap_or_else(|_| crate::scanner::runtime_tracer::RuntimeProcessAuditor::audit_system_processes());
     Json(rep)
 }
 
@@ -1791,10 +2036,50 @@ async fn handle_mesh_summary() -> Json<crate::scanner::mesh::FleetMeshSummary> {
     Json(summary)
 }
 
+#[derive(Debug, Deserialize)]
+pub struct MeshRegisterRequest {
+    pub node_id: String,
+    pub medium: Option<String>,
+    pub label: Option<String>,
+    pub version: Option<String>,
+    pub endpoint: Option<String>,
+    pub status: Option<crate::scanner::mesh::MeshNodeStatus>,
+    #[serde(default)]
+    pub registered_at_epoch: u64,
+    #[serde(default)]
+    pub last_heartbeat_epoch: u64,
+    pub active_context: Option<String>,
+    #[serde(default)]
+    pub findings_count: usize,
+    #[serde(default)]
+    pub scans_count: usize,
+    #[serde(default)]
+    pub patches_applied: usize,
+}
+
 /// POST /mesh/register — Register or send heartbeat for an operational medium node
 async fn handle_mesh_register(
-    Json(node): Json<crate::scanner::mesh::MeshNode>,
+    Json(req): Json<MeshRegisterRequest>,
 ) -> Json<serde_json::Value> {
+    let medium = parse_operational_medium(
+        req.medium.as_deref(),
+        crate::scanner::mesh::OperationalMedium::Cli,
+    );
+    let node_label = req.label.unwrap_or_else(|| format!("{} ({})", medium.as_str(), req.node_id));
+    let node = crate::scanner::mesh::MeshNode {
+        node_id: req.node_id,
+        medium,
+        label: node_label,
+        version: req.version.unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string()),
+        endpoint: req.endpoint,
+        status: req.status.unwrap_or(crate::scanner::mesh::MeshNodeStatus::Online),
+        registered_at_epoch: req.registered_at_epoch,
+        last_heartbeat_epoch: req.last_heartbeat_epoch,
+        active_context: req.active_context,
+        findings_count: req.findings_count,
+        scans_count: req.scans_count,
+        patches_applied: req.patches_applied,
+    };
     crate::scanner::mesh::FleetMeshBus::register_or_heartbeat(node).await;
     Json(serde_json::json!({
         "status": "registered",
@@ -1806,17 +2091,31 @@ fn parse_operational_medium(
     s: Option<&str>,
     default: crate::scanner::mesh::OperationalMedium,
 ) -> crate::scanner::mesh::OperationalMedium {
-    match s.map(|v| v.to_lowercase()).as_deref() {
+    match s.map(|v| v.to_ascii_lowercase()).as_deref() {
         Some("cli") => crate::scanner::mesh::OperationalMedium::Cli,
-        Some("vscode") => crate::scanner::mesh::OperationalMedium::VsCode,
+        Some("vscode") | Some("vs_code") => crate::scanner::mesh::OperationalMedium::VsCode,
         Some("neovim") | Some("vim") => crate::scanner::mesh::OperationalMedium::Neovim,
-        Some("browser") | Some("chrome") | Some("firefox") => crate::scanner::mesh::OperationalMedium::BrowserExtension,
-        Some("k8s") | Some("kubernetes") => crate::scanner::mesh::OperationalMedium::KubernetesDaemonSet,
-        Some("mcp") | Some("ai") => crate::scanner::mesh::OperationalMedium::McpAgent,
-        Some("desktop") | Some("tauri") => crate::scanner::mesh::OperationalMedium::TauriDesktop,
-        Some("docker") | Some("container") => crate::scanner::mesh::OperationalMedium::DockerContainer,
-        Some("api") | Some("head") => crate::scanner::mesh::OperationalMedium::ApiHeadNode,
-        Some("web") | Some("dashboard") => crate::scanner::mesh::OperationalMedium::WebDashboard,
+        Some("browser") | Some("chrome") | Some("firefox") | Some("browserextension") | Some("browser_extension") => {
+            crate::scanner::mesh::OperationalMedium::BrowserExtension
+        }
+        Some("k8s") | Some("kubernetes") | Some("kubernetesdaemonset") | Some("kubernetes_daemon_set") => {
+            crate::scanner::mesh::OperationalMedium::KubernetesDaemonSet
+        }
+        Some("mcp") | Some("ai") | Some("mcpagent") | Some("mcp_agent") => {
+            crate::scanner::mesh::OperationalMedium::McpAgent
+        }
+        Some("desktop") | Some("tauri") | Some("tauridesktop") | Some("tauri_desktop") => {
+            crate::scanner::mesh::OperationalMedium::TauriDesktop
+        }
+        Some("docker") | Some("container") | Some("dockercontainer") | Some("docker_container") => {
+            crate::scanner::mesh::OperationalMedium::DockerContainer
+        }
+        Some("api") | Some("head") | Some("apiheadnode") | Some("api_head_node") => {
+            crate::scanner::mesh::OperationalMedium::ApiHeadNode
+        }
+        Some("web") | Some("dashboard") | Some("webdashboard") | Some("web_dashboard") => {
+            crate::scanner::mesh::OperationalMedium::WebDashboard
+        }
         _ => default,
     }
 }
@@ -1830,7 +2129,7 @@ async fn handle_mesh_event(
         crate::scanner::mesh::OperationalMedium::WebDashboard,
     );
     let event = crate::scanner::mesh::MeshEvent {
-        event_id: format!("evt-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()),
+        event_id: crate::scanner::mesh::FleetMeshBus::next_event_id("cmd"),
         timestamp_epoch: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs(),
         source_node_id: req.source_node_id,
         source_medium: med,
@@ -1866,7 +2165,11 @@ pub struct CloudKmsAuditRequest {
 async fn handle_cloud_kms_audit(
     Json(req): Json<CloudKmsAuditRequest>,
 ) -> Json<crate::scanner::cloud_kms::CloudKmsAuditReport> {
-    let report = crate::scanner::cloud_kms::CloudKmsAuditor::audit_raw_content(&req.content);
+    let report = tokio::task::spawn_blocking(move || {
+        crate::scanner::cloud_kms::CloudKmsAuditor::audit_raw_content(&req.content)
+    })
+    .await
+    .unwrap_or_else(|_| crate::scanner::cloud_kms::CloudKmsAuditor::audit_raw_content(""));
     Json(report)
 }
 
@@ -1887,7 +2190,10 @@ impl ApiDaemon {
 
     /// Boots the physical TCP server on 0.0.0.0:<port>.
     pub async fn start_server_on_port(port: u16) -> Result<(), std::io::Error> {
-        let api_token = std::env::var("PQCANARY_API_TOKEN").ok();
+        let api_token = std::env::var("PQCANARY_API_TOKEN")
+            .ok()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty());
 
         if api_token.is_some() {
             println!("PQCanary REST API: Bearer token authentication ENABLED.");
@@ -1953,6 +2259,7 @@ impl ApiDaemon {
             .route("/cloud-kms/audit", post(handle_cloud_kms_audit))
             .route("/baseline/compare", post(handle_baseline_compare))
             .route("/diff", post(handle_diff))
+            .route("/cbom/diff", post(handle_cbom_diff))
             .route("/classify", post(handle_classify))
             .route("/cognitive", post(handle_cognitive))
             .route("/sandbox", get(handle_sandbox))
@@ -1964,8 +2271,8 @@ impl ApiDaemon {
             .route("/rules", get(handle_rules))
             .route("/health", get(handle_health))
             .route("/version", get(handle_version))
-            .layer(cors)
             .layer(middleware::from_fn_with_state(state.clone(), auth_middleware))
+            .layer(cors)
             .layer(middleware::from_fn(security_headers_middleware))
             .layer(axum::extract::DefaultBodyLimit::max(25 * 1024 * 1024))
             .with_state(state);

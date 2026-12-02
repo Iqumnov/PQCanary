@@ -44,10 +44,10 @@ impl LightConeVerifier {
     /// over the WGS-84 ellipsoid. This accounts for Earth's oblateness, delivering 
     /// precision to within ~0.5 millimeters (crucial for exact relativistic bounds).
     pub fn calculate_vincenty_distance(&self, p1: &GeoCoordinate, p2: &GeoCoordinate) -> Result<f64, &'static str> {
-        if (p1.lat_rad - p2.lat_rad).abs() < 1e-12 && (p1.lon_rad - p2.lon_rad).abs() < 1e-12 {
+        let l = (p2.lon_rad - p1.lon_rad + PI).rem_euclid(2.0 * PI) - PI;
+        if (p1.lat_rad - p2.lat_rad).abs() < 1e-12 && l.abs() < 1e-12 {
             return Ok(0.0);
         }
-        let l = p2.lon_rad - p1.lon_rad;
         let u1 = ((1.0 - WGS84_F) * p1.lat_rad.tan()).atan();
         let u2 = ((1.0 - WGS84_F) * p2.lat_rad.tan()).atan();
 
@@ -73,10 +73,14 @@ impl LightConeVerifier {
             sin_lambda = lambda.sin();
             cos_lambda = lambda.cos();
             sin_sigma = ((cos_u2 * sin_lambda).powi(2) + (cos_u1 * sin_u2 - sin_u1 * cos_u2 * cos_lambda).powi(2)).sqrt();
-            if sin_sigma == 0.0 {
-                return Ok(0.0); // Co-incident points (Distance is exactly 0)
-            }
             cos_sigma = sin_u1 * sin_u2 + cos_u1 * cos_u2 * cos_lambda;
+            if sin_sigma == 0.0 {
+                return if cos_sigma > 0.0 {
+                    Ok(0.0) // Co-incident points
+                } else {
+                    Ok(PI * 0.5 * (WGS84_A + WGS84_B)) // Antipodal half-circumference
+                };
+            }
             sigma = sin_sigma.atan2(cos_sigma);
             sin_alpha = cos_u1 * cos_u2 * sin_lambda / sin_sigma;
             cos_sq_alpha = 1.0 - sin_alpha * sin_alpha;

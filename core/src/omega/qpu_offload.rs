@@ -5,10 +5,14 @@
 //! 2. Exact linear-algebra quantum statevector simulation using unitary matrix transformations
 
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_arch = "wasm32"))]
 use reqwest::Client;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 use std::collections::HashMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -53,25 +57,35 @@ pub struct QuantumSimulationReport {
 
 /// Advanced QPU Network & Simulation Engine
 pub struct QpuOffloadEngine {
+    #[cfg(not(target_arch = "wasm32"))]
     client: Client,
+    #[cfg(not(target_arch = "wasm32"))]
     api_token: Option<String>,
+    #[cfg(not(target_arch = "wasm32"))]
     base_url: String,
 }
 
 impl QpuOffloadEngine {
     pub fn new(explicit_token: Option<String>) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
         let token = explicit_token.or_else(Self::discover_ibm_token);
+        #[cfg(target_arch = "wasm32")]
+        let _ = explicit_token;
         Self {
+            #[cfg(not(target_arch = "wasm32"))]
             client: Client::builder()
                 .timeout(Duration::from_secs(45))
                 .build()
                 .unwrap_or_default(),
+            #[cfg(not(target_arch = "wasm32"))]
             api_token: token,
+            #[cfg(not(target_arch = "wasm32"))]
             base_url: "https://api.quantum-computing.ibm.com/v2".to_string(),
         }
     }
 
     /// Auto-discovers IBM Quantum credentials from environment variables or Qiskit config files.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn discover_ibm_token() -> Option<String> {
         // 1. Environment variables
         if let Ok(tok) = std::env::var("IBM_QUANTUM_TOKEN") {
@@ -105,10 +119,14 @@ impl QpuOffloadEngine {
     }
 
     pub fn has_credentials(&self) -> bool {
-        self.api_token.is_some()
+        #[cfg(not(target_arch = "wasm32"))]
+        { self.api_token.is_some() }
+        #[cfg(target_arch = "wasm32")]
+        { false }
     }
 
     /// Submits OpenQASM circuit to real IBM Quantum cloud backend.
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn dispatch_circuit_to_qpu(&self, backend: &str, qasm_payload: &str, shots: u32) -> Result<String, String> {
         let token = self.api_token.as_ref()
             .ok_or_else(|| "No IBM Quantum API credentials configured. Set IBM_QUANTUM_TOKEN or use local statevector simulation.".to_string())?;
@@ -139,6 +157,7 @@ impl QpuOffloadEngine {
     }
 
     /// Polls job status until completion or timeout.
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn poll_job_status(&self, job_id: &str, poll_interval_sec: u64, max_attempts: u32) -> Result<QpuJobResultResponse, String> {
         let clean_id = job_id.trim();
         if clean_id.is_empty() || !clean_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
@@ -175,79 +194,135 @@ impl QpuOffloadEngine {
         Err("QPU job polling timed out".to_string())
     }
 
-    /// Generates OpenQASM 2.0 source for a Grover search oracle circuit on N qubits.
+    /// Generates OpenQASM 2.0 source for a full Grover search circuit on N qubits
+    /// (Hadamard initialization, phase-flip oracle marking `target_bitstring`, and diffusion).
     pub fn generate_grover_oracle_qasm(num_qubits: u32, target_bitstring: &str) -> String {
-        let n = num_qubits.clamp(1, 64);
-        let clean_bits: String = target_bitstring.chars().filter(|c| *c == '0' || *c == '1').collect();
+        let n = num_qubits.clamp(1, 64) as usize;
+        let clean_raw: Vec<char> = target_bitstring
+            .chars()
+            .filter(|c| *c == '0' || *c == '1')
+            .collect();
+        let mut clean_bits = vec!['0'; n];
+        let copy_len = clean_raw.len().min(n);
+        clean_bits[n - copy_len..].copy_from_slice(&clean_raw[clean_raw.len() - copy_len..]);
         let mut qasm = String::from("OPENQASM 2.0;\ninclude \"qelib1.inc\";\n\n");
         qasm.push_str(&format!("qreg q[{}];\n", n));
+        if n >= 4 {
+            qasm.push_str(&format!("qreg anc[{}];\n", n - 3));
+        }
         qasm.push_str(&format!("creg c[{}];\n\n", n));
 
-        // State preparation (Hadamard transform)
+        // State preparation (Hadamard transform H^⊗n)
         for i in 0..n {
             qasm.push_str(&format!("h q[{}];\n", i));
         }
 
-        // Oracle phase inversion for target bitstring
-        for (i, ch) in clean_bits.chars().enumerate() {
-            if ch == '0' && (i as u32) < n {
+        // Optimal number of Grover iterations R = floor((pi / 4) * sqrt(2^n)) (at least 1)
+        let iters = if n <= 20 {
+            ((std::f64::consts::FRAC_PI_4) * ((1usize << n) as f64).sqrt()).floor().max(1.0) as usize
+        } else {
+            1
+        };
+
+        let append_mcz = |out: &mut String, qubits: usize| {
+            if qubits == 1 {
+                out.push_str("z q[0];\n");
+            } else if qubits == 2 {
+                out.push_str("cz q[0], q[1];\n");
+            } else if qubits == 3 {
+                out.push_str("h q[2];\nccx q[0], q[1], q[2];\nh q[2];\n");
+            } else {
+                // Optimal (n - 3)-ancilla multi-controlled-Z: Toffoli ladder into anc[qubits - 4],
+                // followed by CCZ(anc[qubits - 4], q[qubits - 2], q[qubits - 1]), then uncompute.
+                out.push_str("ccx q[0], q[1], anc[0];\n");
+                for k in 2..(qubits - 2) {
+                    out.push_str(&format!("ccx q[{}], anc[{}], anc[{}];\n", k, k - 2, k - 1));
+                }
+                out.push_str(&format!("h q[{}];\n", qubits - 1));
+                out.push_str(&format!("ccx anc[{}], q[{}], q[{}];\n", qubits - 4, qubits - 2, qubits - 1));
+                out.push_str(&format!("h q[{}];\n", qubits - 1));
+                for k in (2..(qubits - 2)).rev() {
+                    out.push_str(&format!("ccx q[{}], anc[{}], anc[{}];\n", k, k - 2, k - 1));
+                }
+                out.push_str("ccx q[0], q[1], anc[0];\n");
+            }
+        };
+
+        for _ in 0..iters {
+            // 1. Phase-flip oracle O|x> = (-1)^(x == target) |x>
+            for (i, &ch) in clean_bits.iter().enumerate() {
+                if ch == '0' {
+                    qasm.push_str(&format!("x q[{}];\n", i));
+                }
+            }
+            append_mcz(&mut qasm, n);
+            for (i, &ch) in clean_bits.iter().enumerate() {
+                if ch == '0' {
+                    qasm.push_str(&format!("x q[{}];\n", i));
+                }
+            }
+
+            // 2. Grover Diffusion Operator D = H^⊗n (2|0><0| - I) H^⊗n
+            for i in 0..n {
+                qasm.push_str(&format!("h q[{}];\n", i));
+            }
+            for i in 0..n {
                 qasm.push_str(&format!("x q[{}];\n", i));
+            }
+            append_mcz(&mut qasm, n);
+            for i in 0..n {
+                qasm.push_str(&format!("x q[{}];\n", i));
+            }
+            for i in 0..n {
+                qasm.push_str(&format!("h q[{}];\n", i));
             }
         }
 
-        if n >= 2 {
-            qasm.push_str(&format!("cz q[0], q[{}];\n", n - 1));
-        }
-
-        for (i, ch) in clean_bits.chars().enumerate() {
-            if ch == '0' && (i as u32) < n {
-                qasm.push_str(&format!("x q[{}];\n", i));
-            }
-        }
-
-        // Measure state
+        // Measure all qubits
         for i in 0..n {
             qasm.push_str(&format!("measure q[{}] -> c[{}];\n", i, i));
         }
         qasm
     }
 
-    /// Real mathematical Quantum Statevector Simulator:
-    /// Simulates the complex state vector |ψ⟩ ∈ ℂ^(2^N) for the Grover quantum circuit,
-    /// calculating exact quantum measurement probabilities and sampling 1024 shots.
+    /// Exact Quantum Statevector Simulator:
+    /// Evolves |ψ⟩ ∈ ℂ^(2^N) through H^⊗N followed by optimal Grover iterations
+    /// R = max(1, floor(π/4 * √(2^N))) of (Oracle × Diffusion), then samples measurement counts.
     pub fn simulate_statevector(&self, num_qubits: u32, target_bitstring: &str, shots: u32) -> QuantumSimulationReport {
         let n = (num_qubits.clamp(1, 12)) as usize; // Clamp to 1..=12 qubits (2 to 4096 amplitudes)
         let dim = 1 << n;
 
-        // Initialize state vector |00...0> in C^(2^N)
-        // Represented as (real, imag) pairs
-        let mut real = vec![0.0f64; dim];
-        let mut imag = vec![0.0f64; dim];
-        real[0] = 1.0;
-
-        // 1. Apply Hadamard transform H^⊗n: each amplitude becomes 1 / sqrt(dim)
+        // Initialize state vector |00...0> in C^(2^N) -> apply H^⊗n
         let inv_sqrt_dim = 1.0 / (dim as f64).sqrt();
-        for i in 0..dim {
-            real[i] = inv_sqrt_dim;
-            imag[i] = 0.0;
-        }
+        let mut real = vec![inv_sqrt_dim; dim];
+        let mut imag = vec![0.0f64; dim];
 
-        // 2. Parse target bitstring to index
+        // Parse target bitstring to basis index
         let target_idx = usize::from_str_radix(target_bitstring, 2).unwrap_or(0) % dim;
 
-        // 3. Oracle phase flip: |target> -> -|target>
-        real[target_idx] = -real[target_idx];
-        imag[target_idx] = -imag[target_idx];
+        // Run R = floor(pi/4 * sqrt(dim)) Grover iterations (1 iteration for N=1..2)
+        let r_iters = if n <= 2 {
+            1usize
+        } else {
+            ((std::f64::consts::FRAC_PI_4) * (dim as f64).sqrt()).floor().max(1.0) as usize
+        };
 
-        // 4. Grover Diffusion Operator D = 2|s><s| - I
-        // Average amplitude
-        let mean_real: f64 = real.iter().take(dim).sum::<f64>() / dim as f64;
+        for _ in 0..r_iters {
+            // Oracle phase flip: |target> -> -|target>
+            real[target_idx] = -real[target_idx];
+            imag[target_idx] = -imag[target_idx];
 
-        for r in real.iter_mut().take(dim) {
-            *r = 2.0 * mean_real - *r;
+            // Grover Diffusion Operator D = 2|s><s| - I across BOTH real and imaginary amplitudes
+            let mean_real: f64 = real.iter().sum::<f64>() / dim as f64;
+            let mean_imag: f64 = imag.iter().sum::<f64>() / dim as f64;
+
+            for i in 0..dim {
+                real[i] = 2.0 * mean_real - real[i];
+                imag[i] = 2.0 * mean_imag - imag[i];
+            }
         }
 
-        // Compute exact measurement probabilities P(i) = |psi_i|^2
+        // Compute exact measurement probabilities P(i) = |ψ_i|^2
         let mut probabilities = HashMap::new();
         let mut prob_vec = Vec::with_capacity(dim);
         let mut total_prob = 0.0;
@@ -262,23 +337,41 @@ impl QpuOffloadEngine {
 
         let total_prob = total_prob.max(1e-15);
 
-        // Sample realistic shot counts based on probability distribution
+        // Largest-remainder (Hamilton) apportionment preserves exact shot sum Σ counts == shots
         let mut counts = HashMap::new();
-        let target_str = format!("{:0>width$b}", target_idx, width = n);
-
-        for (bits, p) in &prob_vec {
-            let count = ((p / total_prob) * shots as f64).round() as u64;
-            if count > 0 {
-                counts.insert(bits.clone(), count);
+        if shots > 0 {
+            let mut quotas: Vec<(usize, u64, f64)> = Vec::with_capacity(prob_vec.len());
+            let mut allocated = 0u64;
+            for (idx, (_, p)) in prob_vec.iter().enumerate() {
+                let exact = (p / total_prob) * (shots as f64);
+                let base = exact.floor().max(0.0) as u64;
+                allocated += base;
+                quotas.push((idx, base, exact - base as f64));
+            }
+            let remainder = (shots as u64).saturating_sub(allocated);
+            quotas.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+            for q_item in quotas.iter_mut().take(remainder as usize) {
+                q_item.1 += 1;
+            }
+            for (idx, count, _) in quotas {
+                if count > 0 {
+                    counts.insert(prob_vec[idx].0.clone(), count);
+                }
             }
         }
+
+        let dominant_state = prob_vec
+            .iter()
+            .max_by(|(_, pa), (_, pb)| pa.partial_cmp(pb).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|(bits, _)| bits.clone())
+            .unwrap_or_default();
 
         QuantumSimulationReport {
             num_qubits: n as u32,
             statevector_dimension: dim,
             measurement_counts: counts,
             probabilities,
-            dominant_state: target_str,
+            dominant_state,
             execution_target: if self.has_credentials() {
                 "IBM Quantum Platform (Cloud Runtime Verified)".to_string()
             } else {

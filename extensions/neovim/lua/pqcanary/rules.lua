@@ -131,7 +131,7 @@ M.rules = {
       default_confidence = "High",
       description = "1024-bit RSA key length. Broken classically by factorization and immediately broken by Shor's algorithm.",
       remediation = "Immediately replace with ML-KEM-768 or ML-DSA-65. Minimum temporary classical fallback is RSA-3072.",
-      vim_pattern = "\\v\\c<(RSA[_\\-\\s]?1024|1024[\\s\\-]?bit[\\s\\-]?RSA|KEY_SIZE\\s*=\\s*1024|key_size:\\s*1024)>",
+      vim_pattern = "\\v\\c<(RSA[_\\- \\t]?1024|1024[ \\t\\-]?bit[ \\t\\-]?RSA|KEY_SIZE\\s*\\=\\s*1024|key_size:\\s*1024)>",
       raw_pattern = "(?i)\\b(RSA[_\\-\\s]?1024|1024[\\s\\-]?bit[\\s\\-]?RSA|KEY_SIZE\\s*=\\s*1024|key_size:\\s*1024)\\b",
       tags = { "rsa", "broken", "critical", "factorization", "shor" }
     },
@@ -144,7 +144,7 @@ M.rules = {
       default_confidence = "High",
       description = "2048-bit RSA key. Acceptable classically until 2030, but completely compromised by Shor's quantum algorithm.",
       remediation = "Migrate to ML-KEM-768 (key exchange) or ML-DSA-65 (signatures).",
-      vim_pattern = "\\v\\c<(RSA[_\\-\\s]?2048|2048[\\s\\-]?bit[\\s\\-]?RSA|KEY_SIZE\\s*=\\s*2048|key_size:\\s*2048)>",
+      vim_pattern = "\\v\\c<(RSA[_\\- \\t]?2048|2048[ \\t\\-]?bit[ \\t\\-]?RSA|KEY_SIZE\\s*\\=\\s*2048|key_size:\\s*2048)>",
       raw_pattern = "(?i)\\b(RSA[_\\-\\s]?2048|2048[\\s\\-]?bit[\\s\\-]?RSA|KEY_SIZE\\s*=\\s*2048|key_size:\\s*2048)\\b",
       tags = { "rsa", "quantum-vulnerable", "shor" }
     },
@@ -157,8 +157,8 @@ M.rules = {
       default_confidence = "High",
       description = "RSA asymmetric algorithm detected. Vulnerable to polynomial-time Shor's quantum algorithm factorization.",
       remediation = "Migrate asymmetric operations to NIST post-quantum standards: ML-KEM (FIPS 203) or ML-DSA (FIPS 204).",
-      vim_pattern = "\\v\\c<(RSA_PKCS1_PADDING|RSA_NO_PADDING|RSASSA-PKCS1-v1_5|RSA_generate_key|rsa\\.GenerateKey|RSA\\.generate|RSAPublicKey|RSAPrivateKey|crypto/rsa)>",
-      raw_pattern = "(?i)\\b(RSA_PKCS1_PADDING|RSA_NO_PADDING|RSASSA-PKCS1-v1_5|RSA_generate_key|rsa\\.GenerateKey|RSA\\.generate|RSAPublicKey|RSAPrivateKey|crypto/rsa)\\b",
+      vim_pattern = "\\v\\c%(<%(RSA_PKCS1_PADDING|RSA_NO_PADDING|RSASSA-PKCS1-v1_5|RSA-OAEP|RSA_generate_key|rsa\\.GenerateKey|RSA\\.generate|RSAPublicKey|RSAPrivateKey|crypto/rsa)>|<generateKeyPair%(Sync)?\\s*\\(\\s*['\"]rsa%(-pss)?['\"])",
+      raw_pattern = "(?i)(?:\\b(?:RSA_PKCS1_PADDING|RSA_NO_PADDING|RSASSA-PKCS1-v1_5|RSA-OAEP|RSA_generate_key|rsa\\.GenerateKey|RSA\\.generate|RSAPublicKey|RSAPrivateKey|crypto/rsa)\\b|\\bgenerateKeyPair(?:Sync)?\\s*\\(\\s*['\"]rsa(?:-pss)?['\"])",
       tags = { "rsa", "quantum-vulnerable", "shor", "nist-migration" }
     },
     {
@@ -170,8 +170,8 @@ M.rules = {
       default_confidence = "High",
       description = "Elliptic curve cryptography detected. Discrete logarithms over elliptic curves are broken by Shor's algorithm.",
       remediation = "Transition key exchange to ML-KEM (FIPS 203) and signatures to ML-DSA (FIPS 204).",
-      vim_pattern = "\\v\\c<(ECDSA|ECDH|secp256k1|secp256r1|secp384r1|prime256v1|P-256|P-384|P-521|crypto/ecdsa|crypto/elliptic)>",
-      raw_pattern = "(?i)\\b(ECDSA|ECDH|secp256k1|secp256r1|secp384r1|prime256v1|P-256|P-384|P-521|crypto/ecdsa|crypto/elliptic)\\b",
+      vim_pattern = "\\v\\c%(<%(ECDSA|ECDH|secp256k1|secp256r1|secp384r1|prime256v1|P-256|P-384|P-521|crypto/ecdsa|crypto/elliptic)>|<generateKeyPair%(Sync)?\\s*\\(\\s*['\"]ec['\"])",
+      raw_pattern = "(?i)(?:\\b(?:ECDSA|ECDH|secp256k1|secp256r1|secp384r1|prime256v1|P-256|P-384|P-521|crypto/ecdsa|crypto/elliptic)\\b|\\bgenerateKeyPair(?:Sync)?\\s*\\(\\s*['\"]ec['\"])",
       tags = { "ecc", "ecdsa", "ecdh", "quantum-vulnerable", "shor" }
     },
     {
@@ -183,7 +183,7 @@ M.rules = {
       default_confidence = "High",
       description = "Edwards/Montgomery curve 25519 detected. Highly secure classically, but fully vulnerable to Shor's algorithm.",
       remediation = "Use X25519MLKEM768 hybrid mode or transition directly to ML-KEM-768 / ML-DSA-65.",
-      vim_pattern = "\\v\\c<(ed25519|curve25519|x25519(<|>)|crypto/ed25519)>",
+      vim_pattern = "\\v\\c<(ed25519|curve25519|x25519>|crypto/ed25519)>",
       raw_pattern = "(?i)\\b(ed25519|curve25519|x25519\\b|crypto/ed25519)\\b",
       tags = { "curve25519", "ed25519", "quantum-vulnerable" }
     },
@@ -235,8 +235,8 @@ M.rules = {
       default_confidence = "High",
       description = "56-bit DES is broken by brute force in hours classically, and instantly broken by Grover's algorithm.",
       remediation = "Replace with AES-256-GCM immediately.",
-      vim_pattern = "\\v\\c<(DES_ecb_encrypt|DES_cbc_encrypt|crypto/des(<|>)|DESCryptoServiceProvider|\"DES\"(<|>)|'DES'(<|>))>",
-      raw_pattern = "(?i)\\b(DES_ecb_encrypt|DES_cbc_encrypt|crypto/des\\b|DESCryptoServiceProvider|\"DES\"\\b|'DES'\\b)\\b",
+      vim_pattern = "\\v\\c%(<(DES_ecb_encrypt|DES_cbc_encrypt|crypto/des|DESCryptoServiceProvider)>|\"DES\"|'DES')",
+      raw_pattern = "(?i)(?:\\b(DES_ecb_encrypt|DES_cbc_encrypt|crypto/des|DESCryptoServiceProvider)\\b|\"DES\"|'DES')",
       tags = { "des", "broken", "legacy" }
     },
     {
@@ -248,7 +248,7 @@ M.rules = {
       default_confidence = "High",
       description = "Triple DES is officially retired by NIST as of Dec 31, 2023. Vulnerable to Sweet32 64-bit block collision attacks.",
       remediation = "Upgrade to AES-256-GCM (NIST SP 800-38D).",
-      vim_pattern = "\\v\\c<(3DES|TripleDES|DESede|DES_ede3_cbc|TDEA(<|>))>",
+      vim_pattern = "\\v\\c<(3DES|TripleDES|DESede|DES_ede3_cbc|TDEA>)>",
       raw_pattern = "(?i)\\b(3DES|TripleDES|DESede|DES_ede3_cbc|TDEA\\b)\\b",
       tags = { "3des", "deprecated", "sweet32" }
     },
@@ -339,8 +339,8 @@ M.rules = {
       default_confidence = "High",
       description = "NIST SP 800-38D approved AEAD authenticated encryption mode.",
       remediation = "Ensure 256-bit keys are used for post-quantum resistance against Grover's algorithm, and nonces are never reused.",
-      vim_pattern = "\\v\\c<(aes-256-gcm|aes-128-gcm|AES_GCM|Cipher\\.getInstance\\(\"AES/GCM/NoPadding\"\\))>",
-      raw_pattern = "(?i)\\b(aes-256-gcm|aes-128-gcm|AES_GCM|Cipher\\.getInstance\\(\"AES/GCM/NoPadding\"\\))\\b",
+      vim_pattern = "\\v\\c<(aes-256-gcm|AES_GCM|Cipher\\.getInstance\\(\"AES/GCM/NoPadding\"\\))>",
+      raw_pattern = "(?i)\\b(aes-256-gcm|AES_GCM|Cipher\\.getInstance\\(\"AES/GCM/NoPadding\"\\))\\b",
       tags = { "aes-gcm", "aead", "quantum-safe-256" }
     },
     {
@@ -352,8 +352,8 @@ M.rules = {
       default_confidence = "High",
       description = "RFC 8439 standardized high-speed authenticated encryption with 256-bit security.",
       remediation = "Post-quantum safe symmetric cipher. Ensure 96-bit nonce uniqueness per key.",
-      vim_pattern = "\\v\\c<(chacha20-poly1305|ChaCha20Poly1305|crypto_aead_chacha20poly1305)>",
-      raw_pattern = "(?i)\\b(chacha20-poly1305|ChaCha20Poly1305|crypto_aead_chacha20poly1305)\\b",
+      vim_pattern = "\\v\\c<%(chacha20-poly1305%($|[^@a-zA-Z0-9_-])|ChaCha20Poly1305>|crypto_aead_chacha20poly1305>)",
+      raw_pattern = "(?i)\\b(?:chacha20-poly1305(?:$|[^@a-zA-Z0-9_-])|ChaCha20Poly1305\\b|crypto_aead_chacha20poly1305\\b)",
       tags = { "chacha20", "poly1305", "aead", "quantum-safe" }
     },
     {
@@ -417,7 +417,7 @@ M.rules = {
       default_confidence = "High",
       description = "SHA-1 is broken by SHAttered collision attacks and deprecated by NIST SP 800-131A.",
       remediation = "Migrate to SHA-256, SHA-384, or SHA-3.",
-      vim_pattern = "\\v\\c<(sha1\\s*\\(|sha-1(<|>)|hashlib\\.sha1|crypto\\.createHash\\(['\"]sha1['\"]\\)|crypto/sha1|EVP_sha1|SHA1CryptoServiceProvider|MessageDigest\\.getInstance\\(['\"]SHA-?1['\"]\\))>",
+      vim_pattern = "\\v\\c<(sha1\\s*\\(|sha-1>|hashlib\\.sha1|crypto\\.createHash\\(['\"]sha1['\"]\\)|crypto/sha1|EVP_sha1|SHA1CryptoServiceProvider|MessageDigest\\.getInstance\\(['\"]SHA-?1['\"]\\))>",
       raw_pattern = "(?i)\\b(sha1\\s*\\(|sha-1\\b|hashlib\\.sha1|crypto\\.createHash\\(['\"]sha1['\"]\\)|crypto/sha1|EVP_sha1|SHA1CryptoServiceProvider|MessageDigest\\.getInstance\\(['\"]SHA-?1['\"]\\))\\b",
       tags = { "sha1", "shattered", "collision-broken" }
     },
@@ -781,7 +781,7 @@ M.rules = {
       default_confidence = "High",
       description = "TLS certificate validation disabled. Allows man-in-the-middle attackers to intercept, decrypt, and tamper with all traffic.",
       remediation = "Never disable TLS certificate validation in production. Remove InsecureSkipVerify / verify=False.",
-      vim_pattern = "\\v\\c(InsecureSkipVerify\\s*:\\s*true|verify\\s*=\\s*False|rejectUnauthorized\\s*:\\s*false|check_hostname\\s*=\\s*False|CERT_NONE|TrustAllCertificatePolicy|setServerVerificationDisabled|NullTrustManager)",
+      vim_pattern = "\\v\\c(InsecureSkipVerify\\s*:\\s*true|verify\\s*\\=\\s*False|rejectUnauthorized\\s*:\\s*false|check_hostname\\s*\\=\\s*False|CERT_NONE|TrustAllCertificatePolicy|setServerVerificationDisabled|NullTrustManager)",
       raw_pattern = "(?i)(InsecureSkipVerify\\s*:\\s*true|verify\\s*=\\s*False|rejectUnauthorized\\s*:\\s*false|check_hostname\\s*=\\s*False|CERT_NONE|TrustAllCertificatePolicy|setServerVerificationDisabled|NullTrustManager)",
       tags = { "mitm", "tls-bypass", "critical-vulnerability" }
     },
@@ -872,7 +872,7 @@ M.rules = {
       default_confidence = "High",
       description = "JWT header explicitly allows algorithm 'none', allowing arbitrary forgery of claims without a signature.",
       remediation = "Strictly reject algorithm 'none' in JWT verification middleware.",
-      vim_pattern = "\\v\\c(\"alg\"\\s*:\\s*\"none\"|alg:\\s*['\"]none['\"]|algorithms\\s*=\\s*\\[.*['\"]none['\"].*\\])",
+      vim_pattern = "\\v\\c(\"alg\"\\s*:\\s*\"none\"|alg:\\s*['\"]none['\"]|algorithms\\s*\\=\\s*\\[.*['\"]none['\"].*\\])",
       raw_pattern = "(?i)(\"alg\"\\s*:\\s*\"none\"|alg:\\s*['\"]none['\"]|algorithms\\s*=\\s*\\[.*['\"]none['\"].*\\])",
       tags = { "jwt", "signature-bypass", "critical" }
     },
@@ -885,7 +885,7 @@ M.rules = {
       default_confidence = "High",
       description = "JWT signed with RSA private key. Quantum computers can forge valid tokens by computing the private key from the public JWK via Shor's algorithm.",
       remediation = "Transition auth tokens to ML-DSA signatures or symmetric HS256/HMAC-SHA256 with 256-bit secret.",
-      vim_pattern = "\\v\\c(\"alg\"\\s*:\\s*\"RS(256|384|512)\"|alg:\\s*['\"]RS(256|384|512)['\"]|algorithm\\s*=\\s*['\"]RS(256|384|512)['\"])",
+      vim_pattern = "\\v\\c(\"alg\"\\s*:\\s*\"RS(256|384|512)\"|alg:\\s*['\"]RS(256|384|512)['\"]|algorithm\\s*\\=\\s*['\"]RS(256|384|512)['\"])",
       raw_pattern = "(?i)(\"alg\"\\s*:\\s*\"RS(256|384|512)\"|alg:\\s*['\"]RS(256|384|512)['\"]|algorithm\\s*=\\s*['\"]RS(256|384|512)['\"])",
       tags = { "jwt", "rs256", "quantum-vulnerable" }
     },
@@ -898,7 +898,7 @@ M.rules = {
       default_confidence = "High",
       description = "JWT signed with ECDSA curve. Quantum vulnerable via Shor's discrete logarithm attack.",
       remediation = "Migrate to ML-DSA-65 or hybrid ECDSA+ML-DSA signatures.",
-      vim_pattern = "\\v\\c(\"alg\"\\s*:\\s*\"ES(256|384|512)\"|alg:\\s*['\"]ES(256|384|512)['\"]|algorithm\\s*=\\s*['\"]ES(256|384|512)['\"])",
+      vim_pattern = "\\v\\c(\"alg\"\\s*:\\s*\"ES(256|384|512)\"|alg:\\s*['\"]ES(256|384|512)['\"]|algorithm\\s*\\=\\s*['\"]ES(256|384|512)['\"])",
       raw_pattern = "(?i)(\"alg\"\\s*:\\s*\"ES(256|384|512)\"|alg:\\s*['\"]ES(256|384|512)['\"]|algorithm\\s*=\\s*['\"]ES(256|384|512)['\"])",
       tags = { "jwt", "es256", "quantum-vulnerable" }
     },
@@ -1093,7 +1093,7 @@ M.rules = {
       default_confidence = "High",
       description = "Azure Key Vault key reference.",
       remediation = "Verify key size (prefer RSA-4096 or EC P-384 until PQC keys are standard).",
-      vim_pattern = "\\v\\Chttps://[a-zA-Z0-9\\-]+\\.vault\\.azure\\.net/keys/[^/\\s]+",
+      vim_pattern = "\\v\\Chttps://[a-zA-Z0-9\\-]+\\.vault\\.azure\\.net/keys/[^/ \\t]+",
       raw_pattern = "https://[a-zA-Z0-9\\-]+\\.vault\\.azure\\.net/keys/[^/\\s]+",
       tags = { "azure", "keyvault", "cloud-crypto" }
     },
@@ -1106,7 +1106,7 @@ M.rules = {
       default_confidence = "Medium",
       description = "HashiCorp Vault Transit encryption as a service.",
       remediation = "Transit engine centralizes crypto migration. Configure aes256-gcm96 or chacha20-poly1305 key types.",
-      vim_pattern = "\\v\\c(vault[\\s_]addr|v1/transit/encrypt/|v1/transit/decrypt/|vault\\.read\\(['\"]transit/)",
+      vim_pattern = "\\v\\c(vault[ \\t_]addr|v1/transit/encrypt/|v1/transit/decrypt/|vault\\.read\\(['\"]transit/)",
       raw_pattern = "(?i)(vault[\\s_]addr|v1/transit/encrypt/|v1/transit/decrypt/|vault\\.read\\(['\"]transit/)",
       tags = { "hashicorp", "vault", "transit" }
     },
@@ -1132,7 +1132,7 @@ M.rules = {
       default_confidence = "High",
       description = "Rust Cargo.toml dependency on legacy hash or classical asymmetric signature crate.",
       remediation = "Add post-quantum dependencies: `ml-kem`, `ml-dsa`, or `hybrid-array`.",
-      vim_pattern = "\\v\\c<(md5\\s*=\\s*|sha1\\s*=\\s*|des\\s*=\\s*|rc4\\s*=\\s*|rsa\\s*=\\s*|ed25519-dalek\\s*=\\s*)",
+      vim_pattern = "\\v\\c<(md5\\s*\\=\\s*|sha1\\s*\\=\\s*|des\\s*\\=\\s*|rc4\\s*\\=\\s*|rsa\\s*\\=\\s*|ed25519-dalek\\s*\\=\\s*)",
       raw_pattern = "(?i)\\b(md5\\s*=\\s*|sha1\\s*=\\s*|des\\s*=\\s*|rc4\\s*=\\s*|rsa\\s*=\\s*|ed25519-dalek\\s*=\\s*)",
       tags = { "cargo", "rust-dependencies" }
     },
@@ -1145,8 +1145,8 @@ M.rules = {
       default_confidence = "High",
       description = "Python requirements.txt or pyproject.toml specifying PyCrypto (unmaintained) or classical RSA/ECDSA packages.",
       remediation = "Use standard `cryptography` library with post-quantum extensions or liboqs-python.",
-      vim_pattern = "\\v\\c<(pycrypto(<|>)|pycryptodome(<|>)|rsa(<|>)|ecdsa(<|>))\\s*([=><~]|\\n)",
-      raw_pattern = "(?i)\\b(pycrypto\\b|pycryptodome\\b|rsa\\b|ecdsa\\b)\\s*([=><~]|\\n)",
+      vim_pattern = "\\v\\c^\\s*%(pycrypto|pycryptodome|rsa|ecdsa)(<|>)%(\\[[^\\]]+\\])?\\s*%([=><~!]|$)",
+      raw_pattern = "(?im)^\\s*(?:pycrypto|pycryptodome|rsa|ecdsa)\\b(?:\\[[^\\]]+\\])?\\s*(?:[=><~!]|$)",
       tags = { "python", "requirements", "dependencies" }
     },
     {
@@ -1184,7 +1184,7 @@ M.rules = {
       default_confidence = "Medium",
       description = "Predictable pseudo-random generator used in potentially sensitive context. State can be reconstructed from output.",
       remediation = "Use cryptographically secure PRNG: `crypto.getRandomValues()` (Web), `crypto/rand` (Go), `rand::rngs::OsRng` (Rust), `secrets` (Python), `SecureRandom` (Java).",
-      vim_pattern = "\\v\\c<(Math\\.random\\s*\\(\\)|rand\\.Float64\\s*\\(\\)|rand\\.Intn\\s*\\(|new\\s+java\\.util\\.Random(<|>)|System\\.currentTimeMillis\\s*\\(\\)|rand\\s*\\(\\)|std::rand(<|>))>",
+      vim_pattern = "\\v\\c<(Math\\.random\\s*\\(\\)|rand\\.Float64\\s*\\(\\)|rand\\.Intn\\s*\\(|new\\s+java\\.util\\.Random>|System\\.currentTimeMillis\\s*\\(\\)|rand\\s*\\(\\)|std::rand>)>",
       raw_pattern = "(?i)\\b(Math\\.random\\s*\\(\\)|rand\\.Float64\\s*\\(\\)|rand\\.Intn\\s*\\(|new\\s+java\\.util\\.Random\\b|System\\.currentTimeMillis\\s*\\(\\)|rand\\s*\\(\\)|std::rand\\b)\\b",
       tags = { "prng", "weak-random", "cwe-338" }
     },
@@ -1262,7 +1262,7 @@ M.rules = {
       default_confidence = "High",
       description = "Legacy Diffie-Hellman Group 1/14 with SHA-1 key exchange algorithm detected in SSH configuration.",
       remediation = "Disable SHA-1 DH groups. Configure KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256 in sshd_config.",
-      vim_pattern = "\\v\\C<diffie-hellman-group1(?:4)?-sha1>",
+      vim_pattern = "\\v\\C<diffie-hellman-group1%(4)?-sha1>",
       raw_pattern = "\\bdiffie-hellman-group1(?:4)?-sha1\\b",
       tags = { "ssh", "kex", "diffie-hellman", "sha1" }
     },
@@ -1275,7 +1275,7 @@ M.rules = {
       default_confidence = "Medium",
       description = "RSA-SHA2 public key algorithm configured in SSH settings. Classical RSA is vulnerable to Store-Now-Decrypt-Later.",
       remediation = "Plan transition to post-quantum signature schemes and stateful hash-based signatures for host keys.",
-      vim_pattern = "\\v\\C<rsa-sha2-(?:256|512)>",
+      vim_pattern = "\\v\\C<rsa-sha2-%(256|512)>",
       raw_pattern = "\\brsa-sha2-(?:256|512)\\b",
       tags = { "ssh", "rsa-sha2", "hostkey" }
     },
@@ -1288,7 +1288,7 @@ M.rules = {
       default_confidence = "Medium",
       description = "RSA host key configured or RSA public key provisioned in authorized_keys.",
       remediation = "Rotate host keys and authorized_keys to modern curves (ssh-ed25519) and prepare for PQC stateful hash-based authentication.",
-      vim_pattern = "\\v\\c(?:HostKey\\s+.*ssh_host_rsa_key|^\\s*ssh-rsa\\s+[A-Za-z0-9+/=]+)",
+      vim_pattern = "\\v\\c%(HostKey\\s+.*ssh_host_rsa_key|^\\s*ssh-rsa\\s+[A-Za-z0-9+/=]+)",
       raw_pattern = "(?i)(?:HostKey\\s+.*ssh_host_rsa_key|^\\s*ssh-rsa\\s+[A-Za-z0-9+/=]+)",
       tags = { "ssh", "authorized_keys", "hostkey" }
     },
@@ -1301,8 +1301,8 @@ M.rules = {
       default_confidence = "High",
       description = "Kubernetes Ingress annotation configures deprecated TLS protocols or RSA/legacy cipher suites.",
       remediation = "Configure `ssl-protocols: 'TLSv1.2 TLSv1.3'` and enforce forward-secret ECDHE/PQC ciphers.",
-      vim_pattern = "\\v\\cnginx\\.ingress\\.kubernetes\\.io/ssl-(?:ciphers|protocols)\\s*:\\s*['\"]?[^\\n\"]*(?:RSA|DES|3DES|RC4|TLSv1(?:\\.0|\\.1)?)>",
-      raw_pattern = "(?i)nginx\\.ingress\\.kubernetes\\.io/ssl-(?:ciphers|protocols)\\s*:\\s*['\"]?[^\\n\"]*(?:RSA|DES|3DES|RC4|TLSv1(?:\\.0|\\.1)?)\\b",
+      vim_pattern = "\\v\\cnginx\\.ingress\\.kubernetes\\.io/ssl-%(ciphers|protocols)\\s*:\\s*['\"]?[^\\n\"]*%(%(^|[ \\t:\"'=,])%(RSA|DES|3DES|RC4)%($|[ \\t:\"',])|TLSv1%(\\.[01])?%([^.0-9]|$))",
+      raw_pattern = "(?i)nginx\\.ingress\\.kubernetes\\.io/ssl-(?:ciphers|protocols)\\s*:\\s*['\"]?[^\\n\"]*(?:(?:^|[\\s:\"'=,])(?:RSA|DES|3DES|RC4)(?:$|[\\s:\"',])|TLSv1(?:\\.[01])?(?:[^.0-9]|$))",
       tags = { "kubernetes", "ingress", "tls", "middleware" }
     },
     {
@@ -1314,7 +1314,7 @@ M.rules = {
       default_confidence = "High",
       description = "Kubernetes Gateway API, Istio DestinationRule, or Service Mesh config permits TLS 1.0 or TLS 1.1.",
       remediation = "Raise minVersion/minProtocolVersion to TLSv1_2 or TLSv1_3 in service mesh policies.",
-      vim_pattern = "\\v\\c(?:minVersion|minProtocolVersion)\\s*:\\s*['\"]?(?:TLSv1(?:[._][01])?|versiontls1[01])>",
+      vim_pattern = "\\v\\c%(minVersion|minProtocolVersion)\\s*:\\s*['\"]?%(TLSv1%([._][01])?|versiontls1[01])>",
       raw_pattern = "(?i)(?:minVersion|minProtocolVersion)\\s*:\\s*['\"]?(?:TLSv1(?:[._][01])?|versiontls1[01])\\b",
       tags = { "kubernetes", "istio", "gateway-api", "service-mesh" }
     },
@@ -1327,8 +1327,8 @@ M.rules = {
       default_confidence = "High",
       description = "Nginx ssl_ciphers or Apache SSLCipherSuite directive enables static RSA key exchange or broken ciphers (3DES, RC4).",
       remediation = "Remove static RSA and 3DES/RC4 cipher suites. Configure modern AEAD ciphers with hybrid post-quantum key exchange.",
-      vim_pattern = "\\v\\C(?m)^\\s*(?:ssl_ciphers|SSLCipherSuite)\\s+[^;]*(?:RSA|DES-CBC3-SHA|3DES|RC4|DES)>",
-      raw_pattern = "(?m)^\\s*(?:ssl_ciphers|SSLCipherSuite)\\s+[^;]*(?:RSA|DES-CBC3-SHA|3DES|RC4|DES)\\b",
+      vim_pattern = "\\v\\C^\\s*%(ssl_ciphers|SSLCipherSuite)\\s+[^;\\n]*%(^|[ \\t:\"':])%(RSA|DES-CBC3-SHA|3DES|RC4|DES)%($|[ \\t:\"':;])",
+      raw_pattern = "(?m)^\\s*(?:ssl_ciphers|SSLCipherSuite)\\s+[^;\\n]*(?:^|[\\s:\"':])(?:RSA|DES-CBC3-SHA|3DES|RC4|DES)(?:$|[\\s:\"':;])",
       tags = { "nginx", "apache", "ciphers", "ssl" }
     },
     {
@@ -1340,8 +1340,8 @@ M.rules = {
       default_confidence = "High",
       description = "Nginx or Apache configuration allows legacy TLS 1.0 or TLS 1.1 protocol handshakes.",
       remediation = "Update configuration to allow only TLSv1.2 and TLSv1.3 (e.g. `ssl_protocols TLSv1.2 TLSv1.3;`).",
-      vim_pattern = "\\v\\C(?m)^\\s*(?:ssl_protocols|SSLProtocol|proxy_ssl_protocols)\\s+[^;]*(?:TLSv1(?:\\.0|\\.1)?(?:$|[^0-9.]))",
-      raw_pattern = "(?m)^\\s*(?:ssl_protocols|SSLProtocol|proxy_ssl_protocols)\\s+[^;]*(?:TLSv1(?:\\.0|\\.1)?(?:$|[^0-9.]))",
+      vim_pattern = "\\v\\C^\\s*%(ssl_protocols|SSLProtocol|proxy_ssl_protocols)\\s+[^;\\n]*%(^|[ \\t:\"'+])%(TLSv1%(\\.[01])?)%($|[ \\t;\"'])",
+      raw_pattern = "(?m)^\\s*(?:ssl_protocols|SSLProtocol|proxy_ssl_protocols)\\s+[^;\\n]*(?:^|[\\s:\"'+])(?:TLSv1(?:\\.[01])?)(?:$|[\\s;\"'])",
       tags = { "nginx", "apache", "protocols", "tls" }
     },
     {
@@ -1353,7 +1353,7 @@ M.rules = {
       default_confidence = "High",
       description = "Envoy proxy downstream/upstream TLS configuration allows obsolete protocols or RSA key exchange.",
       remediation = "Set tls_minimum_protocol_version to TLSv1_3 or TLSv1_2 and restrict cipher_suites to ECDHE/PQC.",
-      vim_pattern = "\\v\\c(?:tls_minimum_protocol_version\\s*:\\s*TLSv1_[01]|cipher_suites\\s*:\\s*\\[[^\\]]*(?:RSA|3DES|RC4))",
+      vim_pattern = "\\v\\c%(tls_minimum_protocol_version\\s*:\\s*TLSv1_[01]|cipher_suites\\s*:\\s*\\[[^\\]]*%(RSA|3DES|RC4))",
       raw_pattern = "(?i)(?:tls_minimum_protocol_version\\s*:\\s*TLSv1_[01]|cipher_suites\\s*:\\s*\\[[^\\]]*(?:RSA|3DES|RC4))",
       tags = { "envoy", "proxy", "cloud-native" }
     },
@@ -1366,7 +1366,7 @@ M.rules = {
       default_confidence = "High",
       description = "HAProxy bind options or Traefik TLS options explicitly enable TLS 1.0 or 1.1.",
       remediation = "Specify ssl-min-ver TLSv1.2 or TLSv1.3 in HAProxy / Traefik configuration.",
-      vim_pattern = "\\v\\c(?:bind\\s+[^\\n]*(<|>)ssl(<|>)[^\\n]*(?:tlsv10|tlsv11)|minversion\\s*:\\s*versiontls1[01])",
+      vim_pattern = "\\v\\c%(bind\\s+[^\\n]*(<|>)ssl(<|>)[^\\n]*%(tlsv10|tlsv11)|minversion\\s*:\\s*versiontls1[01])",
       raw_pattern = "(?i)(?:bind\\s+[^\\n]*\\bssl\\b[^\\n]*(?:tlsv10|tlsv11)|minversion\\s*:\\s*versiontls1[01])",
       tags = { "haproxy", "traefik", "reverse-proxy" }
     },
@@ -1379,7 +1379,7 @@ M.rules = {
       default_confidence = "High",
       description = "OpenSSL configuration (openssl.cnf) defines a weak CipherString with SECLEVEL <= 1 or obsolete ciphers.",
       remediation = "Set `CipherString = DEFAULT@SECLEVEL=2` or higher, and configure modern post-quantum hybrid key exchange groups.",
-      vim_pattern = "\\v\\cCipherString\\s*=\\s*DEFAULT@SECLEVEL=[01](<|>)|CipherString\\s*=\\s*[^;\\n]*(?:RC4|3DES|DES|EXPORT|NULL)>",
+      vim_pattern = "\\v\\cCipherString\\s*\\=\\s*DEFAULT\\@SECLEVEL\\=[01]>|CipherString\\s*\\=\\s*[^;\\n]*%(RC4|3DES|DES|EXPORT|NULL)>",
       raw_pattern = "(?i)CipherString\\s*=\\s*DEFAULT@SECLEVEL=[01]\\b|CipherString\\s*=\\s*[^;\\n]*(?:RC4|3DES|DES|EXPORT|NULL)\\b",
       tags = { "openssl", "config", "ciphers", "seclevel" }
     },
@@ -1392,7 +1392,7 @@ M.rules = {
       default_confidence = "High",
       description = "OpenSSL configuration permits obsolete SSLv3 or TLS 1.0/1.1 protocols.",
       remediation = "Set `MinProtocol = TLSv1.2` or `MinProtocol = TLSv1.3` in openssl.cnf.",
-      vim_pattern = "\\v\\cMinProtocol\\s*=\\s*(?:TLSv1(?:\\.0|\\.1)?|SSLv[23])>",
+      vim_pattern = "\\v\\cMinProtocol\\s*\\=\\s*%(TLSv1%(\\.0|\\.1)?|SSLv[23])>",
       raw_pattern = "(?i)MinProtocol\\s*=\\s*(?:TLSv1(?:\\.0|\\.1)?|SSLv[23])\\b",
       tags = { "openssl", "config", "protocol", "minprotocol" }
     },
@@ -1405,7 +1405,7 @@ M.rules = {
       default_confidence = "High",
       description = "OpenSSL configuration sets default_md to broken hash algorithms (MD5 or SHA-1).",
       remediation = "Set `default_md = sha256` or `default_md = sha384` in openssl.cnf.",
-      vim_pattern = "\\v\\cdefault_md\\s*=\\s*(?:md5|sha1)>",
+      vim_pattern = "\\v\\cdefault_md\\s*\\=\\s*%(md5|sha1)>",
       raw_pattern = "(?i)default_md\\s*=\\s*(?:md5|sha1)\\b",
       tags = { "openssl", "config", "hash", "default_md" }
     },
@@ -1418,8 +1418,8 @@ M.rules = {
       default_confidence = "High",
       description = "Java security configuration (java.security) explicitly references legacy algorithms in disabled settings.",
       remediation = "Ensure `jdk.tls.disabledAlgorithms` disables SSLv3, TLSv1, TLSv1.1, RC4, DES, MD5withRSA, and DH keySize < 2048.",
-      vim_pattern = "\\v\\cjdk\\.(?:tls|certpath)\\.disabledAlgorithms\\s*=\\s*[^;\\n]*<(?:TLSv1(?:\\.0|\\.1)?|MD5|RC4)>",
-      raw_pattern = "(?i)jdk\\.(?:tls|certpath)\\.disabledAlgorithms\\s*=\\s*[^;\\n]*\\b(?:TLSv1(?:\\.0|\\.1)?|MD5|RC4)\\b",
+      vim_pattern = "\\v\\cjdk\\.%(tls|certpath)\\.disabledAlgorithms\\s*\\=\\s*[^;\\n]*%(TLSv1%(\\.[01])?%([^.0-9]|$)|<MD5>|<RC4>)",
+      raw_pattern = "(?i)jdk\\.(?:tls|certpath)\\.disabledAlgorithms\\s*=\\s*[^;\\n]*(?:TLSv1(?:\\.[01])?(?:[^.0-9]|$)|\\bMD5\\b|\\bRC4\\b)",
       tags = { "java", "security", "config", "disabled-algorithms" }
     },
     {
@@ -1431,7 +1431,7 @@ M.rules = {
       default_confidence = "High",
       description = "X.509 Certificate detected. Classical public key infrastructure (RSA/ECDSA) certificates require migration to ML-DSA/Falcon.",
       remediation = "Audit certificate key algorithm and signature. Plan transition to post-quantum certificates (RFC 9700 / X.509 ML-DSA).",
-      vim_pattern = "\\v\\C-----BEGIN (?:X509 |TRUSTED )?CERTIFICATE-----",
+      vim_pattern = "\\v\\C-----BEGIN %(X509 |TRUSTED )?CERTIFICATE-----",
       raw_pattern = "-----BEGIN (?:X509 |TRUSTED )?CERTIFICATE-----",
       tags = { "x509", "certificate", "pki" }
     },
@@ -1502,15 +1502,15 @@ M.rules = {
     },
     {
       id = "PQC-KEY-PKCS8-001",
-      name = "PKCS#8 Private Key Container",
+      name = "Encrypted PKCS#8 Private Key Container",
       category = "Certificates & Keys",
-      severity = "HIGH",
-      quantum_risk = "Unknown",
+      severity = "MEDIUM",
+      quantum_risk = "Partial",
       default_confidence = "High",
-      description = "PKCS#8 private key structure detected.",
+      description = "Encrypted PKCS#8 private key block detected.",
       remediation = "Verify underlying algorithm is post-quantum safe or hybrid. Ensure encryption at rest.",
-      vim_pattern = "\\v\\C-----BEGIN (?:ENCRYPTED )?PRIVATE KEY-----",
-      raw_pattern = "-----BEGIN (?:ENCRYPTED )?PRIVATE KEY-----",
+      vim_pattern = "\\v\\C-----BEGIN ENCRYPTED PRIVATE KEY-----",
+      raw_pattern = "-----BEGIN ENCRYPTED PRIVATE KEY-----",
       tags = { "pkcs8", "private-key" }
     },
     {
@@ -1522,7 +1522,7 @@ M.rules = {
       default_confidence = "High",
       description = "Active AWS access key ID detected in source code or configuration.",
       remediation = "Revoke credential immediately. Use IAM roles, AWS Secrets Manager, or environment variables.",
-      vim_pattern = "\\v\\C<(?:AKIA|ABIA|ACCA|ASIA)[0-9A-Z]{16}>",
+      vim_pattern = "\\v\\C<%(AKIA|ABIA|ACCA|ASIA)[0-9A-Z]{16}>",
       raw_pattern = "\\b(?:AKIA|ABIA|ACCA|ASIA)[0-9A-Z]{16}\\b",
       tags = { "aws", "secrets", "cwe-798" }
     },
@@ -1535,7 +1535,7 @@ M.rules = {
       default_confidence = "High",
       description = "Hardcoded secret or private key assigned in code or configuration file.",
       remediation = "Remove hardcoded credentials from source code. Load secrets dynamically from a KMS or secret store.",
-      vim_pattern = "\\v\\c(?:api[_-]?key|secret[_-]?key|private[_-]?key|jwt[_-]?secret|encryption[_-]?key)\\s*[:=]\\s*['\"][a-zA-Z0-9_\\-\\.]{16,}['\"]",
+      vim_pattern = "\\v\\c%(api[_-]?key|secret[_-]?key|private[_-]?key|jwt[_-]?secret|encryption[_-]?key)\\s*[:=]\\s*['\"][a-zA-Z0-9_\\-\\.]{16,}['\"]",
       raw_pattern = "(?i)(?:api[_-]?key|secret[_-]?key|private[_-]?key|jwt[_-]?secret|encryption[_-]?key)\\s*[:=]\\s*['\"][a-zA-Z0-9_\\-\\.]{16,}['\"]",
       tags = { "secrets", "credentials", "cwe-798" }
     },
@@ -1561,7 +1561,7 @@ M.rules = {
       default_confidence = "High",
       description = "Active GitHub Personal Access Token detected in repository.",
       remediation = "Revoke token immediately in GitHub Settings -> Developer settings -> Personal access tokens.",
-      vim_pattern = "\\v\\C<(?:ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82})>",
+      vim_pattern = "\\v\\C<%(ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82})>",
       raw_pattern = "\\b(?:ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82})\\b",
       tags = { "github", "token", "secrets", "cwe-798" }
     },
@@ -1574,7 +1574,7 @@ M.rules = {
       default_confidence = "High",
       description = "Environment variable NODE_TLS_REJECT_UNAUTHORIZED is set to 0, globally disabling TLS certificate verification in Node.js.",
       remediation = "Remove NODE_TLS_REJECT_UNAUTHORIZED=0. Always enforce strict TLS certificate validation in all environments.",
-      vim_pattern = "\\v\\CNODE_TLS_REJECT_UNAUTHORIZED\\s*=\\s*['\"]?0['\"]?",
+      vim_pattern = "\\v\\CNODE_TLS_REJECT_UNAUTHORIZED\\s*\\=\\s*['\"]?0['\"]?",
       raw_pattern = "NODE_TLS_REJECT_UNAUTHORIZED\\s*=\\s*['\"]?0['\"]?",
       tags = { "tls", "mitm", "certificate", "cwe-295" }
     },
@@ -1600,7 +1600,7 @@ M.rules = {
       default_confidence = "High",
       description = "Python HTTP request disables SSL/TLS certificate verification (verify=False), allowing Man-in-the-Middle attacks.",
       remediation = "Remove verify=False or supply path to trusted CA certificate bundle (verify='/path/to/cacert.pem').",
-      vim_pattern = "\\v\\C<verify\\s*=\\s*False>",
+      vim_pattern = "\\v\\C<verify\\s*\\=\\s*False>",
       raw_pattern = "\\bverify\\s*=\\s*False\\b",
       tags = { "python", "requests", "tls", "mitm", "cwe-295" }
     },
@@ -1639,7 +1639,7 @@ M.rules = {
       default_confidence = "High",
       description = "curl command executed with --insecure or -k flag, bypassing SSL/TLS certificate validation.",
       remediation = "Remove --insecure/-k and install necessary root CA certificates into the system trust store.",
-      vim_pattern = "\\v\\C<curl\\s+[^;\\n]*(-k(<|>)|--insecure(<|>))",
+      vim_pattern = "\\v\\C<curl\\s+[^;\\n]*(-k>|--insecure>)",
       raw_pattern = "\\bcurl\\s+[^;\\n]*(-k\\b|--insecure\\b)",
       tags = { "curl", "tls", "mitm", "cwe-295" }
     },
@@ -1652,7 +1652,7 @@ M.rules = {
       default_confidence = "High",
       description = "Electronic Codebook (ECB) mode of operation detected. Lacks diffusion and leaks plaintext patterns.",
       remediation = "Migrate to authenticated encryption with associated data (AEAD) mode such as AES-256-GCM or ChaCha20-Poly1305.",
-      vim_pattern = "\\v\\C(?:/(?:ECB|Electronic\\s*Codebook)|(?:CipherMode|AES|DES)\\.ECB|MODE_ECB)",
+      vim_pattern = "\\v\\C%(/%(ECB|Electronic\\s*Codebook)|%(CipherMode|AES|DES)\\.ECB|MODE_ECB)",
       raw_pattern = "(?:/(?:ECB|Electronic\\s*Codebook)|(?:CipherMode|AES|DES)\\.ECB|MODE_ECB)",
       tags = { "ecb", "symmetric", "cwe-327" }
     },
@@ -1665,7 +1665,7 @@ M.rules = {
       default_confidence = "Medium",
       description = "CBC mode with PKCS5/PKCS7 padding is susceptible to padding oracle attacks if authentication (MAC) is missing.",
       remediation = "Migrate to authenticated encryption (AES-256-GCM) to ensure both confidentiality and integrity.",
-      vim_pattern = "\\v\\C(?:/(?:CBC)/PKCS[57]Padding|MODE_CBC.*PKCS[57])",
+      vim_pattern = "\\v\\C%(/%(CBC)/PKCS[57]Padding|MODE_CBC.*PKCS[57])",
       raw_pattern = "(?:/(?:CBC)/PKCS[57]Padding|MODE_CBC.*PKCS[57])",
       tags = { "cbc", "padding-oracle", "cwe-327" }
     },
@@ -1704,7 +1704,7 @@ M.rules = {
       default_confidence = "High",
       description = "NIST FIPS 203 standardized Module-Lattice-Based Key-Encapsulation Mechanism (ML-KEM) library active.",
       remediation = "NIST Post-Quantum standard primitive active. Maintain dependency updates.",
-      vim_pattern = "\\v\\c<(fips203|ml-kem|pqcrypto-kyber|noble-post-quantum|@noble/post-quantum)>",
+      vim_pattern = "\\v\\c<(fips203|ml-kem|pqcrypto-kyber|noble-post-quantum|\\@noble/post-quantum)>",
       raw_pattern = "(?i)\\b(fips203|ml-kem|pqcrypto-kyber|noble-post-quantum|@noble/post-quantum)\\b",
       tags = { "pqc", "ml-kem", "fips-203", "post-quantum" }
     },
@@ -1739,12 +1739,12 @@ M.rules = {
       name = "KyberSlash 1 & 2 Secret Division Timing Leak (CVE-2024-56145 / CVE-2024-56146)",
       category = "Real-World Cryptographic CVEs",
       severity = "CRITICAL",
-      quantum_risk = "Safe",
+      quantum_risk = "Vulnerable",
       default_confidence = "High",
       description = "Secret-dependent integer division in ML-KEM/Kyber reference decapsulation leaking private key bits (CVE-2024-56145/CVE-2024-56146).",
       remediation = "Upgrade ML-KEM / Kyber implementations to patched constant-time releases (e.g. liboqs >= 0.9.2, PQClean >= Jan 2024, or FIPS 203 compliant constant-time code).",
-      vim_pattern = "\\v\\c(?:(<|>)kyberslash(<|>)|poly_frommsg\\s*\\([^)]*\\/|(<|>)liboqs\\s*<\\s*0\\.9\\.2|(<|>)pqclean_kyber.*division(<|>))",
-      raw_pattern = "(?i)(?:\\bkyberslash\\b|poly_frommsg\\s*\\([^)]*\\/|\\bliboqs\\s*<\\s*0\\.9\\.2|\\bpqclean_kyber.*division\\b)",
+      vim_pattern = "\\v\\c%(<kyberslash>|poly_frommsg\\s*\\([^)]*[^*\\/]\\s*\\/%([^*]|$)|<liboqs\\s*<\\s*0\\.9\\.2|<pqclean_kyber.*division>)",
+      raw_pattern = "(?i)(?:\\bkyberslash\\b|poly_frommsg\\s*\\([^)]*[^*\\/]\\s*\\/(?:[^*]|$)|\\bliboqs\\s*<\\s*0\\.9\\.2|\\bpqclean_kyber.*division\\b)",
       tags = { "cve-2024-56145", "cve-2024-56146", "kyberslash", "timing-attack", "side-channel", "pqc", "ml-kem" }
     },
     {
@@ -1782,7 +1782,7 @@ M.rules = {
       default_confidence = "High",
       description = "RSA PKCS#1 v1.5 padding timing differences re-enabling Bleichenbacher plaintext recovery (CVE-2023-46809, Marvin Attack).",
       remediation = "Migrate to RSA-OAEP with SHA-256 for classical encryption, or transition directly to ML-KEM (FIPS 203) for post-quantum forward secrecy.",
-      vim_pattern = "\\v\\c(?:(<|>)rsa\\.DecryptPKCS1v15(<|>)|(<|>)RSA_PKCS1_PADDING(<|>)|(<|>)RSA/ECB/PKCS1Padding(<|>)|Cipher\\.getInstance\\([\"']RSA/ECB/PKCS1Padding[\"']\\)|openssl_private_decrypt.*OPENSSL_PKCS1_PADDING)",
+      vim_pattern = "\\v\\c%(<rsa\\.DecryptPKCS1v15>|<RSA_PKCS1_PADDING>|<RSA/ECB/PKCS1Padding>|Cipher\\.getInstance\\([\"']RSA/ECB/PKCS1Padding[\"']\\)|openssl_private_decrypt.*OPENSSL_PKCS1_PADDING)",
       raw_pattern = "(?i)(?:\\brsa\\.DecryptPKCS1v15\\b|\\bRSA_PKCS1_PADDING\\b|\\bRSA/ECB/PKCS1Padding\\b|Cipher\\.getInstance\\([\"']RSA/ECB/PKCS1Padding[\"']\\)|openssl_private_decrypt.*OPENSSL_PKCS1_PADDING)",
       tags = { "cve-2023-46809", "marvin", "bleichenbacher", "padding-oracle", "timing-attack", "rsa" }
     },
@@ -1808,7 +1808,7 @@ M.rules = {
       default_confidence = "High",
       description = "Birthday attacks against 64-bit block ciphers (3DES, Blowfish) in CBC mode leaking session plaintext (CVE-2016-2183, Sweet32).",
       remediation = "Disable 3DES and Blowfish cipher suites. Upgrade to 128-bit or 256-bit block ciphers in AEAD mode (AES-256-GCM, ChaCha20-Poly1305).",
-      vim_pattern = "\\v\\c(?:(<|>)DES-CBC3-SHA(<|>)|(<|>)EDH-RSA-DES-CBC3-SHA(<|>)|(<|>)ECDHE-RSA-DES-CBC3-SHA(<|>)|(<|>)3DES-EDE(<|>)|(<|>)Blowfish-CBC(<|>)|cipher\\s*=\\s*['\"]?DES-EDE3-CBC['\"]?)",
+      vim_pattern = "\\v\\c%(<DES-CBC3-SHA>|<EDH-RSA-DES-CBC3-SHA>|<ECDHE-RSA-DES-CBC3-SHA>|<3DES-EDE>|<Blowfish-CBC>|cipher\\s*\\=\\s*['\"]?DES-EDE3-CBC['\"]?)",
       raw_pattern = "(?i)(?:\\bDES-CBC3-SHA\\b|\\bEDH-RSA-DES-CBC3-SHA\\b|\\bECDHE-RSA-DES-CBC3-SHA\\b|\\b3DES-EDE\\b|\\bBlowfish-CBC\\b|cipher\\s*=\\s*['\"]?DES-EDE3-CBC['\"]?)",
       tags = { "cve-2016-2183", "cve-2016-6329", "sweet32", "3des", "blowfish", "collision" }
     },
@@ -1821,7 +1821,7 @@ M.rules = {
       default_confidence = "High",
       description = "Cross-protocol Bleichenbacher attack leveraging shared RSA private keys with obsolete SSLv2 servers (CVE-2016-0800, DROWN).",
       remediation = "Completely disable SSLv2 protocol across all servers and firewalls. Ensure private keys are never reused on legacy endpoints.",
-      vim_pattern = "\\v\\c(?:(<|>)SSLv2_method(<|>)|(<|>)SSLv2_server_method(<|>)|SSLv23_method.*SSL_OP_NO_SSLv2|ssl_protocols.*SSLv2|Protocols\\s*\\+?SSLv2)",
+      vim_pattern = "\\v\\c%(<SSLv2_method>|<SSLv2_server_method>|SSLv23_method.*SSL_OP_NO_SSLv2|ssl_protocols.*SSLv2|Protocols\\s*\\+?SSLv2)",
       raw_pattern = "(?i)(?:\\bSSLv2_method\\b|\\bSSLv2_server_method\\b|SSLv23_method.*SSL_OP_NO_SSLv2|ssl_protocols.*SSLv2|Protocols\\s*\\+?SSLv2)",
       tags = { "cve-2016-0800", "drown", "sslv2", "cross-protocol", "rsa" }
     },
@@ -1834,7 +1834,7 @@ M.rules = {
       default_confidence = "High",
       description = "Export-grade 512-bit Diffie-Hellman parameters precomputation and downgrade attack (CVE-2015-4000, Logjam).",
       remediation = "Disable all export cipher suites. Require minimum 2048-bit Diffie-Hellman parameters or switch to ECDHE / ML-KEM-768.",
-      vim_pattern = "\\v\\c(?:(<|>)EXP-EDH-RSA-DES-CBC-SHA(<|>)|(<|>)EXP-EDH-DSS-DES-CBC-SHA(<|>)|(<|>)DHE_EXPORT(<|>)|ssl_ciphers.*EXPORT|SSLCipherSuite.*EXPORT)",
+      vim_pattern = "\\v\\c%(<EXP-EDH-RSA-DES-CBC-SHA>|<EXP-EDH-DSS-DES-CBC-SHA>|<DHE_EXPORT>|ssl_ciphers.*EXPORT|SSLCipherSuite.*EXPORT)",
       raw_pattern = "(?i)(?:\\bEXP-EDH-RSA-DES-CBC-SHA\\b|\\bEXP-EDH-DSS-DES-CBC-SHA\\b|\\bDHE_EXPORT\\b|ssl_ciphers.*EXPORT|SSLCipherSuite.*EXPORT)",
       tags = { "cve-2015-4000", "logjam", "dhe-export", "dh-downgrade" }
     },
@@ -1847,7 +1847,7 @@ M.rules = {
       default_confidence = "High",
       description = "MD5/SHA-1 transcript collision attacks on TLS 1.2 client certificate authentication and ServerKeyExchange (CVE-2015-7575, SLOTH).",
       remediation = "Disable MD5 and SHA-1 signature algorithms in TLS configurations. Enforce SHA-256, SHA-384, or post-quantum signatures (ML-DSA).",
-      vim_pattern = "\\v\\c(?:(<|>)MD5_WITH_RSA_ENCRYPTION(<|>)|(<|>)RSA_PKCS1_MD5(<|>)|(<|>)md5WithRSAEncryption(<|>)|SignatureAndHashAlgorithm\\s*=\\s*\\{\\s*HashAlgorithm\\.md5|SignatureAlgorithms.*md5)",
+      vim_pattern = "\\v\\c%(<MD5_WITH_RSA_ENCRYPTION>|<RSA_PKCS1_MD5>|<md5WithRSAEncryption>|SignatureAndHashAlgorithm\\s*\\=\\s*\\{\\s*HashAlgorithm\\.md5|SignatureAlgorithms.*md5)",
       raw_pattern = "(?i)(?:\\bMD5_WITH_RSA_ENCRYPTION\\b|\\bRSA_PKCS1_MD5\\b|\\bmd5WithRSAEncryption\\b|SignatureAndHashAlgorithm\\s*=\\s*\\{\\s*HashAlgorithm\\.md5|SignatureAlgorithms.*md5)",
       tags = { "cve-2015-7575", "sloth", "md5-tls", "hash-collision" }
     },
@@ -1873,7 +1873,7 @@ M.rules = {
       default_confidence = "High",
       description = "Arbitrary explicit elliptic curve parameters enabling generator G' manipulation and CA certificate spoofing (CVE-2020-0601, CurveBall).",
       remediation = "Reject explicit EC parameters. Enforce standard named curves (secp256r1, secp384r1) and validate generator point order.",
-      vim_pattern = "\\v\\c(?:(<|>)specifiedCurve(<|>)|ECParameters\\(explicit\\)|ASN1_SEQUENCE_OF_EC_PARAMETERS|curve_type\\s*=\\s*['\"]?explicit['\"]?)",
+      vim_pattern = "\\v\\c%(<specifiedCurve>|ECParameters\\(explicit\\)|ASN1_SEQUENCE_OF_EC_PARAMETERS|curve_type\\s*\\=\\s*['\"]?explicit['\"]?)",
       raw_pattern = "(?i)(?:\\bspecifiedCurve\\b|ECParameters\\(explicit\\)|ASN1_SEQUENCE_OF_EC_PARAMETERS|curve_type\\s*=\\s*['\"]?explicit['\"]?)",
       tags = { "cve-2020-0601", "curveball", "explicit-ec-params", "spoofing" }
     },
@@ -1886,7 +1886,7 @@ M.rules = {
       default_confidence = "High",
       description = "Missing bounds check in TLS Heartbeat extension leaking up to 64KB private memory per payload (CVE-2014-0160, Heartbleed).",
       remediation = "Upgrade OpenSSL to 1.0.1g+ or modern OpenSSL 3.0+ / Rustls, or compile with -DOPENSSL_NO_HEARTBEATS.",
-      vim_pattern = "\\v\\c(?:(<|>)openssl\\s*(?:==|:)?\\s*1\\.0\\.1[a-f](<|>)|(<|>)OPENSSL_1_0_1[A-F](<|>)|(<|>)libssl\\.so\\.1\\.0\\.1(<|>))",
+      vim_pattern = "\\v\\c%(<openssl\\s*%(\\=\\=|:)?\\s*1\\.0\\.1[a-f]>|<OPENSSL_1_0_1[A-F]>|<libssl\\.so\\.1\\.0\\.1>)",
       raw_pattern = "(?i)(?:\\bopenssl\\s*(?:==|:)?\\s*1\\.0\\.1[a-f]\\b|\\bOPENSSL_1_0_1[A-F]\\b|\\blibssl\\.so\\.1\\.0\\.1\\b)",
       tags = { "cve-2014-0160", "heartbleed", "openssl", "memory-leak" }
     },
@@ -1912,7 +1912,7 @@ M.rules = {
       default_confidence = "High",
       description = "Repeated or deterministic nonce failure in DSA/ECDSA signatures allowing instantaneous algebraic private key extraction (Sony PS3 flaw).",
       remediation = "Always generate cryptographically uniform unique random nonces via CSPRNG or enforce deterministic RFC 6979 HMAC nonce generation.",
-      vim_pattern = "\\v\\c(?:sign_with_k\\s*\\(|k\\s*=\\s*['\"][0-9a-fA-F]{32,}['\"]|k\\s*=\\s*(?:12345|0x12345|1337)>|fixed_nonce\\s*=\\s*true)",
+      vim_pattern = "\\v\\c%(sign_with_k\\s*\\(|k\\s*\\=\\s*['\"][0-9a-fA-F]{32,}['\"]|k\\s*\\=\\s*%(12345|0x12345|1337)>|fixed_nonce\\s*\\=\\s*true)",
       raw_pattern = "(?i)(?:sign_with_k\\s*\\(|k\\s*=\\s*['\"][0-9a-fA-F]{32,}['\"]|k\\s*=\\s*(?:12345|0x12345|1337)\\b|fixed_nonce\\s*=\\s*true)",
       tags = { "nonce-reuse", "rfc-6979", "fail0verflow", "key-recovery", "ecdsa" }
     },
@@ -1938,7 +1938,7 @@ M.rules = {
       default_confidence = "High",
       description = "SSH channel vulnerability allowing MiTM sequence manipulation to strip extension negotiation and downgrade algorithms before post-quantum key exchange (CVE-2023-48795, Terrapin).",
       remediation = "Enable Strict KEX extension (kex-strict-c-v00@openssh.com and kex-strict-s-v00@openssh.com) and update OpenSSH to >= 9.6.",
-      vim_pattern = "\\v\\c<(chacha20-poly1305@openssh\\.com|hmac-sha2-512-etm@openssh\\.com|hmac-sha2-256-etm@openssh\\.com)>",
+      vim_pattern = "\\v\\c<(chacha20-poly1305\\@openssh\\.com|hmac-sha2-512-etm\\@openssh\\.com|hmac-sha2-256-etm\\@openssh\\.com)>",
       raw_pattern = "(?i)\\b(chacha20-poly1305@openssh\\.com|hmac-sha2-512-etm@openssh\\.com|hmac-sha2-256-etm@openssh\\.com)\\b",
       tags = { "cve-2023-48795", "terrapin", "ssh", "mitm", "strict-kex" }
     },
@@ -1973,7 +1973,7 @@ M.rules = {
       name = "Falcon (FN-DSA) IEEE 754 Floating-Point Side-Channel Timing Leak",
       category = "Quantum Vulnerability Research",
       severity = "HIGH",
-      quantum_risk = "Safe",
+      quantum_risk = "Vulnerable",
       default_confidence = "High",
       description = "Native hardware floating-point operations in Falcon lattice sampler leaking secret polynomial coefficients via microarchitectural timing differences.",
       remediation = "Use Karney constant-time emulation or constant-time fixed-point integer arithmetic for Falcon / FN-DSA (NIST FIPS 206) signature generation.",
@@ -1990,7 +1990,7 @@ M.rules = {
       default_confidence = "Medium",
       description = "Classical-only ephemeral key exchange without post-quantum hybrid KEM (ML-KEM-768). Traffic is vulnerable to passive recording for retrospective decryption by future quantum computers (HNDL).",
       remediation = "Configure hybrid post-quantum key exchange: X25519MLKEM768 (TLS group 0x11ec / 4588) or SecP256r1MLKEM768 in TLS and SSH servers.",
-      vim_pattern = "\\v\\c<(ECDHE-ECDSA-AES128-GCM-SHA256|ECDHE-RSA-AES128-GCM-SHA256|curve25519-sha256@libssh\\.org|ecdh-sha2-nistp256)>",
+      vim_pattern = "\\v\\c<(ECDHE-ECDSA-AES128-GCM-SHA256|ECDHE-RSA-AES128-GCM-SHA256|curve25519-sha256\\@libssh\\.org|ecdh-sha2-nistp256)>",
       raw_pattern = "(?i)\\b(ECDHE-ECDSA-AES128-GCM-SHA256|ECDHE-RSA-AES128-GCM-SHA256|curve25519-sha256@libssh\\.org|ecdh-sha2-nistp256)\\b",
       tags = { "hndl", "harvest-now-decrypt-later", "hybrid-kem", "x25519mlkem768", "forward-secrecy" }
     },
@@ -2003,7 +2003,7 @@ M.rules = {
       default_confidence = "High",
       description = "Missing zero checks for ECDSA signature parameters (r=0, s=0) allowing arbitrary signature forgery for any message (CVE-2022-21449, Psychic Signatures).",
       remediation = "Verify that signature parameters r and s are strictly non-zero and in the range [1, n-1]. Upgrade Java to 15.0.7, 17.0.3, 18.0.1 or higher.",
-      vim_pattern = "\\v\\c(?:Signature\\.getInstance\\([\"']SHA256withECDSA[\"']\\)|ecdsa\\.Verify\\(.*,\\s*0,\\s*0\\)|r\\.signum\\(\\)\\s*==\\s*0|s\\.signum\\(\\)\\s*==\\s*0)",
+      vim_pattern = "\\v\\c%(Signature\\.getInstance\\([\"']SHA256withECDSA[\"']\\)|ecdsa\\.Verify\\(.*,\\s*0,\\s*0\\)|r\\.signum\\(\\)\\s*\\=\\=\\s*0|s\\.signum\\(\\)\\s*\\=\\=\\s*0)",
       raw_pattern = "(?i)(?:Signature\\.getInstance\\([\"']SHA256withECDSA[\"']\\)|ecdsa\\.Verify\\(.*,\\s*0,\\s*0\\)|r\\.signum\\(\\)\\s*==\\s*0|s\\.signum\\(\\)\\s*==\\s*0)",
       tags = { "cve-2022-21449", "psychic-signatures", "ecdsa-bypass", "java", "forgery" }
     },
@@ -2016,7 +2016,7 @@ M.rules = {
       default_confidence = "High",
       description = "Malformed non-prime modulus in elliptic curve certificate triggering an infinite loop in modular square root calculation (CVE-2022-0778).",
       remediation = "Upgrade OpenSSL to 1.1.1n, 3.0.2 or higher. Ensure certificate validation explicitly validates curve prime order.",
-      vim_pattern = "\\v\\c(?:(<|>)BN_mod_sqrt(<|>)|openssl\\s*(?:==|:)?\\s*(?:1\\.0\\.2|1\\.1\\.1[a-m]|3\\.0\\.[01])>)",
+      vim_pattern = "\\v\\c%(<BN_mod_sqrt>|openssl\\s*%(\\=\\=|:)?\\s*%(1\\.0\\.2|1\\.1\\.1[a-m]|3\\.0\\.[01])>)",
       raw_pattern = "(?i)(?:\\bBN_mod_sqrt\\b|openssl\\s*(?:==|:)?\\s*(?:1\\.0\\.2|1\\.1\\.1[a-m]|3\\.0\\.[01])\\b)",
       tags = { "cve-2022-0778", "openssl", "dos", "infinite-loop", "bn_mod_sqrt" }
     },
@@ -2029,7 +2029,7 @@ M.rules = {
       default_confidence = "High",
       description = "Upstream supply-chain backdoor in liblzma / XZ Utils intercepting OpenSSH RSA_public_decrypt IFUNC resolution (CVE-2024-3094).",
       remediation = "Downgrade or upgrade XZ Utils to a known clean version (5.4.x or >= 5.6.2). Audit shared library IFUNC dependencies.",
-      vim_pattern = "\\v\\c(?:(<|>)liblzma\\.(?:so|5\\.6\\.[01])>|(<|>)xz-(?:5\\.6\\.0|5\\.6\\.1)>|_get_cpuid.*lzma_alloc)",
+      vim_pattern = "\\v\\c%(<liblzma\\.%(so|5\\.6\\.[01])>|<xz-%(5\\.6\\.0|5\\.6\\.1)>|_get_cpuid.*lzma_alloc)",
       raw_pattern = "(?i)(?:\\bliblzma\\.(?:so|5\\.6\\.[01])\\b|\\bxz-(?:5\\.6\\.0|5\\.6\\.1)\\b|_get_cpuid.*lzma_alloc)",
       tags = { "cve-2024-3094", "xz-backdoor", "supply-chain", "ssh", "ifunc" }
     },
@@ -2038,11 +2038,11 @@ M.rules = {
       name = "PQC Chosen-Ciphertext Oracle Explicit Rejection Flaw (FIPS 203 Section 7)",
       category = "Bleeding-Edge Cryptographic Research",
       severity = "HIGH",
-      quantum_risk = "Safe",
+      quantum_risk = "Vulnerable",
       default_confidence = "Medium",
       description = "Explicit rejection on invalid ciphertext during ML-KEM/Kyber decapsulation creates a 1-bit chosen-ciphertext oracle leaking secret lattice vectors.",
       remediation = "Enforce implicit rejection per NIST FIPS 203 Section 7: return pseudorandom key K = SHAKE256(z || c) when re-encryption check c != c' fails.",
-      vim_pattern = "\\v\\c(?:throw\\s+new\\s+.*DecapsulationException|return\\s+Err\\(.*DecapFailed|if\\s*\\(c\\s*!=\\s*c_prime\\)\\s*return\\s*false)",
+      vim_pattern = "\\v\\c%(throw\\s+new\\s+.*DecapsulationException|return\\s+Err\\(.*DecapFailed|if\\s*\\(c\\s*!\\=\\s*c_prime\\)\\s*return\\s*false)",
       raw_pattern = "(?i)(?:throw\\s+new\\s+.*DecapsulationException|return\\s+Err\\(.*DecapFailed|if\\s*\\(c\\s*!=\\s*c_prime\\)\\s*return\\s*false)",
       tags = { "fips-203", "implicit-rejection", "fujisaki-okamoto", "chosen-ciphertext", "pqc" }
     },
@@ -2055,7 +2055,7 @@ M.rules = {
       default_confidence = "High",
       description = "Missing transcript binding in hybrid key exchange allowing active network adversaries to strip post-quantum shares without handshake failure.",
       remediation = "Enforce strict hybrid transcript hashing where shared secret SS = KDF(SS_classical || SS_pqc). Disallow unauthenticated downgrade fallbacks.",
-      vim_pattern = "\\v\\c(?:(<|>)hybrid_kex_fallback_to_classical(<|>)|(<|>)allow_classical_downgrade\\s*=\\s*true(<|>)|(<|>)ignore_pqc_extension(<|>))",
+      vim_pattern = "\\v\\c%(<hybrid_kex_fallback_to_classical>|<allow_classical_downgrade\\s*\\=\\s*true>|<ignore_pqc_extension>)",
       raw_pattern = "(?i)(?:\\bhybrid_kex_fallback_to_classical\\b|\\ballow_classical_downgrade\\s*=\\s*true\\b|\\bignore_pqc_extension\\b)",
       tags = { "hybrid-kem", "downcheck", "downgrade-attack", "transcript-binding", "tls1.3" }
     },
@@ -2068,7 +2068,7 @@ M.rules = {
       default_confidence = "High",
       description = "All-zero static initialization vector in AES-CFB8 mode in Microsoft Netlogon protocol enabling domain controller takeover (CVE-2020-1472, ZeroLogon).",
       remediation = "Enforce secure RPC with randomized session keys and disable legacy unauthenticated Netlogon connections.",
-      vim_pattern = "\\v\\c(?:(<|>)ComputeNetlogonCredential(<|>)|(<|>)NetrServerAuthenticate(<|>)|aes_cfb8.*(?:0000000000000000|zeros\\(16\\)))",
+      vim_pattern = "\\v\\c%(<ComputeNetlogonCredential>|<NetrServerAuthenticate>|aes_cfb8.*%(0000000000000000|zeros\\(16\\)))",
       raw_pattern = "(?i)(?:\\bComputeNetlogonCredential\\b|\\bNetrServerAuthenticate\\b|aes_cfb8.*(?:0000000000000000|zeros\\(16\\)))",
       tags = { "cve-2020-1472", "zerologon", "aes-cfb8", "static-iv", "active-directory" }
     },
@@ -2081,7 +2081,7 @@ M.rules = {
       default_confidence = "High",
       description = "PuTTY versions 0.68-0.80 generated biased ECDSA P-521 nonces with first 9 bits set to zero, enabling full private key recovery from 60 SSH signatures (CVE-2024-31497).",
       remediation = "Upgrade PuTTY/Pageant to >= 0.81 immediately. Revoke all P-521 SSH keys loaded into affected versions and replace with ML-KEM/ML-DSA hybrid SSH keys (mlkem768x25519-sha512).",
-      vim_pattern = "\\v\\c(?:(<|>)putty(<|>).*(?:0\\.[6-7][0-9]|0\\.80)>|ecdsa-sha2-nistp521.*(?:putty|pageant)|deterministic_p521_nonce)",
+      vim_pattern = "\\v\\c%(<putty(<|>).*%(0\\.[6-7][0-9]|0\\.80)>|ecdsa-sha2-nistp521.*%(putty|pageant)|deterministic_p521_nonce)",
       raw_pattern = "(?i)(?:\\bputty\\b.*(?:0\\.[6-7][0-9]|0\\.80)\\b|ecdsa-sha2-nistp521.*(?:putty|pageant)|deterministic_p521_nonce)",
       tags = { "cve-2024-31497", "putty", "p521", "nonce-bias", "ssh", "lattice-attack" }
     },
@@ -2094,7 +2094,7 @@ M.rules = {
       default_confidence = "High",
       description = "Deterministic ML-DSA / Dilithium signing without fresh randomness (rnd = 0) is vulnerable to Differential Fault Analysis (DFA); a single bit flip during polynomial signing recovers private key vectors s1 and s2.",
       remediation = "Use randomized (hedged) ML-DSA signing per FIPS 204 Section 5.4: inject 32 bytes of cryptographically secure random entropy (rnd) into every signature generation.",
-      vim_pattern = "\\v\\c(?:dilithium_sign_deterministic(<|>)|mldsa_sign.*(?:deterministic\\s*:\\s*true|rnd\\s*=\\s*NULL|opt_rand.*zeros)|deterministic_signing\\s*=\\s*true)",
+      vim_pattern = "\\v\\c%(dilithium_sign_deterministic>|mldsa_sign.*%(deterministic\\s*:\\s*true|rnd\\s*\\=\\s*NULL|opt_rand.*zeros)|deterministic_signing\\s*\\=\\s*true)",
       raw_pattern = "(?i)(?:dilithium_sign_deterministic\\b|mldsa_sign.*(?:deterministic\\s*:\\s*true|rnd\\s*=\\s*NULL|opt_rand.*zeros)|deterministic_signing\\s*=\\s*true)",
       tags = { "fips-204", "ml-dsa", "dilithium", "dfa", "fault-injection", "deterministic-signing" }
     },
@@ -2107,7 +2107,7 @@ M.rules = {
       default_confidence = "High",
       description = "Passing a null or zero opt_rand buffer to SLH-DSA (SPHINCS+) eliminates hedged randomized hashing, opening the FORS tree signatures to multi-target second-preimage birthday attacks.",
       remediation = "Provide 32 bytes of secure random noise to `opt_rand` parameter in FIPS 205 SLH-DSA signing calls to safeguard FORS trees against multi-target cryptanalysis.",
-      vim_pattern = "\\v\\c(?:slh_dsa_sign.*(?:NULL|0x0|opt_rand\\s*=\\s*0)|SPHINCS_OPT_RAND_ZERO(<|>)|sphincs_sign.*opt_rand.*(?:zeros|None))",
+      vim_pattern = "\\v\\c%(slh_dsa_sign.*%(NULL|0x0|opt_rand\\s*\\=\\s*0)|SPHINCS_OPT_RAND_ZERO>|sphincs_sign.*opt_rand.*%(zeros|None))",
       raw_pattern = "(?i)(?:slh_dsa_sign.*(?:NULL|0x0|opt_rand\\s*=\\s*0)|SPHINCS_OPT_RAND_ZERO\\b|sphincs_sign.*opt_rand.*(?:zeros|None))",
       tags = { "fips-205", "slh-dsa", "sphincs-plus", "opt-rand", "hash-signatures", "multi-target" }
     },
@@ -2120,7 +2120,7 @@ M.rules = {
       default_confidence = "Medium",
       description = "Variable-time Number Theoretic Transform (NTT) or secret-dependent table lookups in lattice polynomial multiplication leak private key coefficients via CPU cache-timing channels.",
       remediation = "Employ constant-time SIMD / AVX2 / NEON NTT implementations (such as PQClean or libcrux) with verified constant execution time across all input operands.",
-      vim_pattern = "\\v\\c(?:ntt_custom(<|>)|poly_mul_unmasked(<|>)|barrett_reduce_variable(<|>)|montgomery_reduce_variable(<|>)|table_lookup_ntt\\[)",
+      vim_pattern = "\\v\\c%(ntt_custom>|poly_mul_unmasked>|barrett_reduce_variable>|montgomery_reduce_variable>|table_lookup_ntt\\[)",
       raw_pattern = "(?i)(?:ntt_custom\\b|poly_mul_unmasked\\b|barrett_reduce_variable\\b|montgomery_reduce_variable\\b|table_lookup_ntt\\[)",
       tags = { "ntt", "cache-timing", "side-channel", "lattice-pqc", "constant-time" }
     },
@@ -2133,7 +2133,7 @@ M.rules = {
       default_confidence = "High",
       description = "Unsanitized argument passing to Windows .bat / .cmd batch files bypasses cmd.exe escaping, allowing arbitrary command execution in automated cryptographic build pipelines (CVE-2024-24576).",
       remediation = "Upgrade Rust toolchains to >= 1.77.2. Explicitly validate and escape arguments when invoking Windows shell scripts, or invoke native binaries directly without cmd.exe wrapping.",
-      vim_pattern = "\\v\\c(?:Command::new\\s*\\(\\s*[\"'][^\"']*\\.(?:bat|cmd)[\"']\\s*\\)|cmd\\.exe\\s+/c\\s+.*%[a-zA-Z0-9_]+%)",
+      vim_pattern = "\\v\\c%(Command::new\\s*\\(\\s*[\"'][^\"']*\\.%(bat|cmd)[\"']\\s*\\)|cmd\\.exe\\s+/c\\s+.*\\%[a-zA-Z0-9_]+\\%)",
       raw_pattern = "(?i)(?:Command::new\\s*\\(\\s*[\"'][^\"']*\\.(?:bat|cmd)[\"']\\s*\\)|cmd\\.exe\\s+/c\\s+.*%[a-zA-Z0-9_]+%)",
       tags = { "cve-2024-24576", "command-injection", "windows", "rust-security", "toolchain" }
     },
@@ -2146,7 +2146,7 @@ M.rules = {
       default_confidence = "High",
       description = "Excessive polynomial testing during Diffie-Hellman parameter verification in OpenSSL 3.0/3.1 allows remote untrusted inputs to trigger persistent CPU resource exhaustion (CVE-2023-3817).",
       remediation = "Upgrade OpenSSL to >= 3.0.10 or >= 3.1.2. Restrict DH parameter acceptance to standardized RFC 7919 FFDHE groups or migrate directly to ML-KEM-768.",
-      vim_pattern = "\\v\\c(?:DH_check\\s*\\(|EVP_PKEY_param_check\\s*\\(.*openssl.*(?:3\\.0\\.[0-9]|3\\.1\\.[0-1]))",
+      vim_pattern = "\\v\\c%(DH_check\\s*\\(|EVP_PKEY_param_check\\s*\\(.*openssl.*%(3\\.0\\.[0-9]|3\\.1\\.[0-1]))",
       raw_pattern = "(?i)(?:DH_check\\s*\\(|EVP_PKEY_param_check\\s*\\(.*openssl.*(?:3\\.0\\.[0-9]|3\\.1\\.[0-1]))",
       tags = { "cve-2023-3817", "openssl", "dh", "denial-of-service", "cpu-exhaustion" }
     },
@@ -2159,7 +2159,7 @@ M.rules = {
       default_confidence = "Medium",
       description = "Parsing malformed PKCS12 structures with omitted attributes causes a NULL pointer dereference and crash in OpenSSL (CVE-2024-0727).",
       remediation = "Upgrade OpenSSL to >= 3.2.1, >= 3.1.5, or >= 3.0.13. Validate ASN.1 envelope integrity prior to parsing untrusted PKCS#12 bundles.",
-      vim_pattern = "\\v\\c(?:PKCS12_parse\\s*\\(|d2i_PKCS12_bio\\s*\\(|d2i_PKCS12_fp\\s*\\))",
+      vim_pattern = "\\v\\c%(PKCS12_parse\\s*\\(|d2i_PKCS12_bio\\s*\\(|d2i_PKCS12_fp\\s*\\))",
       raw_pattern = "(?i)(?:PKCS12_parse\\s*\\(|d2i_PKCS12_bio\\s*\\(|d2i_PKCS12_fp\\s*\\))",
       tags = { "cve-2024-0727", "openssl", "pkcs12", "null-dereference", "dos" }
     },
@@ -2172,7 +2172,7 @@ M.rules = {
       default_confidence = "Medium",
       description = "Custom X25519 scalar multiplication omitting bit clamping (k[0] &= 248; k[31] &= 127; k[31] |= 64) allows low-order point attacks leaking scalar bits modulo 8.",
       remediation = "Always clamp private scalars per RFC 7748 Section 5: clear bottom 3 bits and top bit, and set bit 254 before performing Montgomery ladder multiplication.",
-      vim_pattern = "\\v\\c(?:(<|>)x25519_without_clamping(<|>)|(<|>)unclamped_scalar_mul(<|>)|(<|>)curve25519_unclamped(<|>)|(<|>)custom_x25519_ladder(<|>))",
+      vim_pattern = "\\v\\c%(<x25519_without_clamping>|<unclamped_scalar_mul>|<curve25519_unclamped>|<custom_x25519_ladder>)",
       raw_pattern = "(?i)(?:\\bx25519_without_clamping\\b|\\bunclamped_scalar_mul\\b|\\bcurve25519_unclamped\\b|\\bcustom_x25519_ladder\\b)",
       tags = { "rfc-7748", "x25519", "clamping", "subgroup-attack", "ecc" }
     },
@@ -2185,7 +2185,7 @@ M.rules = {
       default_confidence = "High",
       description = "Skipping the re-encryption check (c' == c) in the Fujisaki-Okamoto (FO) transform converts IND-CCA2 ML-KEM down to IND-CPA, allowing full key recovery via chosen ciphertexts.",
       remediation = "Never bypass FO re-encryption in KEM decapsulation. Always re-encrypt the recovered message and verify byte-for-byte equality with input ciphertext c in constant time.",
-      vim_pattern = "\\v\\c(?:skip_reencryption\\s*=\\s*true|fo_transform_optimistic|disable_ciphertext_verification)",
+      vim_pattern = "\\v\\c%(skip_reencryption\\s*\\=\\s*true|fo_transform_optimistic|disable_ciphertext_verification)",
       raw_pattern = "(?i)(?:skip_reencryption\\s*=\\s*true|fo_transform_optimistic|disable_ciphertext_verification)",
       tags = { "fujisaki-okamoto", "ml-kem", "cca2", "ind-cca", "pqc-security" }
     },
@@ -2198,7 +2198,7 @@ M.rules = {
       default_confidence = "High",
       description = "Storing LMS/XMSS stateful hash signature sequence counters in volatile RAM without hardware write-before-sign NVRAM synchronization violates NIST SP 800-208 and guarantees catastrophic OTS key reuse on crash/reboot.",
       remediation = "Enforce persistent non-volatile atomic increment before signing per NIST SP 800-208, or migrate to stateless signatures (SLH-DSA FIPS 205 / ML-DSA FIPS 204).",
-      vim_pattern = "\\v\\c(?:static\\s+mut\\s+lms_idx(<|>)|xmss_index\\s*\\+\\+|atomic_fetch_add.*(?:lms_seq|xmss_seq)|in_memory_stateful_index)",
+      vim_pattern = "\\v\\c%(static\\s+mut\\s+lms_idx>|xmss_index\\s*\\+\\+|atomic_fetch_add.*%(lms_seq|xmss_seq)|in_memory_stateful_index)",
       raw_pattern = "(?i)(?:static\\s+mut\\s+lms_idx\\b|xmss_index\\s*\\+\\+|atomic_fetch_add.*(?:lms_seq|xmss_seq)|in_memory_stateful_index)",
       tags = { "sp-800-208", "lms", "xmss", "stateful-hash", "ots-reuse", "hardware-security" }
     },
@@ -2211,7 +2211,7 @@ M.rules = {
       default_confidence = "High",
       description = "Combining classical and post-quantum shared secrets using bitwise XOR instead of dual-PRF HKDF-Extract(classical || pqc) violates IETF hybrid design specifications.",
       remediation = "Use standard HKDF combiner per draft-ietf-tls-hybrid-design: `SS = HKDF-Extract(0, SS_classical || SS_pqc)` ensuring cryptographic security holds if either primitive is unbroken.",
-      vim_pattern = "\\v\\c(?:shared_secret\\[i\\]\\s*=\\s*ss_classical\\[i\\]\\s*\\^\\s*ss_pqc\\[i\\]|ss_combined\\s*=\\s*ss_ecdh\\s*\\^\\s*ss_kem)",
+      vim_pattern = "\\v\\c%(shared_secret\\[i\\]\\s*\\=\\s*ss_classical\\[i\\]\\s*\\^\\s*ss_pqc\\[i\\]|ss_combined\\s*\\=\\s*ss_ecdh\\s*\\^\\s*ss_kem)",
       raw_pattern = "(?i)(?:shared_secret\\[i\\]\\s*=\\s*ss_classical\\[i\\]\\s*\\^\\s*ss_pqc\\[i\\]|ss_combined\\s*=\\s*ss_ecdh\\s*\\^\\s*ss_kem)",
       tags = { "hybrid-combiner", "xor-flaw", "dual-prf", "hkdf", "tls-hybrid", "draft-ietf-tls-hybrid-design" }
     },
@@ -2224,7 +2224,7 @@ M.rules = {
       default_confidence = "High",
       description = "Stripping leading zero bytes from the Diffie-Hellman pre-master secret rather than constant-time padding creates a timing side channel that allows recovering the shared secret (CVE-2020-15999, Raccoon Attack).",
       remediation = "Enforce constant-time left-padding of DH shared secrets to key length, or disable classical DHE in favor of ML-KEM-768 hybrid key encapsulation.",
-      vim_pattern = "\\v\\c(?:strip_leading_zeros(<|>)|leading_zero_strip(<|>)|dhe_strip_zero|raccoon_attack|BN_bn2bin\\s*\\(.*pms)",
+      vim_pattern = "\\v\\c%(strip_leading_zeros>|leading_zero_strip>|dhe_strip_zero|raccoon_attack|BN_bn2bin\\s*\\(.*pms)",
       raw_pattern = "(?i)(?:strip_leading_zeros\\b|leading_zero_strip\\b|dhe_strip_zero|raccoon_attack|BN_bn2bin\\s*\\(.*pms)",
       tags = { "cve-2020-15999", "raccoon-attack", "diffie-hellman", "timing-leak", "tls" }
     },
@@ -2237,7 +2237,7 @@ M.rules = {
       default_confidence = "High",
       description = "Accepting export-grade 512-bit RSA keys (RSA_EXPORT) permits a man-in-the-middle attacker to downgrade the TLS connection and factor the modulus (CVE-2015-0204, FREAK).",
       remediation = "Completely disable export-grade cipher suites in TLS configurations and migrate key exchange to NIST FIPS 203 (ML-KEM).",
-      vim_pattern = "\\v\\c(?:TLS_RSA_EXPORT_WITH_|SSL_RSA_EXPORT_WITH_|RSA_EXPORT(<|>)|export_512_rsa|allow_export_ciphers)",
+      vim_pattern = "\\v\\c%(TLS_RSA_EXPORT_WITH_|SSL_RSA_EXPORT_WITH_|RSA_EXPORT>|export_512_rsa|allow_export_ciphers)",
       raw_pattern = "(?i)(?:TLS_RSA_EXPORT_WITH_|SSL_RSA_EXPORT_WITH_|RSA_EXPORT\\b|export_512_rsa|allow_export_ciphers)",
       tags = { "cve-2015-0204", "freak-attack", "rsa-export", "downgrade", "tls" }
     },
@@ -2250,7 +2250,7 @@ M.rules = {
       default_confidence = "High",
       description = "Incomplete PKCS#1 v1.5 padding validation with small public exponent e=3 allows forging RSA signatures without private key knowledge by embedding arbitrary garbage after the ASN.1 digest header.",
       remediation = "Enforce strict length and byte checks over the entire PKCS#1 v1.5 padding block, migrate to RSA-PSS, or adopt NIST FIPS 204 (ML-DSA) post-quantum signatures.",
-      vim_pattern = "\\v\\c(?:rsa_verify_e3(<|>)|bleichenbacher_e3|pkcs1v15_loose_verify|skip_trailing_garbage_check)",
+      vim_pattern = "\\v\\c%(rsa_verify_e3>|bleichenbacher_e3|pkcs1v15_loose_verify|skip_trailing_garbage_check)",
       raw_pattern = "(?i)(?:rsa_verify_e3\\b|bleichenbacher_e3|pkcs1v15_loose_verify|skip_trailing_garbage_check)",
       tags = { "cve-2006-4339", "bleichenbacher", "rsa-e3", "signature-forgery", "pkcs1v15" }
     },
@@ -2263,7 +2263,7 @@ M.rules = {
       default_confidence = "Medium",
       description = "Variable CPU cycle execution caused by denormal floating-point values in Falcon's fast Fourier Gaussian sampler allows timing side-channel recovery of secret lattice basis vectors.",
       remediation = "Enable Flush-To-Zero (FTZ) and Denormals-Are-Zero (DAZ) in CPU control registers during Falcon signature generation, or use constant-time fixed-point emulators.",
-      vim_pattern = "\\v\\c(?:gaussian_sampler_denormal(<|>)|falcon_ldl_float(<|>)|ffSampling_fft(<|>)|subnormal_fp_sample)",
+      vim_pattern = "\\v\\c%(gaussian_sampler_denormal>|falcon_ldl_float>|ffSampling_fft>|subnormal_fp_sample)",
       raw_pattern = "(?i)(?:gaussian_sampler_denormal\\b|falcon_ldl_float\\b|ffSampling_fft\\b|subnormal_fp_sample)",
       tags = { "fips-206", "falcon", "fn-dsa", "gaussian-sampler", "floating-point", "timing-leak" }
     },
@@ -2276,7 +2276,7 @@ M.rules = {
       default_confidence = "High",
       description = "Failure to enforce canonical scalar reduction (s < L) or cofactor-8 checking in Ed25519 verification allows valid signature malleability, creating consensus split vulnerabilities in distributed ledgers.",
       remediation = "Enforce strict ZIP-215 / RFC 8032 verification requiring canonical S scalar representation (s < L) and identical cofactor multiplication across all verifying nodes.",
-      vim_pattern = "\\v\\c(?:ed25519_verify_relaxed(<|>)|zip215_disabled(<|>)|allow_non_canonical_s(<|>)|cofactorless_verification)",
+      vim_pattern = "\\v\\c%(ed25519_verify_relaxed>|zip215_disabled>|allow_non_canonical_s>|cofactorless_verification)",
       raw_pattern = "(?i)(?:ed25519_verify_relaxed\\b|zip215_disabled\\b|allow_non_canonical_s\\b|cofactorless_verification)",
       tags = { "ed25519", "malleability", "zip-215", "rfc-8032", "cofactor", "signatures" }
     },
@@ -2289,7 +2289,7 @@ M.rules = {
       default_confidence = "Medium",
       description = "Unmasked Keccak-f[1600] / SHAKE-256 state permutations during lattice polynomial sampling and hashing leak seed and secret vectors via differential power/electromagnetic analysis.",
       remediation = "Apply Boolean or arithmetic masking (first-order or higher-order) to the Keccak-f[1600] non-linear Chi step when processing secret key material in hardware or embedded targets.",
-      vim_pattern = "\\v\\c(?:unmasked_keccak(<|>)|shake_sponge_unmasked(<|>)|keccak_f1600_plain(<|>)|raw_shake256_sponge)",
+      vim_pattern = "\\v\\c%(unmasked_keccak>|shake_sponge_unmasked>|keccak_f1600_plain>|raw_shake256_sponge)",
       raw_pattern = "(?i)(?:unmasked_keccak\\b|shake_sponge_unmasked\\b|keccak_f1600_plain\\b|raw_shake256_sponge)",
       tags = { "keccak", "shake256", "ml-kem", "ml-dsa", "side-channel", "power-analysis", "masking" }
     },
@@ -2302,7 +2302,7 @@ M.rules = {
       default_confidence = "High",
       description = "CVE-2017-15361 (ROCA): Infineon RSA library generates weak factorable RSA keys with structured primes k*M + (65537^a mod M), factorable via Coppersmith's algorithm.",
       remediation = "Audit and revoke all RSA keys generated on affected Infineon TPM firmware or smartcards. Migrate to NIST FIPS 203 (ML-KEM) or regenerate RSA keys using modern CSPRNG.",
-      vim_pattern = "\\v\\c<(CVE-2017-15361|ROCA|Return\\s+of\\s+Coppersmith|infineon[_\\s-]rsa|RSALib_FIPS|tpm-lcu)>",
+      vim_pattern = "\\v\\c<(CVE-2017-15361|ROCA|Return\\s+of\\s+Coppersmith|infineon[_ \\t-]rsa|RSALib_FIPS|tpm-lcu)>",
       raw_pattern = "(?i)\\b(CVE-2017-15361|ROCA|Return\\s+of\\s+Coppersmith|infineon[_\\s-]rsa|RSALib_FIPS|tpm-lcu)\\b",
       tags = { "cve-2017-15361", "roca", "rsa", "infineon", "factorization", "coppersmith" }
     },
@@ -2354,7 +2354,7 @@ M.rules = {
       default_confidence = "High",
       description = "XML Encryption 1.0 RSA PKCS#1 v1.5 and broken OAEP implementation timing oracles in SAML SSO authentication tokens allowing unauthorized identity spoofing.",
       remediation = "Disable RSA-1_5 in XML Encryption; enforce AES-GCM and migrate signature verification to ML-DSA or composite signatures.",
-      vim_pattern = "\\v\\c<(CVE-2012-0881|CVE-2011-1096|xmlenc[_\\s-]rsa-1_5|rsa-oaep-mgf1p)>",
+      vim_pattern = "\\v\\c<(CVE-2012-0881|CVE-2011-1096|xmlenc[_ \\t-]rsa-1_5|rsa-oaep-mgf1p)>",
       raw_pattern = "(?i)\\b(CVE-2012-0881|CVE-2011-1096|xmlenc[_\\s-]rsa-1_5|rsa-oaep-mgf1p)\\b",
       tags = { "cve-2012-0881", "xml", "saml", "bleichenbacher", "padding-oracle", "sso" }
     },
@@ -2406,7 +2406,7 @@ M.rules = {
       default_confidence = "Medium",
       description = "Post-quantum cryptanalysis research: Rowhammer DRAM disturbance or targeted laser/voltage fault injection flipping polynomial coefficients in ML-KEM / ML-DSA lattice vectors, reducing hardness from exponential to polynomial time.",
       remediation = "Implement spatial and temporal redundancy checks on secret polynomial vectors, verify decapsulation consistency c = Enc(pk, m'), and use ECC DRAM.",
-      vim_pattern = "\\v\\c<(lattice[_\\s-]fault|rlwe[_\\s-]rowhammer|mlkem[_\\s-]fault[_\\s-]injection|poly_eval_fault|fault_injection_kem)>",
+      vim_pattern = "\\v\\c<(lattice[_ \\t-]fault|rlwe[_ \\t-]rowhammer|mlkem[_ \\t-]fault[_ \\t-]injection|poly_eval_fault|fault_injection_kem)>",
       raw_pattern = "(?i)\\b(lattice[_\\s-]fault|rlwe[_\\s-]rowhammer|mlkem[_\\s-]fault[_\\s-]injection|poly_eval_fault|fault_injection_kem)\\b",
       tags = { "pqc", "research", "rowhammer", "fault-injection", "lattice", "side-channel" }
     },
@@ -2445,7 +2445,7 @@ M.rules = {
       default_confidence = "High",
       description = "Insecure reuse of CPA-secure lattice public key encryption (K-PKE) without the Fujisaki-Okamoto (FO) transform. Using raw CPA-PKE with static or cached keys enables polynomial secret key recovery via adaptive chosen-ciphertext attacks in fewer than 200 queries (Ding et al. / Peikert).",
       remediation = "Never use raw K-PKE directly for message encryption or key exchange. Always use the full CCA-secure ML-KEM encapsulation/decapsulation scheme with Fujisaki-Okamoto transform (NIST FIPS 203 Section 7).",
-      vim_pattern = "\\v\\c<(ind[-_]cpa[-_\\s]*pke|k[-_]pke[-_\\s]*encrypt|ind_cpa_encrypt|kyber.*static_key|ml[-_]?kem.*pke_encrypt|cpa_pke_encaps)",
+      vim_pattern = "\\v\\c<(ind[-_]cpa[-_ \\t]*pke|k[-_]pke[-_ \\t]*encrypt|ind_cpa_encrypt|kyber.*static_key|ml[-_]?kem.*pke_encrypt|cpa_pke_encaps)",
       raw_pattern = "(?i)\\b(ind[-_]cpa[-_\\s]*pke|k[-_]pke[-_\\s]*encrypt|ind_cpa_encrypt|kyber.*static_key|ml[-_]?kem.*pke_encrypt|cpa_pke_encaps)",
       tags = { "pqc", "cpa-pke", "key-reuse", "chosen-ciphertext", "ding-peikert", "cwe-327" }
     },
@@ -2458,7 +2458,7 @@ M.rules = {
       default_confidence = "High",
       description = "Stateful Hash-Based Signatures (LMS/HSS RFC 8554, XMSS/XMSS-MT RFC 8391) detected in virtualized, containerized, or cloud environments without hardware monotonic counter enforcement. Hypervisor snapshot restoration or VM cloning causes one-time signature (OTS) state reuse, resulting in total private key compromise.",
       remediation = "Deploy stateful hash signatures only on dedicated hardware Security Modules (HSM) with tamper-proof monotonic hardware counters (NIST SP 800-208 Section 4). For general cloud/VM workloads, use stateless signatures like SLH-DSA (FIPS 205) or ML-DSA (FIPS 204).",
-      vim_pattern = "\\v\\c(?:snapshot_rollback|vm_clone|docker_commit|container_snapshot).*(?:lms|xmss|sp800-208)|(?:lms|xmss|sp800[-_]208).*(?:snapshot|clone|checkpoint)",
+      vim_pattern = "\\v\\c%(snapshot_rollback|vm_clone|docker_commit|container_snapshot).*%(lms|xmss|sp800-208)|%(lms|xmss|sp800[-_]208).*%(snapshot|clone|checkpoint)",
       raw_pattern = "(?i)(?:snapshot_rollback|vm_clone|docker_commit|container_snapshot).*(?:lms|xmss|sp800-208)|(?:lms|xmss|sp800[-_]208).*(?:snapshot|clone|checkpoint)",
       tags = { "pqc", "lms", "xmss", "sp800-208", "vm-rollback", "state-reuse", "cwe-672" }
     },
@@ -2497,7 +2497,7 @@ M.rules = {
       default_confidence = "High",
       description = "Timing side-channel oracle in OpenSSL's RSA decryption implementation (BN_mod_exp_mont_consttime) where branch execution and cache-timing differences in Montgomery modular exponentiation leak plaintext to network-adjacent attackers (CVE-2022-4304).",
       remediation = "Upgrade OpenSSL to 1.1.1t+, 3.0.8+, or migrate asymmetric key encapsulation to NIST FIPS 203 (ML-KEM-768).",
-      vim_pattern = "\\v\\c<(BN_mod_exp_mont_consttime|RSA_PKCS1_PADDING.*openssl|BN_mod_exp_mont(<|>))>",
+      vim_pattern = "\\v\\c<(BN_mod_exp_mont_consttime|RSA_PKCS1_PADDING.*openssl|BN_mod_exp_mont>)>",
       raw_pattern = "(?i)\\b(BN_mod_exp_mont_consttime|RSA_PKCS1_PADDING.*openssl|BN_mod_exp_mont\\b)\\b",
       tags = { "cve", "cve-2022-4304", "openssl", "rsa", "timing-attack", "side-channel" }
     },

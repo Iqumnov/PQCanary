@@ -1,10 +1,11 @@
 # Template file for 'pqcanary'
 # Void Linux xbps-src template
 pkgname=pqcanary
-version=0.1.0
+version=1.0.0
 revision=1
 archs="x86_64* aarch64* armv7l* i686*"
 build_style=cargo
+configure_args="--bin pqcanary --bin pqcanary-mcp"
 hostmakedepends="cargo pkg-config"
 makedepends=""
 short_desc="Universal Post-Quantum Cryptographic Security Scanner & CBOM Generator"
@@ -12,7 +13,8 @@ maintainer="Matvei Igumnov <matvei@iqumnov.com>"
 license="Apache-2.0"
 homepage="https://pqcanary.iqumnov.com"
 distfiles="https://github.com/Iqumnov/PQCanary/archive/refs/tags/v${version}.tar.gz"
-checksum="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+# Update with actual source tarball SHA-256 after tagging v${version}
+checksum=""
 
 post_install() {
 	vlicense LICENSE

@@ -17,7 +17,7 @@
 
 use std::time::Duration;
 use tokio::net::TcpStream;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use crate::scanner::orchestrator::ComprehensiveFinding;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -42,6 +42,8 @@ impl NetworkSshProbe {
         "sntrup761x25519-sha512@openssh.com",
         "mlkem768x25519-sha256",
         "mlkem768x25519-sha512",
+        "mlkem768nistp256-sha256",
+        "mlkem1024nistp384-sha384",
         "sntrup761x25519-sha512",
         "frodo640aes-sha384",
         "frodo976aes-sha384",
@@ -97,32 +99,34 @@ impl NetworkSshProbe {
 
     /// Performs live SSH 2.0 handshake probe against target host:port.
     pub async fn probe_endpoint(host: &str, port: u16) -> Result<SshProbeResult, String> {
-        crate::api::validate_network_target(host)
+        let validated_addrs = crate::api::resolve_validated_addrs(host, port).await
             .map_err(|e| format!("SSRF protection blocked probe to '{}': {}", host, e))?;
 
-        let addr = if host.contains(':') && !host.starts_with('[') {
+        let addr_display = if host.contains(':') && !host.starts_with('[') {
             format!("[{}]:{}", host, port)
         } else {
             format!("{}:{}", host, port)
         };
         let start_time = std::time::Instant::now();
 
-        let mut stream = tokio::time::timeout(
+        let stream = tokio::time::timeout(
             Duration::from_secs(5),
-            TcpStream::connect(&addr),
+            TcpStream::connect(validated_addrs.as_slice()),
         )
         .await
-        .map_err(|_| format!("Connection timeout to SSH endpoint {}", addr))?
-        .map_err(|e| format!("Failed to connect to SSH endpoint {}: {}", addr, e))?;
+        .map_err(|_| format!("Connection timeout to SSH endpoint {}", addr_display))?
+        .map_err(|e| format!("Failed to connect to SSH endpoint {}: {}", addr_display, e))?;
 
-        // 1. Read Server Identification Banner (e.g. "SSH-2.0-OpenSSH_9.6p1 ... \r\n")
-        // RFC 4253 Section 4.2 allows servers to send header lines before the "SSH-2.0-" identification line.
-        let mut banner_buffer = [0u8; 1024];
-        let mut banner_bytes_read = 0;
+        // Wrap stream in BufReader so banner lines AND coalesced KEXINIT binary packets share one buffer safely
+        let mut reader = BufReader::new(stream);
+
+        // 1. Read Server Identification Banner line-by-line (RFC 4253 Section 4.2 allows pre-banner lines)
         let mut clean_banner = String::new();
-
-        loop {
-            let n = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut banner_buffer[banner_bytes_read..]))
+        let mut total_banner_bytes = 0usize;
+        let mut line_buf = Vec::new();
+        for _ in 0..32 {
+            line_buf.clear();
+            let n = tokio::time::timeout(Duration::from_secs(3), reader.read_until(b'\n', &mut line_buf))
                 .await
                 .map_err(|_| "SSH banner read timeout".to_string())?
                 .map_err(|e| format!("Failed to read SSH banner: {}", e))?;
@@ -130,34 +134,29 @@ impl NetworkSshProbe {
             if n == 0 {
                 break;
             }
-            banner_bytes_read += n;
-
-            let text = String::from_utf8_lossy(&banner_buffer[..banner_bytes_read]);
-            for line in text.lines() {
-                let trimmed = line.trim();
-                if trimmed.starts_with("SSH-") {
-                    clean_banner = trimmed.to_string();
-                    break;
-                }
+            total_banner_bytes += n;
+            let trimmed = String::from_utf8_lossy(&line_buf).trim().to_string();
+            if trimmed.starts_with("SSH-") {
+                clean_banner = trimmed;
+                break;
             }
-
-            if !clean_banner.is_empty() || banner_bytes_read >= banner_buffer.len() {
+            if total_banner_bytes > 8192 {
                 break;
             }
         }
 
         if !clean_banner.starts_with("SSH-") {
-            return Err(format!("Invalid SSH protocol banner from {}: '{}'", addr, clean_banner));
+            return Err(format!("Invalid SSH protocol banner from {}: '{}'", addr_display, clean_banner));
         }
 
         // 2. Send Client Identification Banner
         let client_banner = b"SSH-2.0-PQCanary_1.0.0\r\n";
-        stream.write_all(client_banner).await
+        reader.get_mut().write_all(client_banner).await
             .map_err(|e| format!("Failed to write SSH client banner: {}", e))?;
 
-        // 3. Read Server SSH_MSG_KEXINIT packet
+        // 3. Read Server SSH_MSG_KEXINIT packet via the same BufReader (preserves coalesced bytes)
         let mut pkt_len_buf = [0u8; 4];
-        tokio::time::timeout(Duration::from_secs(3), stream.read_exact(&mut pkt_len_buf))
+        tokio::time::timeout(Duration::from_secs(3), reader.read_exact(&mut pkt_len_buf))
             .await
             .map_err(|_| "SSH packet length read timeout".to_string())?
             .map_err(|e| format!("Failed to read SSH packet length: {}", e))?;
@@ -168,7 +167,7 @@ impl NetworkSshProbe {
         }
 
         let mut payload_buf = vec![0u8; packet_length];
-        tokio::time::timeout(Duration::from_secs(3), stream.read_exact(&mut payload_buf))
+        tokio::time::timeout(Duration::from_secs(3), reader.read_exact(&mut payload_buf))
             .await
             .map_err(|_| "SSH packet payload read timeout".to_string())?
             .map_err(|e| format!("Failed to read SSH packet payload: {}", e))?;

@@ -48,23 +48,52 @@ impl BaselineEngine {
                             let rule_id = res.get("ruleId").and_then(|s| s.as_str()).unwrap_or("PQC-SARIF");
                             let message = res.get("message").and_then(|m| m.get("text")).and_then(|t| t.as_str()).unwrap_or("");
                             let level = res.get("level").and_then(|l| l.as_str()).unwrap_or("warning");
-                            
-                            let severity = match level {
-                                "error" => "HIGH",
-                                "warning" => "MEDIUM",
-                                _ => "LOW",
-                            };
+                            let props = res.get("properties");
+
+                            let severity = props
+                                .and_then(|p| p.get("severity"))
+                                .and_then(|s| s.as_str())
+                                .map(|s| s.to_uppercase())
+                                .unwrap_or_else(|| {
+                                    match level {
+                                        "error" => "HIGH",
+                                        "warning" => "MEDIUM",
+                                        _ => "LOW",
+                                    }
+                                    .to_string()
+                                });
+
+                            let category = props
+                                .and_then(|p| p.get("category"))
+                                .and_then(|s| s.as_str())
+                                .unwrap_or(rule_id)
+                                .to_string();
+                            let quantum_risk = props
+                                .and_then(|p| p.get("quantumRisk"))
+                                .and_then(|s| s.as_str())
+                                .map(|s| s.to_string());
+                            let confidence = props
+                                .and_then(|p| p.get("confidence"))
+                                .and_then(|s| s.as_str())
+                                .map(|s| s.to_string());
+                            let remediation = props
+                                .and_then(|p| p.get("remediation"))
+                                .and_then(|s| s.as_str())
+                                .unwrap_or("See SARIF remediation guidance.")
+                                .to_string();
 
                             let (file_path, line_number) = if let Some(loc) = res.get("locations").and_then(|l| l.as_array()).and_then(|arr| arr.first()) {
                                 let pl = loc.get("physicalLocation");
-                                let uri = pl.and_then(|p| p.get("artifactLocation")).and_then(|a| a.get("uri")).and_then(|u| u.as_str()).unwrap_or("unknown");
-                                let line = pl.and_then(|p| p.get("region")).and_then(|r| r.get("startLine")).and_then(|l| l.as_u64()).unwrap_or(1) as u32;
-                                (uri.to_string(), line)
+                                let raw_uri = pl.and_then(|p| p.get("artifactLocation")).and_then(|a| a.get("uri")).and_then(|u| u.as_str()).unwrap_or("unknown");
+                                let normalized_uri = raw_uri.trim_start_matches("file:///").replace('\\', "/");
+                                let line_u64 = pl.and_then(|p| p.get("region")).and_then(|r| r.get("startLine")).and_then(|l| l.as_u64()).unwrap_or(1);
+                                let line = u32::try_from(line_u64).unwrap_or(u32::MAX);
+                                (normalized_uri, line)
                             } else {
                                 ("unknown".to_string(), 1)
                             };
 
-                            let fingerprint = res.get("properties")
+                            let fingerprint = props
                                 .and_then(|p| p.get("fingerprint"))
                                 .and_then(|f| f.as_str())
                                 .map(|s| s.to_string())
@@ -74,14 +103,14 @@ impl BaselineEngine {
 
                             sarif_findings.push(ComprehensiveFinding {
                                 file_path,
-                                vulnerability_class: rule_id.to_string(),
+                                vulnerability_class: category,
                                 description: message.to_string(),
-                                severity: severity.to_string(),
+                                severity,
                                 line_number,
-                                remediation: "See SARIF remediation guidance.".to_string(),
+                                remediation,
                                 rule_id: Some(rule_id.to_string()),
-                                quantum_risk: None,
-                                confidence: None,
+                                quantum_risk,
+                                confidence,
                                 snippet: None,
                                 column_number: None,
                                 fingerprint,
@@ -89,9 +118,7 @@ impl BaselineEngine {
                         }
                     }
                 }
-                if !sarif_findings.is_empty() {
-                    return Ok(sarif_findings);
-                }
+                return Ok(sarif_findings);
             }
         }
 
@@ -108,7 +135,7 @@ impl BaselineEngine {
         for bf in baseline_findings {
             let key = bf.fingerprint.clone().unwrap_or_else(|| {
                 crate::scanner::patterns::compute_finding_fingerprint(
-                    &bf.file_path,
+                    &bf.file_path.replace('\\', "/"),
                     bf.rule_id.as_deref().unwrap_or(&bf.vulnerability_class),
                     &bf.description,
                 )
@@ -122,7 +149,7 @@ impl BaselineEngine {
         for cf in current_findings {
             let key = cf.fingerprint.clone().unwrap_or_else(|| {
                 crate::scanner::patterns::compute_finding_fingerprint(
-                    &cf.file_path,
+                    &cf.file_path.replace('\\', "/"),
                     cf.rule_id.as_deref().unwrap_or(&cf.vulnerability_class),
                     &cf.description,
                 )
@@ -130,7 +157,13 @@ impl BaselineEngine {
 
             if let Some(queue) = baseline_map.get_mut(&key) {
                 if !queue.is_empty() {
-                    queue.pop();
+                    let best_idx = queue
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, b)| b.line_number.abs_diff(cf.line_number))
+                        .map(|(idx, _)| idx)
+                        .unwrap_or(0);
+                    queue.remove(best_idx);
                     existing_findings.push(cf.clone());
                 } else {
                     new_findings.push(cf.clone());

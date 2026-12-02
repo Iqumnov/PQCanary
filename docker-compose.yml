@@ -1,15 +1,13 @@
 # PQCanary Production Microservice Stack
 # Copyright (C) 2026 Matvei Igumnov - Apache License 2.0
 
-version: "3.8"
-
 services:
   # ─── PQCanary Core Security Daemon (REST API & Native Scanner) ─────────────
   pqcanary-server:
     build:
       context: .
       dockerfile: Dockerfile
-    image: pqcanary/pqcanary:latest
+    image: ghcr.io/iqumnov/pqcanary:latest
     container_name: pqcanary-daemon
     restart: unless-stopped
     ports:
@@ -21,8 +19,7 @@ services:
       - REDIS_URL=redis://pqcanary-redis:6379
       - RUST_LOG=info
     volumes:
-      - pqcanary-scans:/tmp
-      - web-assets:/app/web_dist:ro
+      - pqcanary-scans:/tmp/pqcanary-temp
     depends_on:
       - pqcanary-redis
     healthcheck:
@@ -31,7 +28,7 @@ services:
       timeout: 5s
       retries: 3
 
-  # ─── High-Performance Nginx Sidecar (Full Hosted Mode) ─────────────────────
+  # ─── High-Performance Nginx Reverse Proxy (Full Hosted Mode) ────────────────
   pqcanary-nginx:
     image: nginx:alpine
     container_name: pqcanary-nginx
@@ -40,7 +37,6 @@ services:
       - "80:80"
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
-      - web-assets:/usr/share/nginx/html:ro
     depends_on:
       - pqcanary-server
 
@@ -57,7 +53,6 @@ services:
 
 volumes:
   pqcanary-scans:
-  web-assets:
   redis-data:
 
 networks:

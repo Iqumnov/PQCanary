@@ -39,7 +39,7 @@ impl SourceLanguage {
             Self::TypeScript | Self::JavaScript => "buffer.fill(0) or crypto.getRandomValues()",
             Self::Rust => "zeroize::Zeroize::zeroize(&mut buf)",
             Self::C | Self::Cpp => "OQS_MEM_cleanse(ptr, len) or explicit_bzero(ptr, len) or SecureZeroMemory()",
-            Self::Python => "ctypes.memset(id(buf), 0, sys.getsizeof(buf))",
+            Self::Python => "ctypes.memset(ctypes.addressof((ctypes.c_char * len(buf)).from_buffer(buf)), 0, len(buf))  # mutable bytearray",
             Self::Go => "subtle.ConstantTimeCopy or explicit memory wipe",
             Self::Java => "java.util.Arrays.fill(buf, (byte)0)",
         }

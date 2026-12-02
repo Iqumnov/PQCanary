@@ -188,9 +188,9 @@ impl Pkcs11Interrogator {
             "Generic OASIS PKCS#11 Security Provider".to_string()
         };
 
-        let cryptoki_version = if text_lower.contains("3.") || text_lower.contains("v3") || text_lower.contains("pkcs#11 3") || text_lower.contains("cryptoki 3") || text_lower.contains("pkcs#11 v3") {
+        let cryptoki_version = if text_lower.contains("cryptoki 3.") || text_lower.contains("pkcs#11 v3") || text_lower.contains("pkcs#11 3.") || text_lower.contains("pkcs11 v3") || text_lower.contains("ckm_ml_kem") || text_lower.contains("ckm_ml_dsa") {
             "3.0 (OASIS Cryptoki v3.0 with PQC Extensions)".to_string()
-        } else if text_lower.contains("2.4") || text_lower.contains("v2.4") || text_lower.contains("pkcs#11 2") || text_lower.contains("cryptoki 2") || text_lower.contains("pkcs#11 v2") {
+        } else if text_lower.contains("2.40") || text_lower.contains("cryptoki 2.4") || text_lower.contains("pkcs#11 2") || text_lower.contains("cryptoki 2") || text_lower.contains("pkcs#11 v2") {
             "2.40 (OASIS Cryptoki v2.40 Classical)".to_string()
         } else {
             "2.20 / 2.40 Compatible".to_string()

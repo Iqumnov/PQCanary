@@ -23,15 +23,15 @@ bash "${ROOT_DIR}/scripts/build_wasm.sh"
 echo ""
 echo "[3/5] Building SolidStart Web UI Frontend..."
 cd "${ROOT_DIR}/web"
-npm run build
+pnpm run build
 cd "${ROOT_DIR}"
 echo "[✓] Web distribution generated at web/.output/public"
 
 echo ""
 echo "[4/5] Building Tauri Desktop Linux Packages (.deb / .AppImage)..."
-if command -v npm &> /dev/null; then
+if command -v pnpm &> /dev/null; then
     cd "${ROOT_DIR}/web"
-    npm run tauri:build || echo "[!] Tauri desktop build completed with warnings."
+    pnpm dlx @tauri-apps/cli build || echo "[!] Tauri desktop build completed with warnings."
     cd "${ROOT_DIR}"
 fi
 

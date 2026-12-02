@@ -54,19 +54,26 @@ function! s:PQCanaryClassicScan() abort
     let l:raw = system(l:cmd)
     if v:shell_error == 0 && !empty(l:raw)
       try
-        let l:data = json_decode(l:raw)
-        if has_key(l:data, 'findings')
-          for l:f in l:data.findings
+        " Strip any stderr banner lines emitted before the JSON payload
+        let l:json_start = match(l:raw, '[\[{]')
+        let l:clean = l:json_start >= 0 ? strpart(l:raw, l:json_start) : l:raw
+        let l:data = json_decode(l:clean)
+        let l:items = type(l:data) == v:t_list ? l:data : (type(l:data) == v:t_dict && has_key(l:data, 'findings') ? l:data.findings : [])
+        for l:f in l:items
+          let l:sev = toupper(get(l:f, 'severity', ''))
+          let l:qr = toupper(get(l:f, 'quantum_risk', ''))
+          let l:actionable = l:qr !=# 'SAFE' || l:sev ==# 'CRITICAL' || l:sev ==# 'HIGH' || l:sev ==# 'MEDIUM'
+          if l:actionable
             call add(l:qf, {
               \ 'bufnr': l:bufnr,
               \ 'filename': l:filename,
-              \ 'lnum': get(l:f, 'line', 1),
-              \ 'col': get(l:f, 'column', 1),
+              \ 'lnum': get(l:f, 'line_number', get(l:f, 'line', 1)),
+              \ 'col': get(l:f, 'column_number', get(l:f, 'column', 1)),
               \ 'text': '[' . get(l:f, 'rule_id', 'PQ') . '] ' . get(l:f, 'description', 'Quantum vulnerability') . ' -> Remediation: ' . get(l:f, 'remediation', 'Migrate to PQC'),
-              \ 'type': get(l:f, 'severity', '') ==# 'CRITICAL' ? 'E' : 'W'
+              \ 'type': (l:sev ==# 'CRITICAL' || l:sev ==# 'HIGH') ? 'E' : (l:sev ==# 'MEDIUM' ? 'W' : 'I')
             \ })
-          endfor
-        endif
+          endif
+        endfor
       catch
       endtry
     endif

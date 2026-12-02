@@ -91,7 +91,7 @@ pub struct CbomGenerator;
 
 impl CbomGenerator {
     /// Convert a set of PQCanary security findings into a formal CycloneDX 1.6 CBOM document.
-    pub fn generate_cbom(findings: &[ComprehensiveFinding], _target_path: &str) -> CycloneDxCbom {
+    pub fn generate_cbom(findings: &[ComprehensiveFinding], target_path: &str) -> CycloneDxCbom {
         let secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -125,6 +125,14 @@ impl CbomGenerator {
         let mut hasher = Sha256::new();
         hasher.update(secs.to_be_bytes());
         hasher.update((findings.len() as u64).to_be_bytes());
+        hasher.update(target_path.as_bytes());
+        for f in findings.iter().take(64) {
+            hasher.update(f.file_path.as_bytes());
+            hasher.update(f.line_number.to_be_bytes());
+            if let Some(ref r) = f.rule_id {
+                hasher.update(r.as_bytes());
+            }
+        }
         let hash = hasher.finalize();
         let mut uuid_bytes = [0u8; 16];
         uuid_bytes.copy_from_slice(&hash[0..16]);
@@ -140,161 +148,204 @@ impl CbomGenerator {
         );
 
         let mut components = Vec::with_capacity(findings.len());
+        let mut ref_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
 
-        for (idx, finding) in findings.iter().enumerate() {
+        for finding in findings {
             let rule_id = finding.rule_id.as_deref().unwrap_or("");
-            let q_risk = finding.quantum_risk.as_deref().unwrap_or("");
+            let q_risk = finding.quantum_risk.as_deref().unwrap_or("").trim().to_ascii_uppercase();
+            let rule_upper = rule_id.to_ascii_uppercase();
+            let r_norm = rule_upper.replace(['-', '_'], "");
+            let desc_upper = finding.description.to_ascii_uppercase();
+            let class_upper = finding.vulnerability_class.to_ascii_uppercase();
+            let combined = format!("{} {} {}", r_norm, desc_upper.replace(['-', '_'], ""), class_upper);
 
-            let (quantum_status, nist_level, prim, oid, standards) = match rule_id {
-                r if r.contains("MLKEM") || r.contains("KYBER") => (
-                    "post-quantum-safe",
+            let is_impl_flaw = r_norm.contains("KYBERSLASH")
+                || r_norm.contains("FALCONFLOAT")
+                || r_norm.contains("IMPLICITREJECT")
+                || r_norm.contains("DECAPFAILURE")
+                || r_norm.contains("DOWNCHECK")
+                || r_norm.contains("TERRAPIN")
+                || r_norm.contains("STATEFULHASH")
+                || (q_risk == "VULNERABLE" && (combined.contains("MLKEM") || combined.contains("KYBER") || combined.contains("MLDSA") || combined.contains("DILITHIUM") || combined.contains("FALCON") || combined.contains("DOWNGRADE")));
+
+            let (quantum_status, nist_level, prim, oid, standards) = if is_impl_flaw {
+                (
+                    "quantum-vulnerable",
+                    0,
+                    "implementation-flaw",
+                    None,
+                    vec!["CWE-208".to_string(), "NIST SP 800-53 SC-13".to_string()],
+                )
+            } else if r_norm.contains("KEY") && (class_upper.contains("SECRET") || r_norm.starts_with("KEY")) {
+                (
+                    "classically-broken",
+                    0,
+                    "secret-key",
+                    None,
+                    vec!["CWE-798".to_string(), "NIST SP 800-53 IA-7".to_string()],
+                )
+            } else if r_norm.contains("ECB")
+                || (combined.contains("AES") && combined.contains("128") && q_risk != "SAFE")
+            {
+                (
+                    if r_norm.contains("ECB") { "classically-broken" } else { "partial" },
+                    if r_norm.contains("ECB") { 0 } else { 1 },
+                    "symmetric-cipher",
+                    Some("2.16.840.1.101.3.4.1.1".to_string()),
+                    vec!["NIST SP 800-38A".to_string(), "CWE-327".to_string()],
+                )
+            } else if r_norm.contains("HYBRIDKEM") || r_norm.contains("HYBRIDSIG") || q_risk == "HYBRID" {
+                let (prim_h, oid_h) = if r_norm.contains("SIG") {
+                    ("signature", Some("1.3.6.1.5.5.7.6.37".to_string()))
+                } else {
+                    ("kem", Some("2.16.840.1.101.3.4.4.2".to_string()))
+                };
+                (
+                    "hybrid",
                     3,
+                    prim_h,
+                    oid_h,
+                    vec!["NIST FIPS 203".to_string(), "IETF Hybrid PQC".to_string()],
+                )
+            } else if r_norm.contains("MLKEM") || r_norm.contains("KYBER") || r_norm.contains("FIPS203") {
+                let (lvl, kem_oid) = if combined.contains("512") {
+                    (1u8, "2.16.840.1.101.3.4.4.1")
+                } else if combined.contains("1024") {
+                    (5u8, "2.16.840.1.101.3.4.4.3")
+                } else {
+                    (3u8, "2.16.840.1.101.3.4.4.2")
+                };
+                (
+                    "post-quantum-safe",
+                    lvl,
                     "kem",
-                    Some("2.16.840.1.101.3.4.4.2".to_string()),
+                    Some(kem_oid.to_string()),
                     vec!["NIST FIPS 203".to_string(), "NIST SP 800-53 SC-13".to_string(), "CNSA 2.0".to_string()],
-                ),
-                r if r.contains("MLDSA") || r.contains("DILITHIUM") => (
+                )
+            } else if r_norm.contains("MLDSA") || r_norm.contains("DILITHIUM") || r_norm.contains("FIPS204") {
+                let (lvl, dsa_oid) = if combined.contains("44") {
+                    (2u8, "2.16.840.1.101.3.4.3.17")
+                } else if combined.contains("87") {
+                    (5u8, "2.16.840.1.101.3.4.3.19")
+                } else {
+                    (3u8, "2.16.840.1.101.3.4.3.18")
+                };
+                (
                     "post-quantum-safe",
-                    3,
+                    lvl,
                     "signature",
-                    Some("2.16.840.1.101.3.4.3.18".to_string()),
+                    Some(dsa_oid.to_string()),
                     vec!["NIST FIPS 204".to_string(), "NIST SP 800-53 SC-13".to_string(), "CNSA 2.0".to_string()],
-                ),
-                r if r.contains("SLHDSA") || r.contains("SPHINCS") => (
+                )
+            } else if r_norm.contains("SLHDSA") || r_norm.contains("SPHINCS") || r_norm.contains("FIPS205") {
+                (
                     "post-quantum-safe",
-                    5,
+                    if combined.contains("256") { 5 } else if combined.contains("192") { 3 } else { 1 },
                     "signature",
-                    Some("2.16.840.1.101.3.4.3.22".to_string()),
+                    Some("2.16.840.1.101.3.4.3.20".to_string()),
                     vec!["NIST FIPS 205".to_string(), "NIST SP 800-53 SC-13".to_string()],
-                ),
-                r if r.contains("FALCON") || r.contains("FNDSA") => (
+                )
+            } else if r_norm.contains("FALCON") || r_norm.contains("FNDSA") {
+                (
                     "post-quantum-safe",
-                    5,
+                    if combined.contains("1024") { 5 } else { 1 },
                     "signature",
-                    Some("1.3.9999.3.1".to_string()),
-                    vec!["NIST FIPS 206".to_string(), "NIST SP 800-53 SC-13".to_string()],
-                ),
-                r if r.contains("LMS") || r.contains("XMSS") || r.contains("STATEFUL") => (
+                    Some(if combined.contains("1024") { "1.3.9999.3.4" } else { "1.3.9999.3.1" }.to_string()),
+                    vec!["NIST FIPS 206 (Draft)".to_string(), "NIST SP 800-53 SC-13".to_string()],
+                )
+            } else if r_norm.contains("LMS") || r_norm.contains("XMSS") {
+                (
                     "post-quantum-safe",
                     5,
                     "signature",
                     Some("1.2.840.113549.1.9.16.3.17".to_string()),
                     vec!["NIST SP 800-208".to_string(), "RFC 8554".to_string(), "RFC 8391".to_string()],
-                ),
-                r if r.contains("BIKE") => (
-                    "post-quantum-safe",
-                    1,
-                    "kem",
-                    None,
-                    vec!["NIST Round 4 Alternate".to_string(), "QC-MDPC".to_string()],
-                ),
-                r if r.contains("HQC") => (
-                    "post-quantum-safe",
-                    1,
-                    "kem",
-                    None,
-                    vec!["NIST Round 4 Alternate".to_string(), "Hamming Quasi-Cyclic".to_string()],
-                ),
-                r if r.contains("MCELIECE") => (
-                    "post-quantum-safe",
-                    5,
-                    "kem",
-                    None,
-                    vec!["NIST Round 4 Alternate".to_string(), "Classic McEliece Goppa".to_string()],
-                ),
-                r if r.contains("FRODO") => (
-                    "post-quantum-safe",
-                    3,
-                    "kem",
-                    None,
-                    vec!["ISO/IEC 14888-4".to_string(), "BSI/ANSSI PQC Recommendation".to_string(), "Conservative Plain-LWE".to_string()],
-                ),
-                r if r.contains("NTRU") || r.contains("SNTRUP") => (
-                    "post-quantum-safe",
-                    3,
-                    "kem",
-                    None,
-                    vec!["OpenSSH Hybrid PQC".to_string(), "Streamlined NTRU Prime sntrup761".to_string()],
-                ),
-                r if r.contains("RSA") => (
+                )
+            } else if r_norm.contains("BIKE") {
+                ("post-quantum-safe", 1, "kem", None, vec!["NIST Round 4 Alternate".to_string(), "QC-MDPC".to_string()])
+            } else if r_norm.contains("HQC") {
+                ("post-quantum-safe", 1, "kem", None, vec!["NIST Round 4 Alternate".to_string(), "Hamming Quasi-Cyclic".to_string()])
+            } else if r_norm.contains("MCELIECE") {
+                ("post-quantum-safe", 5, "kem", None, vec!["NIST Round 4 Alternate".to_string(), "Classic McEliece Goppa".to_string()])
+            } else if r_norm.contains("FRODO") {
+                ("post-quantum-safe", 3, "kem", None, vec!["ISO/IEC 14888-4".to_string(), "Conservative Plain-LWE".to_string()])
+            } else if r_norm.contains("NTRU") || r_norm.contains("SNTRUP") {
+                ("post-quantum-safe", 3, "kem", None, vec!["OpenSSH Hybrid PQC".to_string(), "sntrup761".to_string()])
+            } else if r_norm.contains("RS256") || r_norm.contains("ES256") || r_norm.contains("CERTSIGALG") || r_norm.contains("DSA001") || (r_norm.contains("DSA") && q_risk == "VULNERABLE") {
+                (
+                    "quantum-vulnerable",
+                    0,
+                    "signature",
+                    Some(if r_norm.contains("ES") { "1.2.840.10045.4.3.2" } else { "1.2.840.113549.1.1.11" }.to_string()),
+                    vec!["NIST SP 800-53 SC-13 (Transition Required)".to_string()],
+                )
+            } else if r_norm.contains("DH001") || r_norm.contains("DIFFIE") || r_norm.contains("ECDH") || r_norm.contains("X25519") || r_norm.contains("KEX") {
+                (
+                    "quantum-vulnerable",
+                    0,
+                    "keyagree",
+                    Some(if r_norm.contains("X25519") { "1.3.101.110" } else { "1.2.840.113549.1.3.1" }.to_string()),
+                    vec!["NIST SP 800-53 SC-13 (Transition Required)".to_string()],
+                )
+            } else if r_norm.contains("RSA") {
+                (
                     "quantum-vulnerable",
                     0,
                     "public-key",
                     Some("1.2.840.113549.1.1.1".to_string()),
-                    vec!["NIST SP 800-53 SC-13 (Transition Required)".to_string(), "ISO/IEC 27001 A.8.24".to_string(), "PCI DSS v4.0.1 Req 12.3.3".to_string(), "NIST SP 800-227".to_string()],
-                ),
-                r if r.contains("ECC") || r.contains("ECDSA") || r.contains("ECDH") => (
+                    vec!["NIST SP 800-53 SC-13 (Transition Required)".to_string(), "ISO/IEC 27001 A.8.24".to_string(), "PCI DSS v4.0.1 Req 12.3.3".to_string()],
+                )
+            } else if r_norm.contains("ECC") || r_norm.contains("ECDSA") {
+                (
                     "quantum-vulnerable",
                     0,
                     "keyagree",
                     Some("1.2.840.10045.2.1".to_string()),
-                    vec!["NIST SP 800-53 SC-13 (Transition Required)".to_string(), "PCI DSS v4.0.1 Req 12.3.3".to_string(), "NIST SP 800-227".to_string()],
-                ),
-                r if r.contains("MD5") => (
-                    "classically-broken",
-                    0,
-                    "hash",
-                    Some("1.2.840.113549.2.5".to_string()),
-                    vec!["NIST SP 800-131A (Disallowed)".to_string(), "PCI DSS v4.0.1 Req 12.3.3".to_string()],
-                ),
-                r if r.contains("SHA1") => (
-                    "classically-broken",
-                    0,
-                    "hash",
-                    Some("1.3.14.3.2.26".to_string()),
-                    vec!["NIST SP 800-131A (Disallowed)".to_string(), "PCI DSS v4.0.1 Req 12.3.3".to_string()],
-                ),
-                r if r.contains("AES") => (
-                    "post-quantum-safe",
+                    vec!["NIST SP 800-53 SC-13 (Transition Required)".to_string(), "PCI DSS v4.0.1 Req 12.3.3".to_string()],
+                )
+            } else if r_norm.contains("ED25519") {
+                ("quantum-vulnerable", 0, "signature", Some("1.3.101.112".to_string()), vec!["RFC 8032".to_string(), "NIST SP 800-53 SC-13 (Transition Required)".to_string()])
+            } else if r_norm.contains("MD5") {
+                ("classically-broken", 0, "hash", Some("1.2.840.113549.2.5".to_string()), vec!["NIST SP 800-131A (Disallowed)".to_string(), "PCI DSS v4.0.1 Req 12.3.3".to_string()])
+            } else if r_norm.contains("SHA1") || r_norm.contains("SHA224") || r_norm.contains("RIPEMD") {
+                ("classically-broken", 0, "hash", Some("1.3.14.3.2.26".to_string()), vec!["NIST SP 800-131A (Disallowed)".to_string(), "PCI DSS v4.0.1 Req 12.3.3".to_string()])
+            } else if r_norm.contains("3DES") || r_norm.contains("DESEDE3") {
+                ("classically-broken", 0, "symmetric-cipher", Some("1.2.840.113549.3.7".to_string()), vec!["NIST SP 800-131A (Disallowed)".to_string(), "CWE-327".to_string()])
+            } else if r_norm.contains("DES") || r_norm.contains("RC4") || r_norm.contains("RC2") || r_norm.contains("BLOWFISH") {
+                let oid_s = if r_norm.contains("DES") { Some("1.3.14.3.2.7".to_string()) } else if r_norm.contains("RC4") { Some("1.2.840.113549.3.4".to_string()) } else { None };
+                ("classically-broken", 0, "symmetric-cipher", oid_s, vec!["NIST SP 800-131A (Disallowed)".to_string(), "CWE-327".to_string()])
+            } else if r_norm.contains("AES") {
+                let is_safe_aes = q_risk == "SAFE" || combined.contains("256");
+                (
+                    if is_safe_aes { "post-quantum-safe" } else { "partial" },
                     1,
                     "symmetric-cipher",
-                    Some("2.16.840.1.101.3.4.1.46".to_string()),
-                    vec!["NIST FIPS 197".to_string(), "NIST SP 800-53 SC-13".to_string(), "PCI DSS v4.0.1 Req 12.3.3".to_string()],
-                ),
-                r if r.contains("CHACHA") => (
-                    "post-quantum-safe",
-                    1,
-                    "symmetric-cipher",
-                    Some("1.2.840.113549.1.9.16.3.18".to_string()),
-                    vec!["RFC 8439".to_string(), "NIST SP 800-53 SC-13".to_string(), "PCI DSS v4.0.1 Req 12.3.3".to_string()],
-                ),
-                r if r.contains("DES") || r.contains("RC4") || r.contains("BLOWFISH") => (
-                    "classically-broken",
-                    0,
-                    "symmetric-cipher",
-                    Some("1.2.840.113549.3.4".to_string()),
-                    vec!["NIST SP 800-131A (Disallowed)".to_string(), "CWE-327".to_string(), "PCI DSS v4.0.1 Req 12.3.3".to_string()],
-                ),
-                r if r.contains("SHA256") || r.contains("SHA384") || r.contains("SHA512") || r.contains("SHA3") || r.contains("SHAKE") => (
-                    "post-quantum-safe",
-                    1,
-                    "hash",
-                    Some("2.16.840.1.101.3.4.2.1".to_string()),
-                    vec!["NIST FIPS 180-4".to_string(), "NIST FIPS 202".to_string()],
-                ),
-                r if r.contains("X25519") => (
-                    "quantum-vulnerable",
-                    0,
-                    "keyagree",
-                    Some("1.3.101.110".to_string()),
-                    vec!["RFC 7748".to_string(), "NIST SP 800-53 SC-13 (Transition Required)".to_string()],
-                ),
-                r if r.contains("ED25519") => (
-                    "quantum-vulnerable",
-                    0,
-                    "signature",
-                    Some("1.3.101.112".to_string()),
-                    vec!["RFC 8032".to_string(), "NIST SP 800-53 SC-13 (Transition Required)".to_string()],
-                ),
-                _ => match finding.vulnerability_class.as_str() {
-                    "Hardcoded Cryptographic Secret" => (
+                    Some(if is_safe_aes { "2.16.840.1.101.3.4.1.46" } else { "2.16.840.1.101.3.4.1.2" }.to_string()),
+                    vec!["NIST FIPS 197".to_string(), "NIST SP 800-53 SC-13".to_string()],
+                )
+            } else if r_norm.contains("CHACHA") {
+                ("post-quantum-safe", 1, "symmetric-cipher", Some("1.2.840.113549.1.9.16.3.18".to_string()), vec!["RFC 8439".to_string(), "NIST SP 800-53 SC-13".to_string()])
+            } else if r_norm.contains("SHA256") || r_norm.contains("SHA384") || r_norm.contains("SHA512") || r_norm.contains("SHA2") || r_norm.contains("HMAC") || r_norm.contains("SHA3") || r_norm.contains("SHAKE") {
+                let (hash_lvl, hash_oid) = if combined.contains("512") {
+                    (3u8, "2.16.840.1.101.3.4.2.3")
+                } else if combined.contains("384") {
+                    (2u8, "2.16.840.1.101.3.4.2.2")
+                } else if r_norm.contains("SHA3") || r_norm.contains("SHAKE") {
+                    (2u8, "2.16.840.1.101.3.4.2.8")
+                } else {
+                    (1u8, "2.16.840.1.101.3.4.2.1")
+                };
+                ("post-quantum-safe", hash_lvl, "hash", Some(hash_oid.to_string()), vec!["NIST FIPS 180-4".to_string(), "NIST FIPS 202".to_string()])
+            } else {
+                match finding.vulnerability_class.as_str() {
+                    "Hardcoded Cryptographic Secret" | "Key Material & Secrets" | "Secrets & Credentials" => (
                         "classically-broken",
                         0,
                         "secret-key",
                         None,
                         vec!["CWE-798".to_string(), "NIST SP 800-53 IA-7".to_string()],
                     ),
-                    "Weak Cryptographic Hash" | "Weak Symmetric Cipher" => (
+                    "Weak Cryptographic Hash" | "Weak Symmetric Cipher" | "Hash Functions" => (
                         "classically-broken",
                         0,
                         "hash",
@@ -302,24 +353,49 @@ impl CbomGenerator {
                         vec!["NIST SP 800-131A".to_string()],
                     ),
                     _ => {
-                        let status = match q_risk {
-                            "SAFE" => "post-quantum-safe",
-                            "HYBRID" => "hybrid",
-                            "PARTIAL" => "partial",
-                            _ => "quantum-vulnerable",
+                        let sev_upper = finding.severity.to_uppercase();
+                        let is_impl_vuln = matches!(sev_upper.as_str(), "CRITICAL" | "HIGH");
+                        let status = if is_impl_vuln {
+                            "classically-broken"
+                        } else {
+                            match q_risk.as_str() {
+                                "SAFE" => "post-quantum-safe",
+                                "HYBRID" => "hybrid",
+                                "PARTIAL" => "partial",
+                                _ => "quantum-vulnerable",
+                            }
                         };
-                        let nist = if status == "post-quantum-safe" { 3 } else { 0 };
-                        (status, nist, "algorithm", None, vec!["NIST SP 800-53 SC-13".to_string()])
+                        let nist = if status == "post-quantum-safe" { 3 } else if status == "hybrid" { 2 } else { 0 };
+                        let fallback_prim = if status == "quantum-vulnerable" { "public-key" } else { "algorithm" };
+                        (status, nist, fallback_prim, None, vec!["NIST SP 800-53 SC-13".to_string()])
                     }
-                },
+                }
+            };
+
+            let asset_type = if prim == "secret-key" {
+                "secret-key"
+            } else if r_norm.contains("CERT") {
+                "certificate"
+            } else {
+                "algorithm"
+            };
+
+            let norm_path = finding.file_path.replace('\\', "/");
+            let base_ref = format!("crypto:{}:L{}", norm_path, finding.line_number);
+            let occ = ref_counts.entry(base_ref.clone()).or_insert(0);
+            *occ += 1;
+            let bom_ref = if *occ == 1 {
+                base_ref
+            } else {
+                format!("{}:{}", base_ref, *occ)
             };
 
             components.push(CbomComponent {
                 r#type: "cryptographic-asset".to_string(),
                 name: finding.vulnerability_class.clone(),
-                bom_ref: format!("crypto-asset-{}", idx + 1),
+                bom_ref,
                 crypto_properties: CryptoProperties {
-                    asset_type: "algorithm".to_string(),
+                    asset_type: asset_type.to_string(),
                     oid,
                     standards,
                     algorithm_properties: AlgorithmProperties {
@@ -327,7 +403,7 @@ impl CbomGenerator {
                         classical_security_level: if quantum_status == "classically-broken" { 0 } else { 128 },
                         nist_quantum_security_level: nist_level,
                         quantum_refinement: quantum_status.to_string(),
-                        execution_location: format!("{}:L{}", finding.file_path, finding.line_number),
+                        execution_location: format!("{}:L{}", norm_path, finding.line_number),
                     },
                 },
             });

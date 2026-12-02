@@ -62,6 +62,57 @@ pub fn is_log_or_help_text(line: &str) -> bool {
     help_patterns.iter().any(|p| trimmed.contains(p))
 }
 
+fn is_test_path(path: &Path) -> bool {
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if file_name.contains(".test.")
+        || file_name.contains(".spec.")
+        || file_name.ends_with("_test.rs")
+        || file_name.ends_with("_test.go")
+        || file_name.ends_with("_test.py")
+        || file_name.starts_with("test_")
+    {
+        return true;
+    }
+    if path.is_relative() {
+        path.components().any(|comp| {
+            let s = comp.as_os_str().to_string_lossy().to_ascii_lowercase();
+            matches!(s.as_str(), "test" | "tests" | "__tests__" | "spec" | "specs" | "fixtures" | "mocks")
+        })
+    } else {
+        path.parent()
+            .and_then(|p| p.file_name())
+            .map(|n| {
+                let s = n.to_string_lossy().to_ascii_lowercase();
+                matches!(s.as_str(), "test" | "tests" | "__tests__" | "spec" | "specs" | "fixtures" | "mocks")
+            })
+            .unwrap_or(false)
+    }
+}
+
+fn is_doc_path(path: &Path, ext: &str) -> bool {
+    if matches!(ext, "md" | "txt" | "rst" | "adoc") {
+        return true;
+    }
+    if path.is_relative() {
+        path.components().any(|comp| {
+            let s = comp.as_os_str().to_string_lossy().to_ascii_lowercase();
+            matches!(s.as_str(), "doc" | "docs")
+        })
+    } else {
+        path.parent()
+            .and_then(|p| p.file_name())
+            .map(|n| {
+                let s = n.to_string_lossy().to_ascii_lowercase();
+                matches!(s.as_str(), "doc" | "docs")
+            })
+            .unwrap_or(false)
+    }
+}
+
 /// The enterprise multi-layer AST and pattern scanning engine.
 pub struct CoreAstEngine {}
 
@@ -82,12 +133,11 @@ impl CoreAstEngine {
     pub fn scan_monorepo(&self, files: Vec<(&Path, &str)>) -> Vec<SecurityFinding> {
         files.into_par_iter()
             .flat_map(|(path, content)| {
-                let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+                let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
                 let path_str = path.to_string_lossy().to_string();
-                let is_test_file = path_str.contains("test") || path_str.contains("spec") || path_str.contains("_test.");
-                let is_doc_file = ext == "md" || ext == "txt" || ext == "rst" || path_str.contains("docs/");
+                let is_test_file = is_test_path(path);
 
-                if is_doc_file {
+                if is_doc_path(path, &ext) {
                     // Skip documentation files from reporting false positive findings
                     return vec![];
                 }
@@ -95,24 +145,33 @@ impl CoreAstEngine {
                 let lines: Vec<&str> = content.lines().collect();
                 let mut extracted = Vec::new();
                 let mut deduplication_set: HashSet<(u32, &'static str)> = HashSet::new();
+                let mut in_block_comment = false;
 
-                // ── 1. 95+ Pattern Catalog Multi-Line & Line-by-Line Scanner ───────
+                // ── 1. 193+ Pattern Catalog Line-by-Line Scanner ───────
                 for (line_idx, line) in lines.iter().enumerate() {
                     let line_trim = line.trim();
                     if line_trim.is_empty() {
                         continue;
                     }
                     let line_num = line_idx as u32 + 1;
-                    let is_comment = line_trim.starts_with("//")
+                    let starts_block = !in_block_comment && line_trim.starts_with("/*");
+                    let ends_block = (in_block_comment || starts_block) && line_trim.contains("*/");
+                    let is_comment = in_block_comment
+                        || line_trim.starts_with("//")
                         || line_trim.starts_with('#')
                         || line_trim.starts_with("/*")
                         || line_trim.starts_with('*')
                         || line_trim.starts_with("<!--");
+                    if starts_block && !ends_block {
+                        in_block_comment = true;
+                    } else if in_block_comment && ends_block {
+                        in_block_comment = false;
+                    }
 
                     let is_log_or_help = is_log_or_help_text(line);
 
                     for pat in ALL_PATTERNS.iter() {
-                        if pat.regex.is_match(line) {
+                        if let Some(m) = pat.regex.find(line) {
                             // Check inline suppression (// pqcanary:ignore)
                             if SuppressionEngine::is_suppressed(&lines, line_num, pat.def.id, pat.def.category) {
                                 continue;
@@ -124,9 +183,7 @@ impl CoreAstEngine {
                             }
                             deduplication_set.insert(key);
 
-                            let col = line.find(pat.def.name)
-                                .or_else(|| line.find(line_trim))
-                                .unwrap_or(0) as u32 + 1;
+                            let col = line[..m.start()].chars().count() as u32 + 1;
 
                             let confidence = if is_comment || is_log_or_help {
                                 "LOW"
@@ -160,7 +217,9 @@ impl CoreAstEngine {
                     // ── 2. Shannon High-Entropy Token Detection (Hardcoded Secrets) ─
                     if !is_comment {
                         for word in line.split_whitespace() {
-                            let clean = word.trim_matches(|c: char| c == '"' || c == '\'' || c == '`' || c == '=' || c == ';' || c == ',');
+                            let clean = word.trim_matches(|c: char| {
+                                matches!(c, '"' | '\'' | '`' | '=' | ';' | ',' | '(' | ')' | '[' | ']' | '{' | '}' | ':')
+                            });
                             if clean.len() >= 24
                                 && !clean.contains('/') && !clean.contains('\\')
                                 && !clean.starts_with("http") && !clean.starts_with("file:")
@@ -174,14 +233,15 @@ impl CoreAstEngine {
                                     let key = (line_num, "SECRET-ENTROPY-001");
                                     if !deduplication_set.contains(&key) {
                                         deduplication_set.insert(key);
-                                        let snippet = extract_code_snippet(&lines, line_num, 2);
+                                        let raw_snippet = extract_code_snippet(&lines, line_num, 2);
+                                        let snippet = raw_snippet.replace(clean, "[MASKED_HIGH_ENTROPY_SECRET]");
                                         let fingerprint = compute_finding_fingerprint(&path_str, "SECRET-ENTROPY-001", clean);
 
                                         extracted.push(SecurityFinding {
                                             file_path: path_str.clone(),
-                                            pattern_name: format!("High-Entropy Hardcoded Secret: '{:.12}...' (entropy={:.2} bits/char)", clean, entropy),
+                                            pattern_name: format!("High-Entropy Hardcoded Secret (entropy={:.2} bits/char, len={})", entropy, clean.chars().count()),
                                             line_number: line_num,
-                                            column_number: 1,
+                                            column_number: line.find(clean).map(|b| line[..b].chars().count() as u32 + 1).unwrap_or(1),
                                             severity: "CRITICAL".to_string(),
                                             rule_id: "SECRET-ENTROPY-001".to_string(),
                                             category: "Key Material & Secrets".to_string(),
@@ -201,8 +261,9 @@ impl CoreAstEngine {
                 }
 
                 // ── 3. Tree-sitter Semantic AST Queries ────────────────────────────
-                let language_opt: Option<Language> = match ext {
-                    "ts" | "tsx" => Some(tree_sitter_typescript::language_typescript()),
+                let language_opt: Option<Language> = match ext.as_str() {
+                    "ts"  => Some(tree_sitter_typescript::language_typescript()),
+                    "tsx" => Some(tree_sitter_typescript::language_tsx()),
                     "js" | "jsx" => Some(tree_sitter_javascript::language()),
                     "rs"         => Some(tree_sitter_rust::language()),
                     "py"         => Some(tree_sitter_python::language()),
@@ -213,7 +274,7 @@ impl CoreAstEngine {
                     let mut parser = Parser::new();
                     if parser.set_language(&language).is_ok() {
                         if let Some(tree) = parser.parse(content, None) {
-                            let call_query_str = match ext {
+                            let call_query_str = match ext.as_str() {
                                 "ts" | "tsx" | "js" | "jsx" => {
                                     r#"
                                     (call_expression
@@ -221,7 +282,10 @@ impl CoreAstEngine {
                                         (member_expression property: (property_identifier) @fn_name)
                                         (identifier) @fn_name
                                       ]
-                                      arguments: (arguments (string (string_fragment) @algo_arg))
+                                      arguments: (arguments [
+                                        (string (string_fragment) @algo_arg)
+                                        (template_string) @algo_arg
+                                      ]?)
                                     )
                                     "#
                                 }
@@ -232,7 +296,22 @@ impl CoreAstEngine {
                                         (attribute attribute: (identifier) @fn_name)
                                         (identifier) @fn_name
                                       ]
-                                      arguments: (argument_list (string) @algo_arg)
+                                      arguments: (argument_list (string)? @algo_arg)
+                                    )
+                                    "#
+                                }
+                                "rs" => {
+                                    r#"
+                                    (call_expression
+                                      function: [
+                                        (scoped_identifier name: (identifier) @fn_name)
+                                        (field_expression field: (field_identifier) @fn_name)
+                                        (identifier) @fn_name
+                                      ]
+                                      arguments: (arguments [
+                                        (string_literal) @algo_arg
+                                        (raw_string_literal) @algo_arg
+                                      ]?)
                                     )
                                     "#
                                 }
@@ -240,13 +319,17 @@ impl CoreAstEngine {
                             };
 
                             static TS_QUERY: std::sync::OnceLock<Option<Query>> = std::sync::OnceLock::new();
+                            static TSX_QUERY: std::sync::OnceLock<Option<Query>> = std::sync::OnceLock::new();
                             static JS_QUERY: std::sync::OnceLock<Option<Query>> = std::sync::OnceLock::new();
                             static PY_QUERY: std::sync::OnceLock<Option<Query>> = std::sync::OnceLock::new();
+                            static RS_QUERY: std::sync::OnceLock<Option<Query>> = std::sync::OnceLock::new();
 
-                            let query_opt = match ext {
-                                "ts" | "tsx" => TS_QUERY.get_or_init(|| Query::new(&tree_sitter_typescript::language_typescript(), call_query_str).ok()),
+                            let query_opt = match ext.as_str() {
+                                "ts" => TS_QUERY.get_or_init(|| Query::new(&tree_sitter_typescript::language_typescript(), call_query_str).ok()),
+                                "tsx" => TSX_QUERY.get_or_init(|| Query::new(&tree_sitter_typescript::language_tsx(), call_query_str).ok()),
                                 "js" | "jsx" => JS_QUERY.get_or_init(|| Query::new(&tree_sitter_javascript::language(), call_query_str).ok()),
                                 "py" => PY_QUERY.get_or_init(|| Query::new(&tree_sitter_python::language(), call_query_str).ok()),
+                                "rs" => RS_QUERY.get_or_init(|| Query::new(&tree_sitter_rust::language(), call_query_str).ok()),
                                 _ => &None,
                             };
 
@@ -254,66 +337,72 @@ impl CoreAstEngine {
                                 let mut cursor = QueryCursor::new();
                                 let matches = cursor.matches(query, tree.root_node(), content.as_bytes());
 
-                                static DANGEROUS_CALL_RE: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
-                                let dangerous_call_patterns = DANGEROUS_CALL_RE.get_or_init(|| {
-                                    regex::Regex::new(r"(?i)(createhash|createcipher|createcipheriv|createdecipher|md5|sha1|sha-1|des|rc4)").ok()
+                                static WEAK_FN_RE: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
+                                static WEAK_ALGO_RE: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
+                                static FACTORY_FN_RE: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
+                                let weak_fn_re = WEAK_FN_RE.get_or_init(|| {
+                                    regex::Regex::new(r"(?i)^(?:createcipher|createdecipher|md5|sha1|rc4|rc2|des_ecb_encrypt|des_cbc_encrypt|hmac_md5|hmac_sha1|new_md5|new_sha1)$").ok()
+                                });
+                                let weak_algo_re = WEAK_ALGO_RE.get_or_init(|| {
+                                    regex::Regex::new(r"(?i)\b(?:md5|sha1|sha-1|des|3des|des-ede3|rc4|rc2|blowfish|ecb|aes-128-ecb|aes-128-cbc)\b").ok()
+                                });
+                                let factory_fn_re = FACTORY_FN_RE.get_or_init(|| {
+                                    regex::Regex::new(r"(?i)^(?:createhash|createhmac|createcipheriv|createdecipheriv|getinstance|new|digest)$").ok()
                                 });
 
-                                    for m in matches {
-                                        let fn_name = m.captures.iter()
-                                            .find(|c| query.capture_names().get(c.index as usize).copied() == Some("fn_name"))
-                                            .and_then(|c| {
-                                                let s = c.node.start_byte();
-                                                let e = c.node.end_byte();
-                                                content.get(s..e)
-                                            });
-                                        let algo_arg = m.captures.iter()
-                                            .find(|c| query.capture_names().get(c.index as usize).copied() == Some("algo_arg"))
-                                            .and_then(|c| {
-                                                let s = c.node.start_byte();
-                                                let e = c.node.end_byte();
-                                                content.get(s..e)
-                                            });
+                                for m in matches {
+                                    let fn_capture = m.captures.iter()
+                                        .find(|c| query.capture_names().get(c.index as usize).copied() == Some("fn_name"));
+                                    let fn_name = fn_capture.and_then(|c| {
+                                        content.get(c.node.start_byte()..c.node.end_byte())
+                                    });
+                                    let algo_arg = m.captures.iter()
+                                        .find(|c| query.capture_names().get(c.index as usize).copied() == Some("algo_arg"))
+                                        .and_then(|c| {
+                                            content.get(c.node.start_byte()..c.node.end_byte())
+                                        });
 
-                                        if let (Some(fn_name), Some(algo)) = (fn_name, algo_arg) {
-                                            let algo_clean = algo.trim_matches(|c: char| c == '"' || c == '\'' || c == '`');
-                                            let is_dangerous = dangerous_call_patterns.as_ref()
-                                                .map(|re| re.is_match(fn_name) || re.is_match(algo_clean))
-                                                .unwrap_or(false);
-                                            if is_dangerous {
-                                                let first_node = match m.captures.first() {
-                                                    Some(c) => c.node,
-                                                    None => continue,
-                                                };
-                                                let line_num = first_node.start_position().row as u32 + 1;
-                                                let col = first_node.start_position().column as u32 + 1;
+                                    if let Some(fn_name) = fn_name {
+                                        let algo_clean = algo_arg
+                                            .map(|a| a.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | 'r' | '#')).trim())
+                                            .unwrap_or("");
+                                        let is_weak_fn = weak_fn_re.as_ref().map(|re| re.is_match(fn_name)).unwrap_or(false);
+                                        let is_factory_with_weak_algo = factory_fn_re.as_ref().map(|re| re.is_match(fn_name)).unwrap_or(false)
+                                            && !algo_clean.is_empty()
+                                            && weak_algo_re.as_ref().map(|re| re.is_match(algo_clean)).unwrap_or(false);
+                                        if is_weak_fn || is_factory_with_weak_algo {
+                                            let anchor_node = match fn_capture.map(|c| c.node).or_else(|| m.captures.first().map(|c| c.node)) {
+                                                Some(n) => n,
+                                                None => continue,
+                                            };
+                                            let line_num = anchor_node.start_position().row as u32 + 1;
+                                            let col = anchor_node.start_position().column as u32 + 1;
 
-                                                if SuppressionEngine::is_suppressed(&lines, line_num, "AST-CRYPTO-CALL-001", "AST Calls") {
-                                                    continue;
-                                                }
+                                            if SuppressionEngine::is_suppressed(&lines, line_num, "AST-CRYPTO-CALL-001", "AST Calls") {
+                                                continue;
+                                            }
 
-                                                let key = (line_num, "AST-CRYPTO-CALL-001");
-                                                if !deduplication_set.contains(&key) {
-                                                    deduplication_set.insert(key);
-                                                    let snippet = extract_code_snippet(&lines, line_num, 2);
-                                                    let fingerprint = compute_finding_fingerprint(&path_str, "AST-CRYPTO-CALL-001", &format!("{}({})", fn_name, algo_clean));
+                                            let key = (line_num, "AST-CRYPTO-CALL-001");
+                                            if !deduplication_set.contains(&key) {
+                                                deduplication_set.insert(key);
+                                                let snippet = extract_code_snippet(&lines, line_num, 2);
+                                                let fingerprint = compute_finding_fingerprint(&path_str, "AST-CRYPTO-CALL-001", &format!("{}({})", fn_name, algo_clean));
 
-                                                    extracted.push(SecurityFinding {
-                                                        file_path: path_str.clone(),
-                                                        pattern_name: format!("Semantic AST Crypto Call: {}('{}')", fn_name, algo_clean),
-                                                        line_number: line_num,
-                                                        column_number: col,
-                                                        severity: "HIGH".to_string(),
-                                                        rule_id: "AST-CRYPTO-CALL-001".to_string(),
-                                                        category: "Semantic AST".to_string(),
-                                                        quantum_risk: "VULNERABLE".to_string(),
-                                                        confidence: "HIGH".to_string(),
-                                                        description: format!("Tree-sitter AST verified invocation of cryptographic function {}('{}').", fn_name, algo_clean),
-                                                        remediation: "Replace deprecated cryptographic primitive with NIST Post-Quantum standard or AES-256-GCM.".to_string(),
-                                                        snippet,
-                                                        fingerprint,
-                                                    });
-                                                }
+                                                extracted.push(SecurityFinding {
+                                                    file_path: path_str.clone(),
+                                                    pattern_name: format!("Semantic AST Crypto Call: {}('{}')", fn_name, algo_clean),
+                                                    line_number: line_num,
+                                                    column_number: col,
+                                                    severity: "HIGH".to_string(),
+                                                    rule_id: "AST-CRYPTO-CALL-001".to_string(),
+                                                    category: "Semantic AST".to_string(),
+                                                    quantum_risk: "VULNERABLE".to_string(),
+                                                    confidence: "HIGH".to_string(),
+                                                    description: format!("Tree-sitter AST verified invocation of cryptographic function {}('{}').", fn_name, algo_clean),
+                                                    remediation: "Replace deprecated cryptographic primitive with NIST Post-Quantum standard or AES-256-GCM.".to_string(),
+                                                    snippet,
+                                                    fingerprint,
+                                                });
                                             }
                                         }
                                     }
@@ -321,6 +410,7 @@ impl CoreAstEngine {
                             }
                         }
                     }
+                }
 
                 extracted
             })

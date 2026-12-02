@@ -99,7 +99,11 @@ impl PqcLatencyProfiler {
             sample_probes_count: samples,
         };
 
-        let latency_inflation = ((hybrid_dist.median_p50_ms - classical_dist.median_p50_ms) / classical_dist.median_p50_ms) * 100.0;
+        let latency_inflation = if classical_dist.median_p50_ms > 1e-6 {
+            ((hybrid_dist.median_p50_ms - classical_dist.median_p50_ms) / classical_dist.median_p50_ms) * 100.0
+        } else {
+            0.0
+        };
         let sla_breach = hybrid_dist.p99_ms > 100.0;
 
         let mut recommendations = Vec::new();
@@ -138,10 +142,10 @@ impl PqcLatencyProfiler {
         let total_sh = base_server_hello + kex_server_bytes;
         let total_wire = total_ch + total_sh + cert_bytes;
 
-        // MSS calculations: MTU - 40 bytes (20B IP + 20B TCP header)
+        // MSS calculations: IPv4 (20B IP + 20B TCP) vs IPv6 (40B IP + 20B TCP)
         let mss_1500 = 1460;
         let mss_1420 = 1380;
-        let mss_1280 = 1220;
+        let mss_1280 = 1220; // MTU 1280 - 40B IPv6 - 20B TCP
 
         let seg_1500 = total_wire.div_ceil(mss_1500);
         let seg_1420 = total_wire.div_ceil(mss_1420);

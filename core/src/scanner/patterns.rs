@@ -244,7 +244,7 @@ pub static ALL_PATTERNS: LazyLock<Vec<CompiledPattern>> = LazyLock::new(|| {
             id: "RSA-001",
             name: "RSA Algorithm Usage",
             category: "Asymmetric Encryption",
-            regex_pattern: r#"(?i)\b(RSA_PKCS1_PADDING|RSA_NO_PADDING|RSASSA-PKCS1-v1_5|RSA_generate_key|rsa\.GenerateKey|RSA\.generate|RSAPublicKey|RSAPrivateKey|crypto/rsa)\b"#,
+            regex_pattern: r#"(?i)(?:\b(?:RSA_PKCS1_PADDING|RSA_NO_PADDING|RSASSA-PKCS1-v1_5|RSA-OAEP|RSA_generate_key|rsa\.GenerateKey|RSA\.generate|RSAPublicKey|RSAPrivateKey|crypto/rsa)\b|\bgenerateKeyPair(?:Sync)?\s*\(\s*['"]rsa(?:-pss)?['"])"#,
 
             severity: "HIGH",
             quantum_risk: QuantumRisk::Vulnerable,
@@ -257,7 +257,7 @@ pub static ALL_PATTERNS: LazyLock<Vec<CompiledPattern>> = LazyLock::new(|| {
             id: "ECC-001",
             name: "Elliptic Curve Cryptography (ECDSA/ECDH)",
             category: "Asymmetric Encryption",
-            regex_pattern: r#"(?i)\b(ECDSA|ECDH|secp256k1|secp256r1|secp384r1|prime256v1|P-256|P-384|P-521|crypto/ecdsa|crypto/elliptic)\b"#,
+            regex_pattern: r#"(?i)(?:\b(?:ECDSA|ECDH|secp256k1|secp256r1|secp384r1|prime256v1|P-256|P-384|P-521|crypto/ecdsa|crypto/elliptic)\b|\bgenerateKeyPair(?:Sync)?\s*\(\s*['"]ec['"])"#,
 
             severity: "HIGH",
             quantum_risk: QuantumRisk::Vulnerable,
@@ -324,7 +324,7 @@ pub static ALL_PATTERNS: LazyLock<Vec<CompiledPattern>> = LazyLock::new(|| {
             id: "DES-001",
             name: "DES Encryption (Single DES - Broken)",
             category: "Symmetric Encryption",
-            regex_pattern: r#"(?i)\b(DES_ecb_encrypt|DES_cbc_encrypt|crypto/des\b|DESCryptoServiceProvider|"DES"\b|'DES'\b)\b"#,
+            regex_pattern: r#"(?i)(?:\b(DES_ecb_encrypt|DES_cbc_encrypt|crypto/des|DESCryptoServiceProvider)\b|"DES"|'DES')"#,
 
             severity: "CRITICAL",
             quantum_risk: QuantumRisk::Vulnerable,
@@ -428,7 +428,7 @@ pub static ALL_PATTERNS: LazyLock<Vec<CompiledPattern>> = LazyLock::new(|| {
             id: "AES-GCM-001",
             name: "AES-GCM Authenticated Encryption",
             category: "Symmetric Encryption",
-            regex_pattern: r#"(?i)\b(aes-256-gcm|aes-128-gcm|AES_GCM|Cipher\.getInstance\("AES/GCM/NoPadding"\))\b"#,
+            regex_pattern: r#"(?i)\b(aes-256-gcm|AES_GCM|Cipher\.getInstance\("AES/GCM/NoPadding"\))\b"#,
 
             severity: "INFO",
             quantum_risk: QuantumRisk::Safe,
@@ -441,7 +441,7 @@ pub static ALL_PATTERNS: LazyLock<Vec<CompiledPattern>> = LazyLock::new(|| {
             id: "CHACHA-001",
             name: "ChaCha20-Poly1305 AEAD",
             category: "Symmetric Encryption",
-            regex_pattern: r#"(?i)\b(chacha20-poly1305|ChaCha20Poly1305|crypto_aead_chacha20poly1305)\b"#,
+            regex_pattern: r#"(?i)\b(?:chacha20-poly1305(?:$|[^@a-zA-Z0-9_-])|ChaCha20Poly1305\b|crypto_aead_chacha20poly1305\b)"#,
 
             severity: "INFO",
             quantum_risk: QuantumRisk::Safe,
@@ -1246,7 +1246,7 @@ pub static ALL_PATTERNS: LazyLock<Vec<CompiledPattern>> = LazyLock::new(|| {
             id: "DEP-PY-WEAK-001",
             name: "Python Dependency: Classical / Legacy Crypto Package",
             category: "Dependency Manifests",
-            regex_pattern: r#"(?i)\b(pycrypto\b|pycryptodome\b|rsa\b|ecdsa\b)\s*([=><~]|\n)"#,
+            regex_pattern: r#"(?im)^\s*(?:pycrypto|pycryptodome|rsa|ecdsa)\b(?:\[[^\]]+\])?\s*(?:[=><~!]|$)"#,
 
             severity: "MEDIUM",
             quantum_risk: QuantumRisk::Vulnerable,
@@ -1405,7 +1405,7 @@ pub static ALL_PATTERNS: LazyLock<Vec<CompiledPattern>> = LazyLock::new(|| {
             id: "PQC-K8S-001",
             name: "Kubernetes Ingress: Insecure / Classical TLS Configuration",
             category: "Cloud & Middleware",
-            regex_pattern: r#"(?i)nginx\.ingress\.kubernetes\.io/ssl-(?:ciphers|protocols)\s*:\s*['"]?[^\n"]*(?:RSA|DES|3DES|RC4|TLSv1(?:\.0|\.1)?)\b"#,
+            regex_pattern: r#"(?i)nginx\.ingress\.kubernetes\.io/ssl-(?:ciphers|protocols)\s*:\s*['"]?[^\n"]*(?:(?:^|[\s:"'=,])(?:RSA|DES|3DES|RC4)(?:$|[\s:"',])|TLSv1(?:\.[01])?(?:[^.0-9]|$))"#,
             severity: "HIGH",
             quantum_risk: QuantumRisk::Vulnerable,
             default_confidence: Confidence::High,
@@ -1429,7 +1429,7 @@ pub static ALL_PATTERNS: LazyLock<Vec<CompiledPattern>> = LazyLock::new(|| {
             id: "PQC-PROXY-001",
             name: "Web Server: Deprecated / Non-Forward-Secret Cipher Suite",
             category: "Cloud & Middleware",
-            regex_pattern: r#"(?m)^\s*(?:ssl_ciphers|SSLCipherSuite)\s+[^;]*(?:RSA|DES-CBC3-SHA|3DES|RC4|DES)\b"#,
+            regex_pattern: r#"(?m)^\s*(?:ssl_ciphers|SSLCipherSuite)\s+[^;\n]*(?:^|[\s:"':])(?:RSA|DES-CBC3-SHA|3DES|RC4|DES)(?:$|[\s:"':;])"#,
             severity: "HIGH",
             quantum_risk: QuantumRisk::Vulnerable,
             default_confidence: Confidence::High,
@@ -1441,7 +1441,7 @@ pub static ALL_PATTERNS: LazyLock<Vec<CompiledPattern>> = LazyLock::new(|| {
             id: "PQC-PROXY-002",
             name: "Web Server: Legacy TLS 1.0 / 1.1 Protocol Enabled",
             category: "Cloud & Middleware",
-            regex_pattern: r#"(?m)^\s*(?:ssl_protocols|SSLProtocol|proxy_ssl_protocols)\s+[^;]*(?:TLSv1(?:\.0|\.1)?(?:$|[^0-9.]))"#,
+            regex_pattern: r#"(?m)^\s*(?:ssl_protocols|SSLProtocol|proxy_ssl_protocols)\s+[^;\n]*(?:^|[\s:"'+])(?:TLSv1(?:\.[01])?)(?:$|[\s;"'])"#,
             severity: "HIGH",
             quantum_risk: QuantumRisk::Vulnerable,
             default_confidence: Confidence::High,
@@ -1513,7 +1513,7 @@ pub static ALL_PATTERNS: LazyLock<Vec<CompiledPattern>> = LazyLock::new(|| {
             id: "PQC-CONF-JAVA-001",
             name: "Java Security Config: Weak Disabled Algorithms",
             category: "Cloud & Middleware",
-            regex_pattern: r#"(?i)jdk\.(?:tls|certpath)\.disabledAlgorithms\s*=\s*[^;\n]*\b(?:TLSv1(?:\.0|\.1)?|MD5|RC4)\b"#,
+            regex_pattern: r#"(?i)jdk\.(?:tls|certpath)\.disabledAlgorithms\s*=\s*[^;\n]*(?:TLSv1(?:\.[01])?(?:[^.0-9]|$)|\bMD5\b|\bRC4\b)"#,
             severity: "HIGH",
             quantum_risk: QuantumRisk::Vulnerable,
             default_confidence: Confidence::High,
@@ -1597,13 +1597,13 @@ pub static ALL_PATTERNS: LazyLock<Vec<CompiledPattern>> = LazyLock::new(|| {
         },
         PatternDefinition {
             id: "PQC-KEY-PKCS8-001",
-            name: "PKCS#8 Private Key Container",
+            name: "Encrypted PKCS#8 Private Key Container",
             category: "Certificates & Keys",
-            regex_pattern: r#"-----BEGIN (?:ENCRYPTED )?PRIVATE KEY-----"#,
-            severity: "HIGH",
-            quantum_risk: QuantumRisk::Unknown,
+            regex_pattern: r#"-----BEGIN ENCRYPTED PRIVATE KEY-----"#,
+            severity: "MEDIUM",
+            quantum_risk: QuantumRisk::Partial,
             default_confidence: Confidence::High,
-            description: "PKCS#8 private key structure detected.",
+            description: "Encrypted PKCS#8 private key block detected.",
             remediation: "Verify underlying algorithm is post-quantum safe or hybrid. Ensure encryption at rest.",
             tags: &["pkcs8", "private-key"],
         },
@@ -1826,9 +1826,9 @@ pub static ALL_PATTERNS: LazyLock<Vec<CompiledPattern>> = LazyLock::new(|| {
             id: "CVE-KYBERSLASH-001",
             name: "KyberSlash 1 & 2 Secret Division Timing Leak (CVE-2024-56145 / CVE-2024-56146)",
             category: "Real-World Cryptographic CVEs",
-            regex_pattern: r#"(?i)(?:\bkyberslash\b|poly_frommsg\s*\([^)]*\/|\bliboqs\s*<\s*0\.9\.2|\bpqclean_kyber.*division\b)"#,
+            regex_pattern: r#"(?i)(?:\bkyberslash\b|poly_frommsg\s*\([^)]*[^*\/]\s*\/(?:[^*]|$)|\bliboqs\s*<\s*0\.9\.2|\bpqclean_kyber.*division\b)"#,
             severity: "CRITICAL",
-            quantum_risk: QuantumRisk::Safe,
+            quantum_risk: QuantumRisk::Vulnerable,
             default_confidence: Confidence::High,
             description: "Secret-dependent integer division in ML-KEM/Kyber reference decapsulation leaking private key bits (CVE-2024-56145/CVE-2024-56146).",
             remediation: "Upgrade ML-KEM / Kyber implementations to patched constant-time releases (e.g. liboqs >= 0.9.2, PQClean >= Jan 2024, or FIPS 203 compliant constant-time code).",
@@ -2045,7 +2045,7 @@ pub static ALL_PATTERNS: LazyLock<Vec<CompiledPattern>> = LazyLock::new(|| {
             category: "Quantum Vulnerability Research",
             regex_pattern: r#"(?i)\b(falcon_vrfy_float|falcon_inner_fft|fpr_mul|fpr_add|fpr_norm)\b"#,
             severity: "HIGH",
-            quantum_risk: QuantumRisk::Safe,
+            quantum_risk: QuantumRisk::Vulnerable,
             default_confidence: Confidence::High,
             description: "Native hardware floating-point operations in Falcon lattice sampler leaking secret polynomial coefficients via microarchitectural timing differences.",
             remediation: "Use Karney constant-time emulation or constant-time fixed-point integer arithmetic for Falcon / FN-DSA (NIST FIPS 206) signature generation.",
@@ -2106,7 +2106,7 @@ pub static ALL_PATTERNS: LazyLock<Vec<CompiledPattern>> = LazyLock::new(|| {
             category: "Bleeding-Edge Cryptographic Research",
             regex_pattern: r#"(?i)(?:throw\s+new\s+.*DecapsulationException|return\s+Err\(.*DecapFailed|if\s*\(c\s*!=\s*c_prime\)\s*return\s*false)"#,
             severity: "HIGH",
-            quantum_risk: QuantumRisk::Safe,
+            quantum_risk: QuantumRisk::Vulnerable,
             default_confidence: Confidence::Medium,
             description: "Explicit rejection on invalid ciphertext during ML-KEM/Kyber decapsulation creates a 1-bit chosen-ciphertext oracle leaking secret lattice vectors.",
             remediation: "Enforce implicit rejection per NIST FIPS 203 Section 7: return pseudorandom key K = SHAKE256(z || c) when re-encryption check c != c' fails.",
@@ -2624,18 +2624,42 @@ impl SuppressionEngine {
                     return true;
                 }
 
-                // Check for specific rule ID or wildcard: e.g. "RSA-001", "RSA-*", "Category:Certificates"
-                let tokens: Vec<&str> = rest.split_whitespace().collect();
-                for token in tokens {
-                    let clean = token.trim_matches(|c: char| c == '[' || c == ']' || c == ',' || c == ';' || c == '*' || c == '"' || c == '\'');
-                    if clean.is_empty() {
-                        return true; // was wildcard like "*"
+                // Check for specific rule ID or wildcard: e.g. "RSA-001", "RSA-*", "category:Certificates"
+                let rule_lower = rule_id.to_lowercase();
+                let cat_lower = category.to_lowercase();
+                let mut saw_selector = false;
+                for token in rest.split_whitespace() {
+                    if token == "--" || token == "#" || token.starts_with("reason=") || token == "*/" || token == "-->" {
+                        break;
                     }
-                    if rule_id.to_lowercase().starts_with(clean)
-                        || category.to_lowercase().contains(clean)
+                    let clean = token.trim_matches(|c: char| c == '[' || c == ']' || c == ',' || c == ';' || c == '"' || c == '\'');
+                    if clean.is_empty() {
+                        continue;
+                    }
+                    saw_selector = true;
+                    if clean == "*" {
+                        return true;
+                    }
+                    if let Some(cat_sel) = clean.strip_prefix("category:") {
+                        if !cat_sel.is_empty() && (cat_lower == cat_sel || cat_lower.split_whitespace().any(|w| w == cat_sel)) {
+                            return true;
+                        }
+                        continue;
+                    }
+                    if let Some(prefix) = clean.strip_suffix('*') {
+                        if !prefix.is_empty() && rule_lower.starts_with(prefix) {
+                            return true;
+                        }
+                        continue;
+                    }
+                    if rule_lower == clean
+                        || (clean.len() >= 4 && cat_lower == clean)
                     {
                         return true;
                     }
+                }
+                if !saw_selector {
+                    return true;
                 }
             }
         }
@@ -2684,11 +2708,27 @@ pub fn sanitize_sensitive_evidence(text: &str) -> String {
         let mut inside_key = false;
 
         for line in out.lines() {
-            if line.contains("BEGIN") && line.contains("PRIVATE KEY") {
+            let has_begin = line.contains("BEGIN") && line.contains("PRIVATE KEY");
+            let has_end = line.contains("END") && line.contains("PRIVATE KEY");
+            if has_begin && has_end {
+                if let Some(prefix_end) = line.find("-----").and_then(|s| line[s + 5..].find("-----").map(|e| s + 5 + e + 5)) {
+                    let header = &line[..prefix_end];
+                    let footer = line.rfind("-----BEGIN").or_else(|| line.rfind("-----END"))
+                        .map(|idx| &line[idx..])
+                        .unwrap_or("-----END PRIVATE KEY-----");
+                    masked.push_str(header);
+                    masked.push_str(" [MASKED_PRIVATE_KEY_MATERIAL] ");
+                    masked.push_str(footer);
+                    masked.push('\n');
+                } else {
+                    masked.push_str("      | [MASKED_PRIVATE_KEY_MATERIAL]\n");
+                }
+                inside_key = false;
+            } else if has_begin {
                 inside_key = true;
                 masked.push_str(line);
                 masked.push_str("\n      | [MASKED_PRIVATE_KEY_MATERIAL]\n");
-            } else if line.contains("END") && line.contains("PRIVATE KEY") {
+            } else if has_end {
                 inside_key = false;
                 masked.push_str(line);
                 masked.push('\n');

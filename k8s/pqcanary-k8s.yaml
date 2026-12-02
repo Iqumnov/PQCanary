@@ -21,7 +21,7 @@ data:
   PQCANARY_WEB_DIR: "/app/web_dist"
   SCAN_CONCURRENCY: "8"
   CACHE_TTL_SECONDS: "3600"
-  PQCANARY_TEMP_DIR: "/tmp/pqcanary_git_scans"
+  TMPDIR: "/tmp/pqcanary-temp"
 
 ---
 apiVersion: apps/v1
@@ -60,7 +60,7 @@ spec:
         fsGroup: 1000
       containers:
         - name: pqcanary
-          image: pqcanary/pqcanary:latest
+          image: ghcr.io/iqumnov/pqcanary:latest
           imagePullPolicy: IfNotPresent
           ports:
             - name: http-api
@@ -109,7 +109,7 @@ spec:
             failureThreshold: 2
           volumeMounts:
             - name: tmp-volume
-              mountPath: /tmp
+              mountPath: /tmp/pqcanary-temp
       volumes:
         - name: tmp-volume
           emptyDir: {}

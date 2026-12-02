@@ -125,7 +125,11 @@ impl MetricsRegistry {
     // ─── Energy Accounting ────────────────────────────────────────────────────
 
     /// Record theoretical physical energy expended in Landauer simulations (joules).
-    pub fn add_heat(&mut self, joules: f64) { self.heat_dissipated_joules += joules; }
+    pub fn add_heat(&mut self, joules: f64) {
+        if joules.is_finite() && joules >= 0.0 {
+            self.heat_dissipated_joules += joules;
+        }
+    }
 
     // ─── API Counters ─────────────────────────────────────────────────────────
 

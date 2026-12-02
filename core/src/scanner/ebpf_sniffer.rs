@@ -151,65 +151,127 @@ impl EbpfSniffer {
         let mut selected_group = None;
         let mut sni_host = None;
 
-        // Skip to extensions block (approximate robust parser for wire telemetry)
         let mut cursor = handshake_offset + 4;
-        if direction == HandshakeDirection::ClientHello && payload.len() > cursor + 34 {
-            cursor += 2; // client version
+        let mut parsed_extensions_cleanly = false;
+        let parse_extensions_block = |payload: &[u8],
+                                      mut cur: usize,
+                                      is_server_hello: bool,
+                                      offered_groups: &mut Vec<NamedGroupInfo>,
+                                      selected_group: &mut Option<NamedGroupInfo>,
+                                      sni_host: &mut Option<String>| -> bool {
+            if cur + 2 > payload.len() {
+                return false;
+            }
+            let extensions_len = u16::from_be_bytes([payload[cur], payload[cur + 1]]) as usize;
+            cur += 2;
+            let ext_end = (cur + extensions_len).min(payload.len());
+
+            while cur + 4 <= ext_end {
+                let ext_type = u16::from_be_bytes([payload[cur], payload[cur + 1]]);
+                let ext_len = u16::from_be_bytes([payload[cur + 2], payload[cur + 3]]) as usize;
+                cur += 4;
+                let Some(next_ext) = cur.checked_add(ext_len) else { break; };
+                if next_ext > ext_end {
+                    break;
+                }
+
+                if ext_type == 0x0000 && cur + 2 <= next_ext {
+                    // SNI (Server Name Indication)
+                    let s_cursor = cur + 2;
+                    if s_cursor + 3 <= next_ext && payload[s_cursor] == 0 {
+                        let name_len = u16::from_be_bytes([payload[s_cursor + 1], payload[s_cursor + 2]]) as usize;
+                        let name_start = s_cursor + 3;
+                        if name_start.checked_add(name_len).map(|e| e <= next_ext).unwrap_or(false) {
+                            if let Ok(name) = std::str::from_utf8(&payload[name_start..name_start + name_len]) {
+                                *sni_host = Some(name.to_string());
+                            }
+                        }
+                    }
+                } else if ext_type == 0x000a && cur + 2 <= next_ext {
+                    // supported_groups (elliptic_curves)
+                    let list_len = u16::from_be_bytes([payload[cur], payload[cur + 1]]) as usize;
+                    let mut g_cursor = cur + 2;
+                    let g_end = (g_cursor + list_len).min(next_ext);
+                    while g_cursor + 2 <= g_end {
+                        let gid = u16::from_be_bytes([payload[g_cursor], payload[g_cursor + 1]]);
+                        offered_groups.push(Self::classify_group(gid));
+                        g_cursor += 2;
+                    }
+                } else if ext_type == 0x0033 && cur + 2 <= next_ext {
+                    if is_server_hello {
+                        // ServerHello KeyShareServerHello: group (u16) + optional key_exchange
+                        let gid = u16::from_be_bytes([payload[cur], payload[cur + 1]]);
+                        let info = Self::classify_group(gid);
+                        *selected_group = Some(info.clone());
+                        if !offered_groups.iter().any(|g| g.group_id == info.group_id) {
+                            offered_groups.push(info);
+                        }
+                    } else {
+                        // ClientHello KeyShareClientHello: client_shares_len (u16) + entries
+                        let shares_len = u16::from_be_bytes([payload[cur], payload[cur + 1]]) as usize;
+                        let mut c_cur = cur + 2;
+                        let c_end = (c_cur + shares_len).min(next_ext);
+                        while c_cur + 4 <= c_end {
+                            let cg = u16::from_be_bytes([payload[c_cur], payload[c_cur + 1]]);
+                            let kl = u16::from_be_bytes([payload[c_cur + 2], payload[c_cur + 3]]) as usize;
+                            let info = Self::classify_group(cg);
+                            if !offered_groups.iter().any(|g| g.group_id == info.group_id) {
+                                offered_groups.push(info);
+                            }
+                            c_cur = c_cur.saturating_add(4 + kl);
+                        }
+                    }
+                }
+                cur = next_ext;
+            }
+            true
+        };
+
+        if (direction == HandshakeDirection::ClientHello || direction == HandshakeDirection::ServerHello)
+            && payload.len() >= cursor + 35
+        {
+            cursor += 2; // legacy version
             cursor += 32; // random
             if cursor < payload.len() {
                 let session_id_len = payload[cursor] as usize;
                 cursor += 1 + session_id_len;
-                if cursor + 2 <= payload.len() {
-                    let cipher_suites_len = u16::from_be_bytes([payload[cursor], payload[cursor + 1]]) as usize;
-                    cursor += 2 + cipher_suites_len;
-                    if cursor < payload.len() {
-                        let comp_len = payload[cursor] as usize;
-                        cursor += 1 + comp_len;
-
-                        if cursor + 2 <= payload.len() {
-                            let extensions_len = u16::from_be_bytes([payload[cursor], payload[cursor + 1]]) as usize;
-                            cursor += 2;
-                            let ext_end = (cursor + extensions_len).min(payload.len());
-
-                            while cursor + 4 <= ext_end {
-                                let ext_type = u16::from_be_bytes([payload[cursor], payload[cursor + 1]]);
-                                let ext_len = u16::from_be_bytes([payload[cursor + 2], payload[cursor + 3]]) as usize;
-                                cursor += 4;
-                                let next_ext = cursor + ext_len;
-
-                                if ext_type == 0x0000 && cursor + 2 <= payload.len() {
-                                    // SNI (Server Name Indication)
-                                    let mut s_cursor = cursor + 2;
-                                    if s_cursor + 3 <= payload.len() && payload[s_cursor] == 0 {
-                                        let name_len = u16::from_be_bytes([payload[s_cursor + 1], payload[s_cursor + 2]]) as usize;
-                                        s_cursor += 3;
-                                        if s_cursor + name_len <= payload.len() {
-                                            if let Ok(name) = std::str::from_utf8(&payload[s_cursor..s_cursor + name_len]) {
-                                                sni_host = Some(name.to_string());
-                                            }
-                                        }
-                                    }
-                                } else if ext_type == 0x000a && cursor + 2 <= payload.len() {
-                                    // supported_groups (elliptic_curves)
-                                    let list_len = u16::from_be_bytes([payload[cursor], payload[cursor + 1]]) as usize;
-                                    let mut g_cursor = cursor + 2;
-                                    let g_end = (g_cursor + list_len).min(payload.len());
-                                    while g_cursor + 2 <= g_end {
-                                        let gid = u16::from_be_bytes([payload[g_cursor], payload[g_cursor + 1]]);
-                                        offered_groups.push(Self::classify_group(gid));
-                                        g_cursor += 2;
-                                    }
-                                }
-                                cursor = next_ext;
-                            }
+                if direction == HandshakeDirection::ClientHello {
+                    if cursor + 2 <= payload.len() {
+                        let cipher_suites_len = u16::from_be_bytes([payload[cursor], payload[cursor + 1]]) as usize;
+                        cursor += 2 + cipher_suites_len;
+                        if cursor < payload.len() {
+                            let comp_len = payload[cursor] as usize;
+                            cursor += 1 + comp_len;
+                            parsed_extensions_cleanly = parse_extensions_block(
+                                payload,
+                                cursor,
+                                false,
+                                &mut offered_groups,
+                                &mut selected_group,
+                                &mut sni_host,
+                            );
                         }
+                    }
+                } else {
+                    // ServerHello: 2-byte cipher_suite + 1-byte compression_method + extensions
+                    if cursor + 3 <= payload.len() {
+                        cursor += 3;
+                        parsed_extensions_cleanly = parse_extensions_block(
+                            payload,
+                            cursor,
+                            true,
+                            &mut offered_groups,
+                            &mut selected_group,
+                            &mut sni_host,
+                        );
                     }
                 }
             }
         }
 
-        // If direct group parsing failed or empty, perform pattern scan over payload for known group IDs
-        if offered_groups.is_empty() {
+        // Only allow short synthetic signature scan when wire framing was intentionally truncated (< 48B),
+        // never on full TLS handshakes where random nonces/key_share bytes could spuriously match group IDs.
+        if offered_groups.is_empty() && !parsed_extensions_cleanly && payload.len() < 48 {
             let known_ids = [
                 GROUP_X25519_MLKEM768,
                 GROUP_X25519_KYBER768,
@@ -236,7 +298,7 @@ impl EbpfSniffer {
             "CRITICAL: Handshake exclusively relies on classical key exchange (vulnerable to Shor's algorithm).".to_string()
         };
 
-        if direction == HandshakeDirection::ServerHello && !offered_groups.is_empty() {
+        if direction == HandshakeDirection::ServerHello && selected_group.is_none() && !offered_groups.is_empty() {
             selected_group = Some(offered_groups[0].clone());
         }
 

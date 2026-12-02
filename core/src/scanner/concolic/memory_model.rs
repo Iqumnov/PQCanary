@@ -156,8 +156,12 @@ impl SymbolicMemoryModel {
         }
 
         let base_addr = if address == 0 {
-            // Find continuous free page block on heap
+            // Allocate on the next page-aligned address >= program_break so all
+            // mapped pages in page_table use aligned base keys.
             self.program_break
+                .checked_add(PAGE_SIZE - 1)
+                .map(|v| self.get_page_base(v))
+                .ok_or("Segmentation Fault: Virtual address overflow")?
         } else {
             self.get_page_base(address)
         };
@@ -184,7 +188,7 @@ impl SymbolicMemoryModel {
         }
 
         if address == 0 {
-            self.program_break = self.program_break
+            self.program_break = base_addr
                 .checked_add(num_pages as u64 * PAGE_SIZE)
                 .ok_or("Heap limit exceeded: address space overflow")?;
         }
@@ -198,19 +202,31 @@ impl SymbolicMemoryModel {
             return Err("Invalid process break boundary");
         }
 
-        if new_break > self.program_break {
-            let diff = (new_break - self.program_break) as usize;
-            self.sys_mmap(self.program_break, diff, PagePermissions { read: true, write: true, execute: false })?;
-        } else if new_break < self.program_break {
-            // brk decrease: unmap pages
-            let mut current = self.get_page_base(self.program_break);
-            let target_base = self.get_page_base(new_break);
-            while current > target_base {
-                current -= PAGE_SIZE;
+        let old_pages_end = self
+            .program_break
+            .checked_add(PAGE_SIZE - 1)
+            .map(|v| self.get_page_base(v))
+            .ok_or("Heap boundary overflow")?;
+        let new_pages_end = new_break
+            .checked_add(PAGE_SIZE - 1)
+            .map(|v| self.get_page_base(v))
+            .ok_or("Heap boundary overflow")?;
+
+        if new_pages_end > old_pages_end {
+            let diff = (new_pages_end - old_pages_end) as usize;
+            self.sys_mmap(
+                old_pages_end,
+                diff,
+                PagePermissions { read: true, write: true, execute: false },
+            )?;
+        } else if new_pages_end < old_pages_end {
+            let mut current = new_pages_end;
+            while current < old_pages_end {
                 self.page_table.remove(&current);
+                current += PAGE_SIZE;
             }
-            self.program_break = new_break;
         }
+        self.program_break = new_break;
         Ok(self.program_break)
     }
 
@@ -235,8 +251,9 @@ impl SymbolicMemoryModel {
             alloc.active = false;
             // POSIX requires returning pages, we unmap the base allocation range
             let num_pages = alloc.size.div_ceil(PAGE_SIZE as usize);
+            let base = self.get_page_base(address);
             for i in 0..num_pages {
-                let page_addr = address + (i as u64 * PAGE_SIZE);
+                let page_addr = base + (i as u64 * PAGE_SIZE);
                 self.page_table.remove(&page_addr);
             }
             Ok(())

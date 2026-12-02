@@ -46,26 +46,53 @@ impl OtelCryptoExporter {
         };
 
         let mut records = Vec::new();
-        let base_timestamp = 1791565200000000000u64; // Nano timestamp
+        let base_timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
 
         for (idx, f) in findings.iter().enumerate() {
-            let is_pqc = f.quantum_risk.as_deref().unwrap_or("VULNERABLE") == "SAFE" || f.vulnerability_class.contains("Post-Quantum");
+            let qr = f.quantum_risk.as_deref().unwrap_or("VULNERABLE");
+            let qr_upper = qr.to_ascii_uppercase();
+            let rule = f.rule_id.as_deref().unwrap_or("");
+            let vc_lower = f.vulnerability_class.to_ascii_lowercase();
+            let desc_lower = f.description.to_ascii_lowercase();
+
+            let is_hybrid_or_pqc = qr_upper == "HYBRID"
+                || vc_lower.contains("hybrid")
+                || desc_lower.contains("hybrid")
+                || rule.to_ascii_uppercase().contains("HYBRID");
+
+            let op = if vc_lower.contains("ffi") || vc_lower.contains("memory") {
+                "memory_safety"
+            } else if vc_lower.contains("tls") || vc_lower.contains("ssh") || vc_lower.contains("transit") {
+                "transport_security"
+            } else if vc_lower.contains("hash") || desc_lower.contains("md5") || desc_lower.contains("sha") {
+                "digest_hashing"
+            } else if vc_lower.contains("symmetric") || desc_lower.contains("aes") || desc_lower.contains("des") {
+                "symmetric_encryption"
+            } else if vc_lower.contains("signature") || desc_lower.contains("dsa") || desc_lower.contains("ecdsa") {
+                "digital_signature"
+            } else {
+                "key_exchange_or_asymmetric"
+            };
+
             let mut attrs = HashMap::new();
-            attrs.insert("crypto.operation".to_string(), "key_exchange_or_signature".to_string());
+            attrs.insert("crypto.operation".to_string(), op.to_string());
             attrs.insert("crypto.algorithm".to_string(), f.vulnerability_class.clone());
-            attrs.insert("crypto.pqc.hybrid".to_string(), is_pqc.to_string());
-            attrs.insert("crypto.quantum_risk".to_string(), f.quantum_risk.clone().unwrap_or_else(|| "VULNERABLE".to_string()));
+            attrs.insert("crypto.pqc.hybrid".to_string(), is_hybrid_or_pqc.to_string());
+            attrs.insert("crypto.quantum_risk".to_string(), qr.to_string());
             attrs.insert("code.filepath".to_string(), f.file_path.clone());
             attrs.insert("code.lineno".to_string(), f.line_number.to_string());
             attrs.insert("security.rule_id".to_string(), f.rule_id.clone().unwrap_or_else(|| "PQC-GEN-001".to_string()));
 
             records.push(OtelCryptoRecord {
-                timestamp_unix_nano: base_timestamp + (idx as u64 * 1000000000),
+                timestamp_unix_nano: base_timestamp.saturating_add(idx as u64 * 1_000_000),
                 service_name: service_name.to_string(),
-                operation: "asymmetric_cryptography".to_string(),
+                operation: op.to_string(),
                 algorithm: f.vulnerability_class.clone(),
-                is_pqc_hybrid: is_pqc,
-                quantum_risk: f.quantum_risk.clone().unwrap_or_else(|| "VULNERABLE".to_string()),
+                is_pqc_hybrid: is_hybrid_or_pqc,
+                quantum_risk: qr.to_string(),
                 file_location: format!("{}:{}", f.file_path, f.line_number),
                 severity: f.severity.clone(),
                 attributes: attrs,
@@ -81,7 +108,7 @@ impl OtelCryptoExporter {
                             { "key": "service.name", "value": { "stringValue": service_name } },
                             { "key": "telemetry.sdk.name", "value": { "stringValue": "pqcanary-otel" } },
                             { "key": "telemetry.sdk.language", "value": { "stringValue": "rust" } },
-                            { "key": "telemetry.sdk.version", "value": { "stringValue": "0.1.0" } }
+                            { "key": "telemetry.sdk.version", "value": { "stringValue": env!("CARGO_PKG_VERSION") } }
                         ]
                     },
                     "scopeLogs": [
@@ -114,17 +141,18 @@ impl OtelCryptoExporter {
 
     /// Formats the OTLP cryptographic batch summary as readable Markdown
     pub fn format_markdown(payload: &OtelBatchPayload) -> String {
+        let esc = |s: &str| s.replace('|', "\\|").replace(['\r', '\n', '`'], " ");
         let mut md = String::new();
         md.push_str("# OpenTelemetry Cryptographic Semantic Telemetry Batch\n\n");
-        md.push_str(&format!("* **Service Name:** `{}`\n", payload.service_name));
-        md.push_str(&format!("* **Collector Endpoint:** `{}`\n", payload.collector_endpoint));
+        md.push_str(&format!("* **Service Name:** `{}`\n", esc(&payload.service_name)));
+        md.push_str(&format!("* **Collector Endpoint:** `{}`\n", esc(&payload.collector_endpoint)));
         md.push_str(&format!("* **Total Cryptographic Records:** {}\n\n", payload.total_records));
 
         md.push_str("| Algorithm | Location | Risk Rating | Hybrid PQC | Severity |\n");
         md.push_str("| :--- | :--- | :--- | :--- | :--- |\n");
         for r in &payload.records {
             md.push_str(&format!("| {} | `{}` | `{}` | {} | `{}` |\n",
-                r.algorithm, r.file_location, r.quantum_risk, r.is_pqc_hybrid, r.severity
+                esc(&r.algorithm), esc(&r.file_location), esc(&r.quantum_risk), r.is_pqc_hybrid, esc(&r.severity)
             ));
         }
         md

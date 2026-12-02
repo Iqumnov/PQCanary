@@ -78,7 +78,7 @@ use pqcanary_core::scanner::kmip_wire_protocol::KmipWireProtocol;
                   generates OASIS SARIF 2.1.0 for GitHub Code Scanning, performs baseline regression tracking,\n\
                   concolic symbolic execution with Z3, Lean 4 formal proofs, Landauer thermodynamic modeling,\n\
                   QPU circuit simulation, and automated remediation patches.",
-    version = "0.1.0",
+    version = "1.0.0",
     author = "Matvei Igumnov <matvei@iqumnov.com>",
 )]
 struct Cli {
@@ -98,9 +98,9 @@ enum Commands {
         #[arg(short, long, value_name = "FILE")]
         output: Option<String>,
 
-        /// Output format: text (default), json, sarif, cbom, html, markdown, or csv.
-        #[arg(short, long, default_value = "text")]
-        format: String,
+        /// Output format: text (default if unset in config), json, sarif, cbom, html, markdown, or csv.
+        #[arg(short, long)]
+        format: Option<String>,
 
         /// Minimum severity threshold: CRITICAL, HIGH, MEDIUM, LOW, INFO.
         #[arg(short, long)]
@@ -603,12 +603,16 @@ enum Commands {
     /// Active Post-Quantum Downgrade Attack & Middlebox Tamper Simulator (RFC 8446 / CNSA 2.0).
     #[command(name = "downgrade", alias = "downgrade-test")]
     Downgrade {
-        /// Target host or host:port to simulate downgrade against (e.g. "api.example.com:443").
+        /// Target host or host:port to test downgrade resistance (e.g. "api.example.com:443").
         target: String,
 
-        /// Assert strict fail-closed policy (CNSA 2.0 mandate).
+        /// Assert strict fail-closed policy when using offline simulation mode (--offline).
         #[arg(long, default_value_t = false)]
         strict: bool,
+
+        /// Run offline policy matrix simulation instead of probing the target host over TCP.
+        #[arg(long, default_value_t = false)]
+        offline: bool,
 
         /// Output format: markdown (default) or json.
         #[arg(short, long, default_value = "markdown")]
@@ -638,7 +642,7 @@ enum Commands {
     /// Validate Hybrid & Dual-Key X.509 Composite Certificate chains (RFC 9758).
     #[command(name = "composite-cert", alias = "cert-dual")]
     CompositeCert {
-        /// Target certificate file path or hostname.
+        /// Target certificate PEM file path or inline PEM block.
         path: String,
 
         /// Output format: markdown (default) or json.
@@ -693,7 +697,7 @@ enum Commands {
         project: String,
 
         /// Signer OIDC identity email.
-        #[arg(short, long, default_value = "matvei@iqumnov.com")]
+        #[arg(short, long, default_value = "security@example.com")]
         signer: String,
 
         /// Output DSSE envelope file path.
@@ -996,6 +1000,235 @@ enum QpuAction {
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
+fn read_validated_text(raw_path: &str, label: &str) -> String {
+    let safe_path = match pqcanary_core::api::validate_existing_local_path(raw_path) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("FAIL: {} path '{}' rejected: {}", label, raw_path, e.description);
+            process::exit(1);
+        }
+    };
+    match fs::read_to_string(&safe_path) {
+        Ok(content) => content,
+        Err(e) => {
+            eprintln!("FAIL: Could not read {} file '{}': {}", label, safe_path, e);
+            process::exit(1);
+        }
+    }
+}
+
+const MAX_CLI_FILE_BYTES: u64 = 50 * 1024 * 1024;
+
+struct CliTempDirGuard(std::path::PathBuf);
+
+impl Drop for CliTempDirGuard {
+    fn drop(&mut self) {
+        GitRepositoryFetcher::cleanup_temp_dir(&self.0);
+    }
+}
+
+fn wildcard_glob_match(pattern: &str, text: &str) -> bool {
+    let p_bytes = pattern.trim().as_bytes();
+    let t_bytes = text.as_bytes();
+    let (_m, n) = (p_bytes.len(), t_bytes.len());
+    let mut dp = vec![false; n + 1];
+    dp[0] = true;
+    for &pc in p_bytes {
+        if pc == b'*' {
+            for j in 1..=n {
+                dp[j] = dp[j] || dp[j - 1];
+            }
+        } else {
+            let mut next = vec![false; n + 1];
+            for j in 1..=n {
+                if dp[j - 1] && (pc == b'?' || pc == t_bytes[j - 1]) {
+                    next[j] = true;
+                }
+            }
+            dp = next;
+        }
+    }
+    dp[n]
+}
+
+fn cli_file_ignored(pattern: &str, file_path: &str) -> bool {
+    let norm_pat = pattern.trim().replace('\\', "/");
+    let norm_path = file_path.replace('\\', "/");
+    if norm_pat.is_empty() {
+        return false;
+    }
+    if norm_pat.contains('*') || norm_pat.contains('?') {
+        wildcard_glob_match(&norm_pat, &norm_path)
+            || (!norm_pat.contains('/')
+                && norm_path.split('/').any(|seg| wildcard_glob_match(&norm_pat, seg)))
+    } else {
+        let trimmed = norm_pat.trim_end_matches('/');
+        norm_path == trimmed
+            || norm_path.starts_with(&format!("{}/", trimmed))
+            || norm_path.ends_with(&format!("/{}", trimmed))
+            || norm_path.contains(&format!("/{}/", trimmed))
+    }
+}
+
+fn read_validated_bytes(raw_path: &str, label: &str) -> Vec<u8> {
+    let safe_path = match pqcanary_core::api::validate_existing_local_path(raw_path) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("FAIL: {} path '{}' rejected: {}", label, raw_path, e.description);
+            process::exit(1);
+        }
+    };
+    match fs::metadata(&safe_path) {
+        Ok(meta) if meta.len() > MAX_CLI_FILE_BYTES => {
+            eprintln!("FAIL: {} file '{}' exceeds 50 MiB safety limit.", label, safe_path);
+            process::exit(1);
+        }
+        Err(e) => {
+            eprintln!("FAIL: Could not stat {} file '{}': {}", label, safe_path, e);
+            process::exit(1);
+        }
+        Ok(_) => {}
+    }
+    match fs::read(&safe_path) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            eprintln!("FAIL: Could not read {} file '{}': {}", label, safe_path, e);
+            process::exit(1);
+        }
+    }
+}
+
+fn read_validated_dir_or_file_entries(raw_path: &str, label: &str, allowed_exts: &[&str]) -> Vec<(String, String)> {
+    let safe_path = match pqcanary_core::api::validate_existing_local_path(raw_path) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("FAIL: {} path '{}' rejected: {}", label, raw_path, e.description);
+            process::exit(1);
+        }
+    };
+    let p = Path::new(&safe_path);
+    if p.is_file() {
+        let meta = match fs::metadata(p) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("FAIL: Could not stat {} file '{}': {}", label, safe_path, e);
+                process::exit(1);
+            }
+        };
+        if meta.len() > MAX_CLI_FILE_BYTES {
+            eprintln!("FAIL: {} file '{}' exceeds 50 MiB limit.", label, safe_path);
+            process::exit(1);
+        }
+        return match fs::read_to_string(p) {
+            Ok(c) => vec![(safe_path, c)],
+            Err(e) => {
+                eprintln!("FAIL: Could not read {} file '{}': {}", label, safe_path, e);
+                process::exit(1);
+            }
+        };
+    }
+    if p.is_dir() {
+        let mut entries_out = Vec::new();
+        let mut total_bytes: u64 = 0;
+        let mut stack = vec![p.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            let entries = match fs::read_dir(&dir) {
+                Ok(e) => e,
+                Err(e) => {
+                    eprintln!("FAIL: Could not read {} directory '{}': {}", label, dir.display(), e);
+                    process::exit(1);
+                }
+            };
+            for entry in entries.flatten() {
+                let ep = entry.path();
+                if ep.is_dir() {
+                    if let Some(name) = ep.file_name().and_then(|s| s.to_str()) {
+                        if matches!(name, ".git" | "node_modules" | "target" | ".vinxi" | ".output") {
+                            continue;
+                        }
+                    }
+                    stack.push(ep);
+                } else if ep.is_file() {
+                    let ext = ep.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+                    if allowed_exts.is_empty() || allowed_exts.iter().any(|&a| a == ext) {
+                        if let Ok(meta) = fs::metadata(&ep) {
+                            if meta.len() > MAX_CLI_FILE_BYTES || total_bytes.saturating_add(meta.len()) > MAX_CLI_FILE_BYTES {
+                                continue;
+                            }
+                            if let Ok(c) = fs::read_to_string(&ep) {
+                                total_bytes += meta.len();
+                                entries_out.push((ep.to_string_lossy().to_string(), c));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if entries_out.is_empty() {
+            eprintln!("FAIL: {} directory '{}' contains no readable files matching extensions {:?}.", label, safe_path, allowed_exts);
+            process::exit(1);
+        }
+        return entries_out;
+    }
+    eprintln!("FAIL: {} path '{}' is neither a readable file nor directory.", label, safe_path);
+    process::exit(1);
+}
+
+fn read_validated_dir_or_file_text(raw_path: &str, label: &str, allowed_exts: &[&str]) -> String {
+    let entries = read_validated_dir_or_file_entries(raw_path, label, allowed_exts);
+    let mut aggregated = String::new();
+    for (_, content) in entries {
+        aggregated.push_str(&content);
+        aggregated.push('\n');
+    }
+    aggregated
+}
+
+fn write_validated_output(out_path: &str, bytes: &[u8], label: &str) -> String {
+    let safe_out = match pqcanary_core::api::validate_local_path(out_path) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("FAIL: {} output path '{}' rejected: {}", label, out_path, e.description);
+            process::exit(2);
+        }
+    };
+    if let Err(e) = fs::write(&safe_out, bytes) {
+        eprintln!("FAIL: Could not write {} to '{}': {}", label, safe_out, e);
+        process::exit(2);
+    }
+    safe_out
+}
+
+fn is_valid_fail_on(val: &str) -> bool {
+    matches!(
+        val.trim().to_lowercase().as_str(),
+        "" | "none" | "new" | "findings" | "info" | "low" | "medium" | "high" | "critical"
+    )
+}
+
+fn decode_strict_hex(input: &str) -> Result<Vec<u8>, String> {
+    let trimmed = input.trim();
+    let no_prefix = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .unwrap_or(trimmed);
+    let cleaned: String = no_prefix.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    if cleaned.is_empty() {
+        return Err("Hex payload is empty.".to_string());
+    }
+    if !cleaned.len().is_multiple_of(2) {
+        return Err(format!("Hex payload has odd character count ({}).", cleaned.len()));
+    }
+    let mut out = Vec::with_capacity(cleaned.len() / 2);
+    for i in (0..cleaned.len()).step_by(2) {
+        let byte_str = &cleaned[i..i + 2];
+        let b = u8::from_str_radix(byte_str, 16)
+            .map_err(|_| format!("Invalid hex byte '{}' at offset {}.", byte_str, i))?;
+        out.push(b);
+    }
+    Ok(out)
+}
+
 fn severity_rank(s: &str) -> u8 {
     match s.to_uppercase().as_str() {
         "CRITICAL" => 4,
@@ -1008,7 +1241,7 @@ fn severity_rank(s: &str) -> u8 {
 
 fn print_banner() {
     eprintln!("╔════════════════════════════════════════════════════════════╗");
-    eprintln!("║    PQCanary Post-Quantum Cryptographic Platform v0.1.0     ║");
+    eprintln!("║    PQCanary Post-Quantum Cryptographic Platform v1.0.0     ║");
     eprintln!("║    github.com/Iqumnov/PQCanary                             ║");
     eprintln!("╚════════════════════════════════════════════════════════════╝");
 }
@@ -1021,6 +1254,36 @@ fn severity_icon(severity: &str) -> &'static str {
         "LOW"      => "LOW",
         _          => "INFO",
     }
+}
+
+fn write_stdout_bytes(bytes: &[u8]) {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    if let Err(e) = out.write_all(bytes) {
+        if e.kind() == std::io::ErrorKind::BrokenPipe {
+            process::exit(0);
+        }
+        eprintln!("FAIL: stdout write error: {}", e);
+        process::exit(1);
+    }
+}
+
+macro_rules! println {
+    () => {
+        write_stdout_bytes(b"\n");
+    };
+    ($($arg:tt)*) => {{
+        let mut s = format!($($arg)*);
+        s.push('\n');
+        write_stdout_bytes(s.as_bytes());
+    }};
+}
+
+macro_rules! print {
+    ($($arg:tt)*) => {{
+        let s = format!($($arg)*);
+        write_stdout_bytes(s.as_bytes());
+    }};
 }
 
 // ─── Main Entry Point ─────────────────────────────────────────────────────────
@@ -1048,66 +1311,72 @@ async fn main() {
             print_banner();
 
             // 1. Configuration Resolution (Config File + CLI Flags)
-            let target_path = Path::new(&path);
-            let file_config = if let Some(cfg_path) = config.as_deref() {
-                PqCanaryConfig::load_from_file(Path::new(cfg_path)).ok()
-            } else {
+            let target_trimmed = path.trim();
+            let target_path = Path::new(target_trimmed);
+            let mut file_config = if let Some(cfg_path) = config.as_deref() {
+                match PqCanaryConfig::load_from_file(Path::new(cfg_path)) {
+                    Ok(cfg) => Some(cfg),
+                    Err(e) => {
+                        eprintln!("FAIL: Could not load config file '{}': {}", cfg_path, e);
+                        process::exit(2);
+                    }
+                }
+            } else if target_path.is_file() {
+                PqCanaryConfig::discover(target_path.parent().unwrap_or_else(|| Path::new("."))).map(|(c, _)| c)
+            } else if target_path.exists() {
                 PqCanaryConfig::discover(target_path).map(|(c, _)| c)
+            } else {
+                PqCanaryConfig::discover(Path::new(".")).map(|(c, _)| c)
             };
 
-            let effective_severity = severity
-                .or_else(|| file_config.as_ref().and_then(|c| c.severity.clone()))
-                .unwrap_or_else(|| "LOW".to_string());
-
-            let effective_format = format.to_lowercase();
-            let effective_baseline = baseline
-                .or_else(|| file_config.as_ref().and_then(|c| c.baseline.clone()));
-
-            let effective_fail_on = fail_on
-                .or_else(|| file_config.as_ref().and_then(|c| c.fail_on.clone()));
+            let cli_format = format;
+            let cli_fail_on = fail_on;
+            let cli_severity = severity;
+            let cli_baseline = baseline;
+            let cli_output = output;
 
             eprintln!("Target: {}", path);
-            eprintln!("Min Severity: {}", effective_severity);
-            if let Some(ref b) = effective_baseline {
-                eprintln!("Baseline: {}", b);
-            }
             eprintln!();
 
-            // 2. Scan Execution
+            // 2. Scan Execution (retain validated local root so custom_rules apply to local files, dirs & cloned repos)
             let target = path.trim();
-            let is_remote_domain = pqcanary_core::api::is_likely_web_url_or_domain(target);
+            let local_exists = Path::new(target).exists();
+            let is_remote_domain = !local_exists && pqcanary_core::api::is_likely_web_url_or_domain(target);
+            let mut custom_rule_root: Option<String> = None;
+            let mut cloned_temp_dir: Option<std::path::PathBuf> = None;
+            let mut _temp_guard: Option<CliTempDirGuard> = None;
             let mut all_findings = if GitRepositoryFetcher::is_git_repository_url(target) {
                 eprintln!("Cloning remote Git repository for AST analysis...");
                 let fetcher = GitRepositoryFetcher::new();
                 match fetcher.fetch_repository(target).await {
                     Ok(temp_dir) => {
                         let temp_str = temp_dir.to_string_lossy().to_string();
-                        let orchestrator = MasterOrchestrator::new(&temp_str);
-                        let mut findings = orchestrator.execute_full_scan();
-                        for f in &mut findings {
-                            if let Ok(rel) = std::path::Path::new(&f.file_path).strip_prefix(&temp_dir) {
-                                f.file_path = rel.to_string_lossy().to_string();
-                            }
+                        custom_rule_root = Some(temp_str.clone());
+                        cloned_temp_dir = Some(temp_dir.clone());
+                        _temp_guard = Some(CliTempDirGuard(temp_dir.clone()));
+                        if config.is_none() && file_config.is_none() {
+                            file_config = PqCanaryConfig::discover(&temp_dir).map(|(c, _)| c);
                         }
-                        GitRepositoryFetcher::cleanup_temp_dir(&temp_dir);
-                        findings
+                        let orchestrator = MasterOrchestrator::new(&temp_str);
+                        orchestrator.execute_full_scan()
                     }
                     Err(e) => {
                         eprintln!("FAIL: Git fetch error: {}", e);
-                        vec![]
+                        process::exit(1);
                     }
                 }
             } else if is_remote_domain {
                 eprintln!("Auditing remote web endpoint TLS & headers...");
                 pqcanary_core::api::audit_remote_url(target).await
             } else {
-                let safe_target = match pqcanary_core::api::validate_local_path(target) {
+                let safe_target = match pqcanary_core::api::validate_existing_local_path(target) {
                     Ok(p) => p,
                     Err(e) => {
-                        eprintln!("FAIL: Target path rejected (Path Traversal defense): {}", e.description);
+                        eprintln!("FAIL: Target path error: {}", e.description);
                         process::exit(1);
                     }
                 };
+                custom_rule_root = Some(safe_target.clone());
                 let orchestrator = MasterOrchestrator::new(&safe_target);
                 if progress {
                     let pb = Arc::new(ProgressBar::new_spinner());
@@ -1128,29 +1397,78 @@ async fn main() {
                 }
             };
 
+            // Finalize effective config values (supports repo-local config discovered in cloned repo)
+            let effective_severity = cli_severity
+                .or_else(|| file_config.as_ref().and_then(|c| c.severity.clone()))
+                .unwrap_or_else(|| "LOW".to_string());
+            let sev_upper = effective_severity.trim().to_uppercase();
+            if !matches!(sev_upper.as_str(), "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO") {
+                eprintln!("FAIL: Invalid --severity '{}'. Expected CRITICAL, HIGH, MEDIUM, LOW, or INFO.", effective_severity);
+                process::exit(2);
+            }
+            let effective_format = cli_format
+                .as_deref()
+                .or_else(|| file_config.as_ref().and_then(|c| c.format.as_deref()))
+                .unwrap_or("text")
+                .to_lowercase();
+            let effective_baseline = cli_baseline
+                .or_else(|| file_config.as_ref().and_then(|c| c.baseline.clone()));
+            let effective_fail_on = cli_fail_on
+                .clone()
+                .or_else(|| file_config.as_ref().and_then(|c| c.fail_on.clone()));
+            if let Some(ref raw_fail) = effective_fail_on {
+                if !is_valid_fail_on(raw_fail) {
+                    eprintln!(
+                        "FAIL: Invalid --fail-on value '{}'. Valid values: none, new, findings, info, low, medium, high, critical.",
+                        raw_fail
+                    );
+                    process::exit(2);
+                }
+            }
+            eprintln!("Min Severity: {}", effective_severity);
+            if let Some(ref b) = effective_baseline {
+                eprintln!("Baseline: {}", b);
+            }
+
             // 2.5 Evaluate custom rules from configuration if present
             if let Some(ref cfg) = file_config {
-                if !cfg.custom_rules.is_empty() && Path::new(target).is_dir() {
-                    let walker = pqcanary_core::scanner::walker::MonorepoWalker::new(target);
-                    let files = walker.collect_files();
-                    for file_p in files {
-                        if let Ok(content) = fs::read_to_string(&file_p) {
-                            let path_str = file_p.to_string_lossy().to_string();
-                            for rule in &cfg.custom_rules {
-                                if let Ok(re) = regex::Regex::new(&rule.regex) {
-                                    for (line_idx, line) in content.lines().enumerate() {
-                                        if re.is_match(line) {
+                if !cfg.custom_rules.is_empty() {
+                    if let Some(ref scan_root) = custom_rule_root {
+                        let root_p = Path::new(scan_root);
+                        let files = if root_p.is_file() {
+                            vec![root_p.to_path_buf()]
+                        } else {
+                            let walker = pqcanary_core::scanner::walker::MonorepoWalker::new(scan_root);
+                            walker.collect_files()
+                        };
+                        let mut compiled_custom = Vec::new();
+                        for rule in &cfg.custom_rules {
+                            match regex::Regex::new(&rule.regex) {
+                                Ok(re) => compiled_custom.push((rule, re)),
+                                Err(e) => eprintln!("WARN: Ignoring invalid custom rule regex for '{}': {}", rule.id, e),
+                            }
+                        }
+                        for file_p in files {
+                            if let Ok(content) = fs::read_to_string(&file_p) {
+                                let lines: Vec<&str> = content.lines().collect();
+                                let path_str = file_p.to_string_lossy().to_string();
+                                for (rule, re) in &compiled_custom {
+                                    for (line_idx, line) in lines.iter().enumerate() {
+                                        let line_num = (line_idx + 1) as u32;
+                                        let cat = rule.category.clone().unwrap_or_else(|| "Custom Enterprise Policy".to_string());
+                                        if re.is_match(line)
+                                            && !pqcanary_core::scanner::patterns::SuppressionEngine::is_suppressed(&lines, line_num, &rule.id, &cat)
+                                        {
                                             let desc = rule.description.clone().unwrap_or_else(|| rule.name.clone());
                                             let sev = rule.severity.as_deref().unwrap_or("MEDIUM");
                                             let rem = rule.remediation.clone().unwrap_or_else(|| format!("Audit custom rule match: {}", rule.name));
-                                            let cat = rule.category.clone().unwrap_or_else(|| "Custom Enterprise Policy".to_string());
-                                            let fp = pqcanary_core::scanner::patterns::compute_finding_fingerprint(&path_str, &rule.id, &desc);
+                                            let fp = pqcanary_core::scanner::patterns::compute_finding_fingerprint(&path_str, &rule.id, line);
                                             all_findings.push(pqcanary_core::scanner::orchestrator::ComprehensiveFinding {
                                                 file_path: path_str.clone(),
                                                 vulnerability_class: cat,
                                                 description: desc,
                                                 severity: sev.to_string(),
-                                                line_number: (line_idx + 1) as u32,
+                                                line_number: line_num,
                                                 remediation: rem,
                                                 rule_id: Some(rule.id.clone()),
                                                 quantum_risk: Some("UNKNOWN".to_string()),
@@ -1167,6 +1485,15 @@ async fn main() {
                     }
                 }
             }
+
+            if let Some(ref temp_dir) = cloned_temp_dir {
+                for f in &mut all_findings {
+                    if let Ok(rel) = Path::new(&f.file_path).strip_prefix(temp_dir) {
+                        f.file_path = rel.to_string_lossy().to_string();
+                    }
+                }
+            }
+            drop(_temp_guard);
 
             // 3. Filter by severity and ignores (CLI flags + Config file)
             let min_rank = severity_rank(&effective_severity);
@@ -1196,17 +1523,14 @@ async fn main() {
                 .filter(|f| severity_rank(&f.severity) >= min_rank)
                 .filter(|f| {
                     if let Some(ref rid) = f.rule_id {
-                        if ignored_ids.iter().any(|ig| rid.starts_with(ig.trim_end_matches('*'))) {
+                        if ignored_ids.iter().any(|ig| wildcard_glob_match(ig, rid)) {
                             return false;
                         }
                     }
                     if ignored_cats.iter().any(|cat| f.vulnerability_class.to_lowercase().contains(cat)) {
                         return false;
                     }
-                    if !ignored_files.is_empty() && ignored_files.iter().any(|pat| {
-                        let clean = pat.trim_end_matches('*');
-                        f.file_path.contains(clean)
-                    }) {
+                    if !ignored_files.is_empty() && ignored_files.iter().any(|pat| cli_file_ignored(pat, &f.file_path)) {
                         return false;
                     }
                     true
@@ -1237,7 +1561,8 @@ async fn main() {
                 None
             };
 
-            let output = if let Some(ref out_path) = output {
+            let resolved_output = cli_output.or_else(|| file_config.as_ref().and_then(|c| c.output.clone()));
+            let output = if let Some(ref out_path) = resolved_output {
                 match pqcanary_core::api::validate_local_path(out_path) {
                     Ok(p) => Some(p),
                     Err(e) => {
@@ -1327,58 +1652,90 @@ async fn main() {
                 }
                 _ => {
                     // Terminal Text Mode
+                    let mut text_buf = String::new();
                     if filtered.is_empty() {
-                        println!("OK: No findings above severity {} detected.", effective_severity);
+                        text_buf.push_str(&format!("OK: No findings above severity {} detected.\n", effective_severity));
                     } else {
-                        println!("WARN: {} finding(s) detected:\n", filtered.len());
+                        text_buf.push_str(&format!("WARN: {} finding(s) detected:\n\n", filtered.len()));
                         for (i, finding) in filtered.iter().enumerate() {
                             let rule_str = finding.rule_id.as_deref().unwrap_or("PQC-FINDING");
-                            println!("{:>3}. {} ({}) {}",
+                            text_buf.push_str(&format!(
+                                "{:>3}. {} ({}) {}\n",
                                 i + 1,
                                 severity_icon(&finding.severity),
                                 rule_str,
                                 finding.vulnerability_class
-                            );
-                            println!("      File: {}:{}", finding.file_path, finding.line_number);
-                            println!("      Note: {}", finding.description);
+                            ));
+                            text_buf.push_str(&format!("      File: {}:{}\n", finding.file_path, finding.line_number));
+                            text_buf.push_str(&format!("      Note: {}\n", finding.description));
                             if let Some(ref snip) = finding.snippet {
-                                println!("      Context:\n{}", snip);
+                                text_buf.push_str(&format!("      Context:\n{}\n", snip));
                             }
-                            println!("      INFO: Remediation: {}", finding.remediation);
-                            println!();
+                            text_buf.push_str(&format!("      INFO: Remediation: {}\n\n", finding.remediation));
                         }
 
                         let qramm = pqcanary_core::scanner::qramm::QrammEngine::calculate_score(&filtered);
-                        println!("──────────────────────────────────────────────────────────────────────");
-                        println!("QRAMM Post-Quantum Migration Readiness: {:.1}% ({})", qramm.readiness_score, qramm.posture_level);
-                        println!("    Safe: {} | Hybrid: {} | Partial: {} | Vulnerable: {} | Critical: {}",
-                            qramm.safe_count, qramm.hybrid_count, qramm.partial_count, qramm.vulnerable_count, qramm.critical_count);
-                        println!("──────────────────────────────────────────────────────────────────────\n");
+                        text_buf.push_str("──────────────────────────────────────────────────────────────────────\n");
+                        text_buf.push_str(&format!("QRAMM Post-Quantum Migration Readiness: {:.1}% ({})\n", qramm.readiness_score, qramm.posture_level));
+                        text_buf.push_str(&format!(
+                            "    Safe: {} | Hybrid: {} | Partial: {} | Vulnerable: {} | Critical: {}\n",
+                            qramm.safe_count, qramm.hybrid_count, qramm.partial_count, qramm.vulnerable_count, qramm.critical_count
+                        ));
+                        text_buf.push_str("──────────────────────────────────────────────────────────────────────\n");
                     }
 
                     if let Some(ref out_path) = output {
-                        let json = serde_json::to_string_pretty(&filtered).unwrap_or_else(|_| "[]".to_string());
-                        if let Err(e) = fs::write(out_path, &json) {
+                        let content = if out_path.ends_with(".json") {
+                            serde_json::to_string_pretty(&filtered).unwrap_or_else(|_| "[]".to_string())
+                        } else {
+                            text_buf.clone()
+                        };
+                        if let Err(e) = fs::write(out_path, &content) {
                             eprintln!("FAIL: Error writing file to '{}': {}", out_path, e);
                             process::exit(1);
                         }
                         eprintln!("Findings written to {}", out_path);
+                    } else {
+                        print!("{}", text_buf);
                     }
                 }
             }
 
             // Sync findings to PQMesh if requested
             if sync {
-                let client = reqwest::Client::new();
+                let client = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(10))
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .unwrap_or_else(|_| reqwest::Client::new());
                 let payload = serde_json::json!({
                     "node_id": "node-cli-terminal",
                     "medium": "cli",
                     "findings": filtered,
                 });
-                let sync_urls = ["http://localhost:8080/mesh/sync", "http://localhost:3000/mesh/sync"];
+                let explicit_api_url = std::env::var("PQCANARY_API_URL")
+                    .ok()
+                    .map(|u| u.trim().trim_end_matches('/').to_string())
+                    .filter(|u| !u.is_empty());
+                let sync_urls: Vec<String> = if let Some(ref configured) = explicit_api_url {
+                    vec![format!("{}/mesh/sync", configured)]
+                } else {
+                    vec![
+                        "http://localhost:8080/mesh/sync".to_string(),
+                        "http://localhost:3000/mesh/sync".to_string(),
+                    ]
+                };
+                let api_token = std::env::var("PQCANARY_API_TOKEN")
+                    .ok()
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty());
                 let mut synced = false;
-                for url in sync_urls {
-                    if let Ok(res) = client.post(url).json(&payload).send().await {
+                for url in &sync_urls {
+                    let mut req_builder = client.post(url).json(&payload);
+                    if let Some(ref tok) = api_token {
+                        req_builder = req_builder.bearer_auth(tok);
+                    }
+                    if let Ok(res) = req_builder.send().await {
                         if res.status().is_success() {
                             eprintln!("Synced {} finding(s) with active PQMesh node at {}", filtered.len(), url);
                             synced = true;
@@ -1399,18 +1756,28 @@ async fn main() {
             // 6. CI Exit Code Determination
             let fail_condition = effective_fail_on.as_deref().unwrap_or("").trim().to_lowercase();
             if fail_on_new || fail_condition == "new" {
-                if let Some(ref rep) = baseline_report {
-                    if rep.new_count > 0 {
-                        eprintln!("ALERT: CI GATE FAILED: {} new regression finding(s) introduced.", rep.new_count);
-                        process::exit(1);
+                match baseline_report {
+                    Some(ref rep) => {
+                        if rep.new_count > 0 {
+                            eprintln!("ALERT: CI GATE FAILED: {} new regression finding(s) introduced.", rep.new_count);
+                            process::exit(1);
+                        }
+                        if fail_on_new && cli_fail_on.is_none() {
+                            // Explicit --fail-on-new gate passed with 0 new regressions
+                            return;
+                        }
+                    }
+                    None => {
+                        eprintln!("FAIL: --fail-on new / --fail-on-new requires a readable --baseline <FILE>.");
+                        process::exit(2);
                     }
                 }
             }
 
             match fail_condition.as_str() {
-                "none" => {}
+                "none" | "new" => {}
                 "critical" => {
-                    if filtered.iter().any(|f| f.severity == "CRITICAL") {
+                    if filtered.iter().any(|f| severity_rank(&f.severity) >= severity_rank("CRITICAL")) {
                         eprintln!("ALERT: CI GATE FAILED: CRITICAL finding(s) detected.");
                         process::exit(1);
                     }
@@ -1468,17 +1835,17 @@ async fn main() {
                     }
                     Err(e) => {
                         eprintln!("FAIL: Git fetch error: {}", e);
-                        vec![]
+                        process::exit(1);
                     }
                 }
-            } else if target.starts_with("http://") || target.starts_with("https://") {
+            } else if !Path::new(target).exists() && pqcanary_core::api::is_likely_web_url_or_domain(target) {
                 eprintln!("Auditing remote web endpoint TLS & headers...");
                 pqcanary_core::api::audit_remote_url(target).await
             } else {
-                let safe_path = match pqcanary_core::api::validate_local_path(target) {
+                let safe_path = match pqcanary_core::api::validate_existing_local_path(target) {
                     Ok(p) => p,
                     Err(e) => {
-                        eprintln!("FAIL: Target path rejected: {}", e.description);
+                        eprintln!("FAIL: Target path error: {}", e.description);
                         process::exit(1);
                     }
                 };
@@ -1487,24 +1854,19 @@ async fn main() {
             let sarif = SarifGenerator::generate_sarif(&findings, Some(target));
             let json = SarifGenerator::to_json(&sarif);
 
-            let output = if let Some(ref out_path) = output {
-                match pqcanary_core::api::validate_local_path(out_path) {
-                    Ok(p) => Some(p),
+            if let Some(out_path) = output {
+                let safe_out = match pqcanary_core::api::validate_local_path(&out_path) {
+                    Ok(p) => p,
                     Err(e) => {
                         eprintln!("FAIL: Output path rejected (Path Traversal defense): {}", e.description);
                         process::exit(1);
                     }
-                }
-            } else {
-                None
-            };
-
-            if let Some(out_path) = output {
-                if let Err(e) = fs::write(&out_path, &json) {
-                    eprintln!("FAIL: Error writing SARIF to '{}': {}", out_path, e);
+                };
+                if let Err(e) = fs::write(&safe_out, &json) {
+                    eprintln!("FAIL: Error writing SARIF to '{}': {}", safe_out, e);
                     process::exit(1);
                 }
-                eprintln!("SARIF 2.1.0 written to: {}", out_path);
+                eprintln!("SARIF 2.1.0 written to: {}", safe_out);
             } else {
                 println!("{}", json);
             }
@@ -1610,15 +1972,14 @@ async fn main() {
         Commands::Cbom { path, format, output } => {
             print_banner();
             let target = path.trim();
-            let is_remote_url = target.starts_with("http://") || target.starts_with("https://")
-                || (!std::path::Path::new(target).exists() && target.contains('.') && !target.contains('/') && !target.contains('\\'));
+            let is_remote_url = !std::path::Path::new(target).exists() && pqcanary_core::api::is_likely_web_url_or_domain(target);
             let safe_path = if GitRepositoryFetcher::is_git_repository_url(target) || is_remote_url {
                 target.to_string()
             } else {
-                match pqcanary_core::api::validate_local_path(target) {
+                match pqcanary_core::api::validate_existing_local_path(target) {
                     Ok(p) => p,
                     Err(e) => {
-                        eprintln!("FAIL: Target path rejected (Path Traversal defense): {}", e.description);
+                        eprintln!("FAIL: Target path error: {}", e.description);
                         process::exit(1);
                     }
                 }
@@ -1628,14 +1989,19 @@ async fn main() {
                 let fetcher = GitRepositoryFetcher::new();
                 match fetcher.fetch_repository(&safe_path).await {
                     Ok(temp_dir) => {
+                        let _guard = CliTempDirGuard(temp_dir.clone());
                         let temp_str = temp_dir.to_string_lossy().to_string();
-                        let f = MasterOrchestrator::new(&temp_str).execute_full_scan();
-                        GitRepositoryFetcher::cleanup_temp_dir(&temp_dir);
+                        let mut f = MasterOrchestrator::new(&temp_str).execute_full_scan();
+                        for item in &mut f {
+                            if let Ok(rel) = Path::new(&item.file_path).strip_prefix(&temp_dir) {
+                                item.file_path = rel.to_string_lossy().to_string();
+                            }
+                        }
                         f
                     }
                     Err(e) => {
                         eprintln!("FAIL: Git fetch error: {}", e);
-                        vec![]
+                        process::exit(1);
                     }
                 }
             } else if is_remote_url {
@@ -1668,68 +2034,152 @@ async fn main() {
 
         Commands::Diff { base, target, fail_on_downgrade, format, output } => {
             print_banner();
-            let safe_base = match pqcanary_core::api::validate_local_path(&base) {
-                Ok(p) => p,
-                Err(e) => {
-                    eprintln!("FAIL: Base path rejected: {}", e.description);
-                    process::exit(1);
+            let is_cbom_doc = |content: &str| -> bool {
+                serde_json::from_str::<serde_json::Value>(content)
+                    .ok()
+                    .and_then(|v| v.get("bomFormat").and_then(|b| b.as_str()).map(|s| s == "CycloneDX"))
+                    .unwrap_or(false)
+            };
+            let is_baseline_doc = |content: &str| -> bool {
+                match serde_json::from_str::<serde_json::Value>(content) {
+                    Ok(serde_json::Value::Array(_)) => true,
+                    Ok(serde_json::Value::Object(map)) => {
+                        map.contains_key("runs")
+                            || map.get("$schema").and_then(|s| s.as_str()).is_some_and(|s| s.contains("sarif"))
+                            || map.contains_key("findings")
+                    }
+                    _ => false,
                 }
             };
-            let safe_target = match pqcanary_core::api::validate_local_path(&target) {
-                Ok(p) => p,
-                Err(e) => {
-                    eprintln!("FAIL: Target path rejected: {}", e.description);
-                    process::exit(1);
+            let base_trimmed = base.trim();
+            let target_trimmed = target.trim();
+            let base_is_local = Path::new(base_trimmed).exists()
+                || (!GitRepositoryFetcher::is_git_repository_url(base_trimmed)
+                    && !pqcanary_core::api::is_likely_web_url_or_domain(base_trimmed));
+            let target_is_local = Path::new(target_trimmed).exists()
+                || (!GitRepositoryFetcher::is_git_repository_url(target_trimmed)
+                    && !pqcanary_core::api::is_likely_web_url_or_domain(target_trimmed));
+
+            let safe_base_opt = if base_is_local {
+                match pqcanary_core::api::validate_existing_local_path(base_trimmed) {
+                    Ok(p) => Some(p),
+                    Err(e) => {
+                        eprintln!("FAIL: Base path error: {}", e.description);
+                        process::exit(1);
+                    }
                 }
+            } else {
+                None
             };
+            let safe_target_opt = if target_is_local {
+                match pqcanary_core::api::validate_existing_local_path(target_trimmed) {
+                    Ok(p) => Some(p),
+                    Err(e) => {
+                        eprintln!("FAIL: Target path error: {}", e.description);
+                        process::exit(1);
+                    }
+                }
+            } else {
+                None
+            };
+
+            let display_base = safe_base_opt.as_deref().unwrap_or(base_trimmed).to_string();
+            let display_target = safe_target_opt.as_deref().unwrap_or(target_trimmed).to_string();
             eprintln!("Cryptographic Differential Analysis");
-            eprintln!("   Base:   {}", safe_base);
-            eprintln!("   Target: {}", safe_target);
+            eprintln!("   Base:   {}", display_base);
+            eprintln!("   Target: {}", display_target);
             eprintln!();
 
-            // Check if both files are CycloneDX 1.6 CBOM files
-            if Path::new(&safe_base).is_file() && Path::new(&safe_target).is_file() {
-                if let (Ok(base_str), Ok(target_str)) = (fs::read_to_string(&safe_base), fs::read_to_string(&safe_target)) {
-                    if base_str.contains("\"bomFormat\"") && target_str.contains("\"bomFormat\"") {
-                        match CbomDiffEngine::diff_json_strings(&base_str, &target_str) {
-                            Ok(cbom_report) => {
-                                let out_str = match format.to_lowercase().as_str() {
-                                    "json" => serde_json::to_string_pretty(&cbom_report).unwrap_or_default(),
-                                    _ => CbomDiffEngine::format_markdown(&cbom_report),
-                                };
-                                if let Some(out_path) = output {
-                                    fs::write(&out_path, &out_str).ok();
-                                    println!("CBOM semantic drift report saved to '{}'.", out_path);
-                                } else {
-                                    println!("{}", out_str);
+            // Check if both inputs are CycloneDX 1.6 CBOM JSON files
+            if let (Some(sb), Some(st)) = (&safe_base_opt, &safe_target_opt) {
+                if Path::new(sb).is_file() && Path::new(st).is_file() {
+                    let sb_ok = fs::metadata(sb).map(|m| m.len() <= MAX_CLI_FILE_BYTES).unwrap_or(false);
+                    let st_ok = fs::metadata(st).map(|m| m.len() <= MAX_CLI_FILE_BYTES).unwrap_or(false);
+                    if sb_ok && st_ok {
+                        if let (Ok(base_str), Ok(target_str)) = (fs::read_to_string(sb), fs::read_to_string(st)) {
+                            if is_cbom_doc(&base_str) && is_cbom_doc(&target_str) {
+                                match CbomDiffEngine::diff_json_strings(&base_str, &target_str) {
+                                    Ok(cbom_report) => {
+                                        let out_str = match format.to_lowercase().as_str() {
+                                            "json" => serde_json::to_string_pretty(&cbom_report).unwrap_or_default(),
+                                            _ => CbomDiffEngine::format_markdown(&cbom_report),
+                                        };
+                                        if let Some(out_path) = output {
+                                            let saved = write_validated_output(&out_path, out_str.as_bytes(), "CBOM drift report");
+                                            println!("CBOM semantic drift report saved to '{}'.", saved);
+                                        } else {
+                                            println!("{}", out_str);
+                                        }
+                                        if (fail_on_downgrade || cbom_report.status == "REGRESSION_CRITICAL") && cbom_report.downgraded_count > 0 {
+                                            eprintln!("FAIL: Quality gate tripped: {} quantum downgrade regression(s) detected.", cbom_report.downgraded_count);
+                                            process::exit(1);
+                                        }
+                                        return;
+                                    }
+                                    Err(e) => eprintln!("WARN: Failed to parse as CBOM, falling back to AST diff: {}", e),
                                 }
-                                if (fail_on_downgrade || cbom_report.status == "REGRESSION_CRITICAL") && cbom_report.downgraded_count > 0 {
-                                    eprintln!("FAIL: Quality gate tripped: {} quantum downgrade regression(s) detected.", cbom_report.downgraded_count);
-                                    process::exit(1);
-                                }
-                                return;
                             }
-                            Err(e) => eprintln!("WARN: Failed to parse as CBOM, falling back to AST diff: {}", e),
                         }
                     }
                 }
             }
 
-            // 1. Load or scan base findings
-            let base_findings = if Path::new(&safe_base).is_file() {
-                BaselineEngine::load_baseline(&safe_base)
-                    .unwrap_or_else(|_| MasterOrchestrator::new(&safe_base).execute_full_scan())
-            } else {
-                MasterOrchestrator::new(&safe_base).execute_full_scan()
+            let resolve_diff_side = |raw: &str, safe_opt: Option<&str>, label: &str| {
+                let raw_owned = raw.to_string();
+                let safe_owned = safe_opt.map(str::to_string);
+                let label_owned = label.to_string();
+                async move {
+                    if GitRepositoryFetcher::is_git_repository_url(&raw_owned) {
+                        let fetcher = GitRepositoryFetcher::new();
+                        match fetcher.fetch_repository(&raw_owned).await {
+                            Ok(temp_dir) => {
+                                let _guard = CliTempDirGuard(temp_dir.clone());
+                                let temp_str = temp_dir.to_string_lossy().to_string();
+                                let mut f = tokio::task::spawn_blocking(move || {
+                                    MasterOrchestrator::new(&temp_str).execute_full_scan()
+                                })
+                                .await
+                                .unwrap_or_default();
+                                for item in &mut f {
+                                    if let Ok(rel) = Path::new(&item.file_path).strip_prefix(&temp_dir) {
+                                        item.file_path = rel.to_string_lossy().to_string();
+                                    }
+                                }
+                                f
+                            }
+                            Err(e) => {
+                                eprintln!("FAIL: Failed to fetch {} git repository: {}", label_owned, e);
+                                process::exit(1);
+                            }
+                        }
+                    } else if let Some(safe) = safe_owned {
+                        if Path::new(&safe).is_file() {
+                            match BaselineEngine::load_baseline(&safe) {
+                                Ok(b) => b,
+                                Err(e) => {
+                                    let is_bl = fs::metadata(&safe)
+                                        .is_ok_and(|m| m.len() <= MAX_CLI_FILE_BYTES)
+                                        && fs::read_to_string(&safe).is_ok_and(|c| is_baseline_doc(&c));
+                                    if is_bl {
+                                        eprintln!("FAIL: Could not parse {} snapshot '{}' as findings/SARIF JSON: {}", label_owned, safe, e);
+                                        process::exit(2);
+                                    }
+                                    MasterOrchestrator::new(&safe).execute_full_scan()
+                                }
+                            }
+                        } else {
+                            MasterOrchestrator::new(&safe).execute_full_scan()
+                        }
+                    } else {
+                        pqcanary_core::api::audit_remote_url(&raw_owned).await
+                    }
+                }
             };
 
-            // 2. Load or scan target findings
-            let target_findings = if Path::new(&safe_target).is_file() {
-                BaselineEngine::load_baseline(&safe_target)
-                    .unwrap_or_else(|_| MasterOrchestrator::new(&safe_target).execute_full_scan())
-            } else {
-                MasterOrchestrator::new(&safe_target).execute_full_scan()
-            };
+            let base_findings = resolve_diff_side(base_trimmed, safe_base_opt.as_deref(), "base").await;
+            let target_findings = resolve_diff_side(target_trimmed, safe_target_opt.as_deref(), "target").await;
+            let safe_base = display_base;
+            let safe_target = display_target;
 
             // 3. Compute baseline comparison
             let report = BaselineEngine::compare(&target_findings, &base_findings);
@@ -1811,7 +2261,7 @@ async fn main() {
                 println!("{}", out_str);
             }
 
-            if report.new_count > 0 {
+            if fail_on_downgrade && report.new_count > 0 {
                 process::exit(1);
             }
         }
@@ -1994,7 +2444,7 @@ async fn main() {
             let target = path.trim();
             eprintln!("Evaluating QRAMM Post-Quantum Migration Framework for '{}'...\n", target);
 
-            let is_remote_domain = pqcanary_core::api::is_likely_web_url_or_domain(target);
+            let is_remote_domain = !Path::new(target).exists() && pqcanary_core::api::is_likely_web_url_or_domain(target);
             let findings = if GitRepositoryFetcher::is_git_repository_url(target) {
                 let fetcher = GitRepositoryFetcher::new();
                 match fetcher.fetch_repository(target).await {
@@ -2006,16 +2456,16 @@ async fn main() {
                     }
                     Err(e) => {
                         eprintln!("FAIL: Git fetch error: {}", e);
-                        vec![]
+                        process::exit(1);
                     }
                 }
             } else if is_remote_domain {
                 pqcanary_core::api::audit_remote_url(target).await
             } else {
-                let safe_target = match pqcanary_core::api::validate_local_path(target) {
+                let safe_target = match pqcanary_core::api::validate_existing_local_path(target) {
                     Ok(p) => p,
                     Err(e) => {
-                        eprintln!("FAIL: Target path rejected (Path Traversal defense): {}", e.description);
+                        eprintln!("FAIL: Target path error: {}", e.description);
                         process::exit(1);
                     }
                 };
@@ -2043,17 +2493,20 @@ async fn main() {
             let all_rules = pqcanary_core::scanner::patterns::get_all_pattern_definitions();
             let filtered: Vec<_> = all_rules.into_iter().filter(|d| {
                 if let Some(ref cat) = category {
-                    if !d.category.to_lowercase().contains(&cat.to_lowercase()) {
+                    let c = cat.trim();
+                    if !c.is_empty() && !c.eq_ignore_ascii_case("all") && !d.category.to_lowercase().contains(&c.to_lowercase()) {
                         return false;
                     }
                 }
                 if let Some(ref sev) = severity {
-                    if !d.severity.eq_ignore_ascii_case(sev) {
+                    let s = sev.trim();
+                    if !s.is_empty() && !s.eq_ignore_ascii_case("all") && !d.severity.eq_ignore_ascii_case(s) {
                         return false;
                     }
                 }
                 if let Some(ref qr) = quantum_risk {
-                    if !d.quantum_risk.as_str().eq_ignore_ascii_case(qr) {
+                    let q = qr.trim();
+                    if !q.is_empty() && !q.eq_ignore_ascii_case("all") && !d.quantum_risk.as_str().eq_ignore_ascii_case(q) {
                         return false;
                     }
                 }
@@ -2089,13 +2542,7 @@ async fn main() {
         }
 
         Commands::Binary { file_path, format } => {
-            let data = match std::fs::read(&file_path) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    eprintln!("FAIL: Failed to read binary file '{}': {}", file_path, e);
-                    process::exit(1);
-                }
-            };
+            let data = read_validated_bytes(&file_path, "binary");
             let file_name = Path::new(&file_path).file_name().and_then(|s| s.to_str()).unwrap_or("binary");
             let report = pqcanary_core::scanner::binary_scanner::BinaryScanner::scan_buffer(file_name, &data);
 
@@ -2360,31 +2807,52 @@ async fn main() {
         }
 
         Commands::CloudKms { path, format } => {
-            let content = if path == "-" {
+            let report = if path == "-" {
                 let mut buf = String::new();
-                std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf).unwrap_or_default();
-                buf
-            } else if Path::new(&path).is_file() {
-                fs::read_to_string(&path).unwrap_or_default()
-            } else if Path::new(&path).is_dir() {
-                let mut aggregated = String::new();
-                if let Ok(entries) = fs::read_dir(&path) {
-                    for entry in entries.flatten() {
-                        let p = entry.path();
-                        let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
-                        if ext == "tf" || ext == "tfvars" || ext == "json" {
-                            if let Ok(c) = fs::read_to_string(&p) {
-                                aggregated.push_str(&c);
-                                aggregated.push('\n');
-                            }
+                if let Err(e) = std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf) {
+                    eprintln!("FAIL: Failed to read Cloud KMS content from stdin: {}", e);
+                    process::exit(1);
+                }
+                pqcanary_core::scanner::cloud_kms::CloudKmsAuditor::audit_raw_content(&buf)
+            } else {
+                let entries = read_validated_dir_or_file_entries(&path, "Cloud KMS", &["tf", "tfvars", "hcl", "json", "yaml", "yml"]);
+                if entries.len() == 1 {
+                    pqcanary_core::scanner::cloud_kms::CloudKmsAuditor::audit_raw_content(&entries[0].1)
+                } else {
+                    let mut all_keys = Vec::new();
+                    for (_, content) in entries {
+                        all_keys.extend(pqcanary_core::scanner::cloud_kms::CloudKmsAuditor::audit_content_matching(&content));
+                    }
+                    if all_keys.is_empty() {
+                        pqcanary_core::scanner::cloud_kms::CloudKmsAuditor::audit_raw_content("")
+                    } else {
+                        let total = all_keys.len();
+                        let safe = all_keys.iter().filter(|k| k.quantum_risk == "SAFE" || k.quantum_risk == "HYBRID").count();
+                        let vulnerable = all_keys.iter().filter(|k| k.quantum_risk == "VULNERABLE").count();
+                        let cnsa_count = all_keys.iter().filter(|k| k.cnsa_2_compliant).count();
+                        let cnsa_percent = (cnsa_count as f64 / total as f64) * 100.0;
+                        let overall_posture = if vulnerable == 0 {
+                            "QUANTUM_RESILIENT".to_string()
+                        } else if safe > 0 {
+                            "TRANSITIONING".to_string()
+                        } else {
+                            "CRITICALLY_VULNERABLE".to_string()
+                        };
+                        pqcanary_core::scanner::cloud_kms::CloudKmsAuditReport {
+                            total_keys_inspected: total,
+                            quantum_safe_count: safe,
+                            vulnerable_count: vulnerable,
+                            cnsa_2_compliance_percent: (cnsa_percent * 10.0).round() / 10.0,
+                            overall_posture,
+                            keys: all_keys,
+                            summary: format!(
+                                "Inspected {} cloud KMS cryptographic key specifications. {} quantum-resilient / hybrid keys, {} classical quantum-vulnerable keys. CNSA 2.0 Compliance: {:.1}%.",
+                                total, safe, vulnerable, cnsa_percent
+                            ),
                         }
                     }
                 }
-                aggregated
-            } else {
-                String::new()
             };
-            let report = pqcanary_core::scanner::cloud_kms::CloudKmsAuditor::audit_raw_content(&content);
             match format.to_lowercase().as_str() {
                 "json" => {
                     println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
@@ -2576,8 +3044,8 @@ async fn main() {
             };
 
             if let Some(out_path) = output {
-                fs::write(&out_path, &out_str).unwrap_or_else(|e| eprintln!("FAIL: Write failed: {}", e));
-                println!("Migration roadmap saved to '{}'.", out_path);
+                let saved = write_validated_output(&out_path, out_str.as_bytes(), "migration roadmap");
+                println!("Migration roadmap saved to '{}'.", saved);
             } else {
                 println!("{}", out_str);
             }
@@ -2591,8 +3059,8 @@ async fn main() {
             };
 
             if let Some(out_path) = output {
-                fs::write(&out_path, &out_str).unwrap_or_else(|e| eprintln!("FAIL: Write failed: {}", e));
-                println!("Playbook saved to '{}'.", out_path);
+                let saved = write_validated_output(&out_path, out_str.as_bytes(), "re-encryption playbook");
+                println!("Playbook saved to '{}'.", saved);
             } else {
                 println!("{}", out_str);
             }
@@ -2604,16 +3072,13 @@ async fn main() {
                 return;
             }
             if let Some(hex_str) = payload_hex {
-                let bytes = (0..hex_str.len())
-                    .step_by(2)
-                    .filter_map(|i| {
-                        if i + 2 <= hex_str.len() {
-                            u8::from_str_radix(&hex_str[i..i + 2], 16).ok()
-                        } else {
-                            None
-                        }
-                    })
-                    .collect::<Vec<u8>>();
+                let bytes = match decode_strict_hex(&hex_str) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        eprintln!("FAIL: Invalid eBPF payload hex: {}", e);
+                        process::exit(2);
+                    }
+                };
                 match EbpfSniffer::parse_handshake_bytes(&bytes, &src, &dst) {
                     Ok(res) => {
                         match format.to_lowercase().as_str() {
@@ -2633,7 +3098,10 @@ async fn main() {
                             }
                         }
                     }
-                    Err(e) => eprintln!("FAIL: Handshake decode error: {}", e),
+                    Err(e) => {
+                        eprintln!("FAIL: Handshake decode error: {}", e);
+                        process::exit(2);
+                    }
                 }
             } else {
                 eprintln!("INFO: Specify --generate-probe to output eBPF C kernel filter, or --payload-hex <hex> to analyze packet.");
@@ -2657,8 +3125,8 @@ async fn main() {
             };
             let rem = K8sMeshEngine::generate(&cfg);
             if let Some(out_path) = output {
-                fs::write(&out_path, &rem.manifest_yaml).unwrap_or_else(|e| eprintln!("FAIL: Write failed: {}", e));
-                println!("Manifest saved to '{}'.", out_path);
+                let saved = write_validated_output(&out_path, rem.manifest_yaml.as_bytes(), "Kubernetes mesh manifest");
+                println!("Manifest saved to '{}'.", saved);
             } else {
                 println!("{}", rem.manifest_yaml);
             }
@@ -2695,8 +3163,8 @@ async fn main() {
             };
             let c_code = RuntimeShimGenerator::generate_linux_c_shim(&cfg);
             if let Some(out_path) = output {
-                fs::write(&out_path, &c_code).unwrap_or_else(|e| eprintln!("FAIL: Write failed: {}", e));
-                println!("C interceptor saved to '{}'.", out_path);
+                let saved = write_validated_output(&out_path, c_code.as_bytes(), "C interceptor");
+                println!("C interceptor saved to '{}'.", saved);
             } else {
                 println!("{}", c_code);
             }
@@ -2711,13 +3179,22 @@ async fn main() {
                 }
             };
             let findings = MasterOrchestrator::new(&safe_target).execute_full_scan();
+            let mut modified_files: Vec<String> = Vec::new();
+            for f in &findings {
+                if !f.file_path.is_empty() && !modified_files.contains(&f.file_path) {
+                    modified_files.push(f.file_path.clone());
+                }
+            }
+            if modified_files.is_empty() {
+                modified_files.push(safe_target.clone());
+            }
             let evt = GitWebhookPushEvent {
                 provider: GitPlatformProvider::GitHub,
                 repository_name: repo,
                 default_branch: branch,
                 commit_sha: commit,
                 author_name: author,
-                modified_files: vec!["src/crypto.ts".to_string()],
+                modified_files,
             };
             match AutonomousBotEngine::process_event(&evt, &findings) {
                 Some(pr) => {
@@ -2751,32 +3228,58 @@ async fn main() {
                 _ => OscalExporter::format_markdown(&rep),
             };
             if let Some(out_path) = output {
-                fs::write(&out_path, &out_str).unwrap_or_else(|e| eprintln!("FAIL: Write failed: {}", e));
-                println!("Compliance assessment saved to '{}'.", out_path);
+                let saved = write_validated_output(&out_path, out_str.as_bytes(), "OSCAL compliance report");
+                println!("Compliance assessment saved to '{}'.", saved);
             } else {
                 println!("{}", out_str);
             }
         }
 
-        Commands::Downgrade { target, strict, format } => {
-            let rep = DowngradeSimulator::simulate(&target, strict);
+        Commands::Downgrade { target, strict, offline, format } => {
+            let rep = if offline {
+                DowngradeSimulator::simulate(&target, strict)
+            } else {
+                match DowngradeSimulator::probe_downgrade_live(&target).await {
+                    Ok(live_rep) => live_rep,
+                    Err(e) => {
+                        eprintln!("FAIL: Live downgrade probe failed for '{}': {} (pass --offline to run policy model matrix)", target, e);
+                        process::exit(1);
+                    }
+                }
+            };
             match format.to_lowercase().as_str() {
                 "json" => println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default()),
                 _ => println!("{}", DowngradeSimulator::format_markdown(&rep)),
+            }
+            if strict {
+                let strict_failed = rep.vulnerable_count > 0
+                    || rep.results.iter().any(|r| {
+                        r.verdict != pqcanary_core::scanner::downgrade_sim::DowngradeVerdict::ResilientFailClosed
+                            || !r.cnsa_compliance
+                    });
+                if strict_failed {
+                    eprintln!(
+                        "FAIL: Strict CNSA 2.0 downgrade gate failed ({} vulnerable / {} non-resilient downgrade vectors).",
+                        rep.vulnerable_count,
+                        rep.results.iter().filter(|r| !r.cnsa_compliance).count()
+                    );
+                    process::exit(1);
+                }
             }
         }
 
         Commands::Acvp { library, algo, vector_file, format } => {
             if let Some(file_path) = vector_file {
-                match fs::read_to_string(&file_path) {
-                    Ok(content) => match AcvpValidator::validate_package(&content) {
-                        Ok(rep) => match format.to_lowercase().as_str() {
-                            "json" => println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default()),
-                            _ => println!("{}", AcvpValidator::format_markdown(&rep)),
-                        },
-                        Err(e) => eprintln!("Error validating ACVP vector package: {}", e),
+                let content = read_validated_text(&file_path, "ACVP vector");
+                match AcvpValidator::validate_package(&content) {
+                    Ok(rep) => match format.to_lowercase().as_str() {
+                        "json" => println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default()),
+                        _ => println!("{}", AcvpValidator::format_markdown(&rep)),
                     },
-                    Err(e) => eprintln!("Error reading vector file '{}': {}", file_path, e),
+                    Err(e) => {
+                        eprintln!("FAIL: Error validating ACVP vector package: {}", e);
+                        process::exit(1);
+                    }
                 }
             } else {
                 let rep = AcvpKatHarness::verify_vectors(&library, algo.as_deref());
@@ -2788,7 +3291,11 @@ async fn main() {
         }
 
         Commands::CompositeCert { path, format } => {
-            let raw_data = fs::read_to_string(&path).unwrap_or_else(|_| path.clone());
+            let raw_data = if path.contains("-----BEGIN") {
+                path.clone()
+            } else {
+                read_validated_text(&path, "certificate")
+            };
             let rep = CompositeCertValidator::audit_certificate(&path, &raw_data);
             match format.to_lowercase().as_str() {
                 "json" => println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default()),
@@ -2807,8 +3314,8 @@ async fn main() {
             let findings = MasterOrchestrator::new(&safe_target).execute_full_scan();
             let payload = OtelCryptoExporter::export_from_findings(&findings, &service, &endpoint);
             if let Some(out_path) = output {
-                fs::write(&out_path, &payload.otlp_json).unwrap_or_else(|e| eprintln!("FAIL: Write failed: {}", e));
-                println!("OTLP telemetry batch saved to '{}'.", out_path);
+                let saved = write_validated_output(&out_path, payload.otlp_json.as_bytes(), "OTLP telemetry batch");
+                println!("OTLP telemetry batch saved to '{}'.", saved);
             } else {
                 println!("{}", OtelCryptoExporter::format_markdown(&payload));
             }
@@ -2823,24 +3330,18 @@ async fn main() {
         }
 
         Commands::Attest { cbom_file, project, signer, output } => {
-            let cbom_content = match fs::read_to_string(&cbom_file) {
-                Ok(c) => c,
-                Err(e) => {
-                    eprintln!("FAIL: Could not read CBOM file '{}': {}", cbom_file, e);
-                    process::exit(1);
-                }
-            };
+            let cbom_content = read_validated_text(&cbom_file, "CBOM");
             let env = CbomAttestor::attest_cbom(&cbom_content, &project, &signer);
             if let Some(out_path) = output {
-                fs::write(&out_path, &env.dsse_envelope_json).unwrap_or_else(|e| eprintln!("FAIL: Write failed: {}", e));
-                println!("DSSE attestation envelope saved to '{}'.", out_path);
+                let saved = write_validated_output(&out_path, env.dsse_envelope_json.as_bytes(), "DSSE attestation envelope");
+                println!("DSSE attestation envelope saved to '{}'.", saved);
             } else {
                 println!("{}", CbomAttestor::format_markdown(&env));
             }
         }
 
         Commands::HbsAudit { path, format } => {
-            let raw_content = fs::read_to_string(&path).unwrap_or_else(|_| path.clone());
+            let raw_content = read_validated_text(&path, "HBS state");
             let rep = HbsStateAuditor::audit_state_and_config(&path, &raw_content);
             match format.to_lowercase().as_str() {
                 "json" => println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default()),
@@ -2849,7 +3350,7 @@ async fn main() {
         }
 
         Commands::VpnAudit { path, format } => {
-            let raw_conf = fs::read_to_string(&path).unwrap_or_else(|_| path.clone());
+            let raw_conf = read_validated_text(&path, "VPN config");
             let rep = VpnScanner::audit_config(&path, &raw_conf);
             match format.to_lowercase().as_str() {
                 "json" => println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default()),
@@ -2858,7 +3359,7 @@ async fn main() {
         }
 
         Commands::DbEnvelope { path, format, output } => {
-            let raw_code = fs::read_to_string(&path).unwrap_or_else(|_| path.clone());
+            let raw_code = read_validated_dir_or_file_text(&path, "DB schema", &["sql", "prisma", "py", "ts", "js", "rs", "go", "java", "cs"]);
             let plan = DbEnvelopeScanner::audit_schema_or_orm(&path, &raw_code);
             let out_str = match format.to_lowercase().as_str() {
                 "json" => serde_json::to_string_pretty(&plan).unwrap_or_default(),
@@ -2867,34 +3368,61 @@ async fn main() {
                 _ => DbEnvelopeScanner::format_markdown(&plan),
             };
             if let Some(out_path) = output {
-                fs::write(&out_path, &out_str).unwrap_or_else(|e| eprintln!("FAIL: Write failed: {}", e));
-                println!("Migration plan saved to '{}'.", out_path);
+                let saved = write_validated_output(&out_path, out_str.as_bytes(), "DB migration plan");
+                println!("Migration plan saved to '{}'.", saved);
             } else {
                 println!("{}", out_str);
             }
         }
 
         Commands::Watch { path, debounce_ms, once } => {
-            let safe_target = match pqcanary_core::api::validate_local_path(&path) {
+            let safe_target = match pqcanary_core::api::validate_existing_local_path(&path) {
                 Ok(p) => p,
                 Err(e) => {
-                    eprintln!("FAIL: Target path rejected: {}", e.description);
+                    eprintln!("FAIL: Target path error: {}", e.description);
                     process::exit(1);
                 }
             };
             println!("Initializing continuous watch on '{}' (debounce: {}ms)...", safe_target, debounce_ms);
             let mut snapshot = WorkspaceWatcher::initialize_snapshot(&safe_target);
-            println!("Tracking {} files across workspace.", snapshot.files.len());
+            let initial_target = safe_target.clone();
+            let initial_findings = tokio::task::spawn_blocking(move || {
+                MasterOrchestrator::new(&initial_target).execute_full_scan()
+            })
+            .await
+            .unwrap_or_default();
+            snapshot.active_findings = initial_findings.clone();
+            println!(
+                "Tracking {} files across workspace (baseline: {} findings).",
+                snapshot.files.len(),
+                snapshot.active_findings.len()
+            );
 
             if once {
-                let findings = MasterOrchestrator::new(&safe_target).execute_full_scan();
-                let delta = WorkspaceWatcher::evaluate_cycle(&mut snapshot, &findings);
+                let delta = WorkspaceWatcher::evaluate_cycle(&mut snapshot, &initial_findings);
                 println!("{}", WorkspaceWatcher::format_markdown(&delta));
             } else {
                 println!("Continuous daemon started. Press Ctrl+C to terminate.");
                 loop {
-                    std::thread::sleep(std::time::Duration::from_millis(debounce_ms));
-                    let findings = MasterOrchestrator::new(&safe_target).execute_full_scan();
+                    tokio::time::sleep(std::time::Duration::from_millis(debounce_ms)).await;
+                    let probe = WorkspaceWatcher::initialize_snapshot(&safe_target);
+                    let fs_changed = probe.files.len() != snapshot.files.len()
+                        || probe.files.iter().any(|(k, v)| {
+                            snapshot.files.get(k).is_none_or(|prev| {
+                                prev.mtime_secs != v.mtime_secs
+                                    || prev.mtime_nanos != v.mtime_nanos
+                                    || prev.file_size_bytes != v.file_size_bytes
+                            })
+                        });
+                    if !fs_changed {
+                        continue;
+                    }
+                    let scan_target = safe_target.clone();
+                    let findings = tokio::task::spawn_blocking(move || {
+                        MasterOrchestrator::new(&scan_target).execute_full_scan()
+                    })
+                    .await
+                    .unwrap_or_default();
                     let delta = WorkspaceWatcher::evaluate_cycle(&mut snapshot, &findings);
                     if !delta.dirty_files_detected.is_empty() || delta.new_vulnerabilities_count > 0 || delta.resolved_vulnerabilities_count > 0 {
                         println!("\n{}", WorkspaceWatcher::format_markdown(&delta));
@@ -2904,7 +3432,7 @@ async fn main() {
         }
 
         Commands::KerberosAudit { path, format, output } => {
-            let raw_conf = fs::read_to_string(&path).unwrap_or_else(|_| path.clone());
+            let raw_conf = read_validated_text(&path, "Kerberos config");
             let rep = KerberosPkinitAuditor::audit_config(&path, &raw_conf);
             let out_str = match format.to_lowercase().as_str() {
                 "json" => serde_json::to_string_pretty(&rep).unwrap_or_default(),
@@ -2912,35 +3440,33 @@ async fn main() {
                 _ => KerberosPkinitAuditor::format_markdown(&rep),
             };
             if let Some(out_path) = output {
-                fs::write(&out_path, &out_str).unwrap_or_else(|e| eprintln!("FAIL: Write failed: {}", e));
-                println!("Hardened configuration saved to '{}'.", out_path);
+                let saved = write_validated_output(&out_path, out_str.as_bytes(), "Kerberos configuration");
+                println!("Hardened configuration saved to '{}'.", saved);
             } else {
                 println!("{}", out_str);
             }
         }
 
         Commands::BinaryPatch { binary_path, output, target_symbol, replacement_symbol, shim_output } => {
-            let data = match fs::read(&binary_path) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    eprintln!("FAIL: Could not read target binary '{}': {}", binary_path, e);
-                    process::exit(1);
-                }
-            };
+            let data = read_validated_bytes(&binary_path, "target binary");
             let (res, patched_bytes) = BinaryPatcher::patch_binary(&binary_path, &data, Some((&target_symbol, &replacement_symbol)));
             if let Some(out_bin) = output {
-                fs::write(&out_bin, &patched_bytes).unwrap_or_else(|e| eprintln!("FAIL: Failed to save patched binary: {}", e));
-                println!("Patched executable written to '{}'.", out_bin);
+                if res.is_successful && !patched_bytes.is_empty() {
+                    let saved = write_validated_output(&out_bin, &patched_bytes, "patched binary");
+                    println!("Patched executable written to '{}'.", saved);
+                } else {
+                    eprintln!("WARN: Binary patch made no changes; '{}' was not written.", out_bin);
+                }
             }
             if let Some(out_shim) = shim_output {
-                fs::write(&out_shim, &res.companion_forwarder_c_source).unwrap_or_else(|e| eprintln!("FAIL: Failed to save companion shim: {}", e));
-                println!("Companion C shim source written to '{}'.", out_shim);
+                let saved = write_validated_output(&out_shim, res.companion_forwarder_c_source.as_bytes(), "companion shim");
+                println!("Companion C shim source written to '{}'.", saved);
             }
             println!("{}", BinaryPatcher::format_markdown(&res));
         }
 
         Commands::Pkcs11Interrogate { path, format } => {
-            let data = fs::read(&path).unwrap_or_else(|_| path.as_bytes().to_vec());
+            let data = read_validated_bytes(&path, "PKCS#11 module");
             let rep = Pkcs11Interrogator::interrogate_module(&path, &data);
             match format.to_lowercase().as_str() {
                 "json" => println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default()),
@@ -2949,7 +3475,7 @@ async fn main() {
         }
 
         Commands::CbomDatalake { cbom_path, repo, format } => {
-            let cbom_str = fs::read_to_string(&cbom_path).unwrap_or_else(|_| cbom_path.clone());
+            let cbom_str = read_validated_text(&cbom_path, "CBOM");
             let plan = CbomDatalakeEngine::plan_datalake_integration(&repo, &cbom_str);
             match format.to_lowercase().as_str() {
                 "json" => println!("{}", serde_json::to_string_pretty(&plan).unwrap_or_default()),
@@ -2969,30 +3495,18 @@ async fn main() {
         }
 
         Commands::VerifyPatch { original_binary, patched_binary, format, smt_output, lean_output } => {
-            let orig_data = match fs::read(&original_binary) {
-                Ok(b) => b,
-                Err(e) => {
-                    eprintln!("FAIL: Could not read original binary '{}': {}", original_binary, e);
-                    process::exit(1);
-                }
-            };
-            let patched_data = match fs::read(&patched_binary) {
-                Ok(b) => b,
-                Err(e) => {
-                    eprintln!("FAIL: Could not read patched binary '{}': {}", patched_binary, e);
-                    process::exit(1);
-                }
-            };
+            let orig_data = read_validated_bytes(&original_binary, "original binary");
+            let patched_data = read_validated_bytes(&patched_binary, "patched binary");
 
             let rep = BinaryTranslationValidator::validate_translation(&original_binary, &orig_data, &patched_binary, &patched_data);
 
             if let Some(out_smt) = smt_output {
-                fs::write(&out_smt, &rep.z3_smt_lib2_proof).unwrap_or_else(|e| eprintln!("FAIL: Failed to save SMT proof: {}", e));
-                println!("Z3 SMT-LIB2 proof formula saved to '{}'.", out_smt);
+                let saved = write_validated_output(&out_smt, rep.z3_smt_lib2_proof.as_bytes(), "Z3 SMT-LIB2 proof");
+                println!("Z3 SMT-LIB2 proof formula saved to '{}'.", saved);
             }
             if let Some(out_lean) = lean_output {
-                fs::write(&out_lean, &rep.lean4_equivalence_theorem).unwrap_or_else(|e| eprintln!("FAIL: Failed to save Lean 4 proof: {}", e));
-                println!("Lean 4 equivalence theorem saved to '{}'.", out_lean);
+                let saved = write_validated_output(&out_lean, rep.lean4_equivalence_theorem.as_bytes(), "Lean 4 equivalence theorem");
+                println!("Lean 4 equivalence theorem saved to '{}'.", saved);
             }
 
             match format.to_lowercase().as_str() {
@@ -3002,11 +3516,11 @@ async fn main() {
         }
 
         Commands::DynamicSymbols { path, format, hook_output } => {
-            let content = fs::read_to_string(&path).unwrap_or_else(|_| path.clone());
+            let content = read_validated_dir_or_file_text(&path, "dynamic symbol target", &["c", "h", "cpp", "rs", "s", "asm", "txt", "dis"]);
             let rep = DynamicSymbolInterceptor::audit_source(&path, &content);
             if let Some(out_hook) = hook_output {
-                fs::write(&out_hook, &rep.generated_ld_preload_c_hook).unwrap_or_else(|e| eprintln!("FAIL: Failed to save hook: {}", e));
-                println!("LD_PRELOAD interceptor saved to '{}'.", out_hook);
+                let saved = write_validated_output(&out_hook, rep.generated_ld_preload_c_hook.as_bytes(), "LD_PRELOAD hook");
+                println!("LD_PRELOAD interceptor saved to '{}'.", saved);
             }
             match format.to_lowercase().as_str() {
                 "json" => println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default()),
@@ -3023,21 +3537,19 @@ async fn main() {
                 _ => PqcAcmeEnrollmentEngine::format_markdown(&plan),
             };
             if let Some(out_path) = output {
-                fs::write(&out_path, &out_str).unwrap_or_else(|e| eprintln!("FAIL: Write failed: {}", e));
-                println!("Manifest saved to '{}'.", out_path);
+                let saved = write_validated_output(&out_path, out_str.as_bytes(), "ACME manifest");
+                println!("Manifest saved to '{}'.", saved);
             } else {
                 println!("{}", out_str);
             }
         }
 
         Commands::QrngEntropy { source, sample_file, format } => {
-            let data = match fs::read(&sample_file) {
-                Ok(b) => b,
-                Err(e) => {
-                    eprintln!("FAIL: Could not read sample file '{}': {}", sample_file, e);
-                    process::exit(1);
-                }
-            };
+            let data = read_validated_bytes(&sample_file, "QRNG sample");
+            if data.is_empty() {
+                eprintln!("FAIL: QRNG sample file '{}' is empty.", sample_file);
+                process::exit(1);
+            }
             let rep = QrngEntropyEvaluator::evaluate_sample(&source, &data);
             match format.to_lowercase().as_str() {
                 "json" => println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default()),
@@ -3063,4 +3575,52 @@ async fn main() {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_subcommand_parsing_and_severity_rank() {
+        assert!(Cli::try_parse_from(["pqcanary", "mtu", "ML-DSA-87", "--mtu", "1500"]).is_ok());
+        assert!(Cli::try_parse_from(["pqcanary", "mtu", "--algorithm", "ML-DSA-87"]).is_err());
+
+        let parsed_scan = Cli::try_parse_from(["pqcanary", "scan", ".", "--fail-on", "new"]).unwrap();
+        match parsed_scan.command {
+            Commands::Scan { fail_on, baseline, .. } => {
+                assert_eq!(fail_on.as_deref(), Some("new"));
+                assert!(baseline.is_none());
+            }
+            other => panic!("unexpected command parsed: {:?}", other),
+        }
+
+        let parsed_dg = Cli::try_parse_from(["pqcanary", "downgrade", "example.com:443", "--offline", "--strict"]).unwrap();
+        match parsed_dg.command {
+            Commands::Downgrade { offline, strict, .. } => {
+                assert!(offline);
+                assert!(strict);
+            }
+            other => panic!("unexpected command parsed: {:?}", other),
+        }
+
+        assert!(severity_rank("CRITICAL") > severity_rank("HIGH"));
+        assert!(severity_rank("HIGH") > severity_rank("MEDIUM"));
+        assert!(severity_rank("MEDIUM") > severity_rank("LOW"));
+        assert!(severity_rank("LOW") > severity_rank("INFO"));
+
+        assert!(is_valid_fail_on(""));
+        assert!(is_valid_fail_on("none"));
+        assert!(is_valid_fail_on("NEW"));
+        assert!(is_valid_fail_on("high"));
+        assert!(!is_valid_fail_on("unknown_gate"));
+
+        assert_eq!(decode_strict_hex("0xde ad be ef").unwrap(), vec![0xde, 0xad, 0xbe, 0xef]);
+        assert!(decode_strict_hex("").is_err());
+        assert!(decode_strict_hex("abc").is_err());
+        assert!(decode_strict_hex("zzzz").is_err());
+
+        assert!(Cli::try_parse_from(["pqcanary", "rules", "--severity", "ALL"]).is_ok());
+    }
+}
+
 

@@ -292,11 +292,11 @@ impl LinearMemoryAnalyzer {
             }
         }
 
-        // Heap overflow check: writing past the end of an allocated block
+        // Heap overflow check: any write overlapping an active block must fit inside [base, base + size)
         for (base, block) in &self.heap_blocks {
-            if !block.is_freed && offset >= *base && offset < base.saturating_add(block.size) {
-                let end = offset.saturating_add(size);
-                if end > base.saturating_add(block.size) {
+            if !block.is_freed {
+                let block_end = base.saturating_add(block.size);
+                if offset < block_end && end > *base && (offset < *base || end > block_end) {
                     return Err(OobViolation {
                         attempted_address: offset,
                         access_size: size,
@@ -350,6 +350,61 @@ impl LinearMemoryAnalyzer {
             violation_type: ViolationType::OutOfBounds,
         })?;
         Ok(u32::from_le_bytes(arr))
+    }
+
+    /// Enforce Non-Executable (NX/DEP) protection on instruction fetch/execute accesses.
+    pub fn check_execute(&mut self, offset: usize, size: usize) -> Result<(), OobViolation> {
+        let res = (|| -> Result<(), OobViolation> {
+            if size == 0 {
+                return Ok(());
+            }
+            let end = offset.checked_add(size).ok_or_else(|| OobViolation {
+                attempted_address: offset,
+                access_size: size,
+                current_memory_bound: self.current_size_bytes(),
+                violation_type: ViolationType::AddressIntegerOverflow,
+            })?;
+            if end > self.current_size_bytes() {
+                return Err(OobViolation {
+                    attempted_address: offset,
+                    access_size: size,
+                    current_memory_bound: self.current_size_bytes(),
+                    violation_type: ViolationType::OutOfBounds,
+                });
+            }
+            let start_page = self.page_idx(offset);
+            let end_page = self.page_idx(end - 1);
+            for p_idx in start_page..=end_page {
+                let page = self.pages.get(&p_idx).ok_or_else(|| OobViolation {
+                    attempted_address: offset,
+                    access_size: size,
+                    current_memory_bound: self.current_size_bytes(),
+                    violation_type: ViolationType::OutOfBounds,
+                })?;
+                if !page.permissions.executable {
+                    return Err(OobViolation {
+                        attempted_address: offset,
+                        access_size: size,
+                        current_memory_bound: self.current_size_bytes(),
+                        violation_type: ViolationType::ExecuteFromDataPage,
+                    });
+                }
+            }
+            Ok(())
+        })();
+
+        if self.log_enabled {
+            self.access_log.push(AccessRecord {
+                op: AccessOp::Execute,
+                offset,
+                size,
+                result: match &res {
+                    Ok(_) => AccessResult::Ok,
+                    Err(v) => AccessResult::Violation(v.to_report()),
+                },
+            });
+        }
+        res
     }
 
     /// Set memory access permissions for a specific page index.
@@ -438,8 +493,9 @@ impl LinearMemoryAnalyzer {
 
     /// Simulate malloc: bump-allocates `size` bytes on the simulated heap.
     pub fn malloc(&mut self, size: usize, site: &str) -> Result<usize, OobViolation> {
-        // Align to 8 bytes safely
-        let aligned_size = size.checked_add(7).map(|s| s & !7).ok_or_else(|| OobViolation {
+        // Guarantee non-zero 8-byte aligned block so consecutive malloc(0) yield distinct pointers
+        let min_size = size.max(1);
+        let aligned_size = min_size.checked_add(7).map(|s| s & !7).ok_or_else(|| OobViolation {
             attempted_address: self.heap_bump,
             access_size: size,
             current_memory_bound: self.current_size_bytes(),

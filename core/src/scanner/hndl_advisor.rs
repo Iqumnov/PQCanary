@@ -69,10 +69,11 @@ impl HndlAdvisor {
             (2.0 + (diff / 2.0)).min(10.0)
         };
 
-        let est_compromise_year = (current_year as f32 + (z - y).max(-10.0)).max(0.0) as u32;
+        // Estimated year in which ciphertext captured today becomes decryptable by a CRQC.
+        let est_compromise_year = (current_year as f32 + z).round().max(current_year as f32) as u32;
 
         let overall_posture = if !mosca_breached {
-            "SAFE: Cryptographic migration timeline exceeds quantum threat horizon.".to_string()
+            "SAFE: Cryptographic migration and data shelf-life complete within quantum threat horizon.".to_string()
         } else if diff > 10.0 {
             "CRITICAL: Immediate HNDL exposure. Encrypted assets stored today will be readable before legal confidentiality obligations expire.".to_string()
         } else {

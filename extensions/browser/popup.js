@@ -36,9 +36,12 @@ document.addEventListener("DOMContentLoaded", async () => {
       if (urlObj.protocol === "https:") {
         siteProtoBadgeEl.textContent = "HTTPS";
         siteProtoBadgeEl.classList.remove("insecure");
-      } else {
+      } else if (urlObj.protocol === "http:") {
         siteProtoBadgeEl.textContent = "HTTP (Insecure)";
         siteProtoBadgeEl.classList.add("insecure");
+      } else {
+        siteProtoBadgeEl.textContent = `${urlObj.protocol.replace(":", "").toUpperCase()} (Restricted)`;
+        siteProtoBadgeEl.classList.remove("insecure");
       }
     } catch {
       siteHostnameEl.textContent = tab.title || "Active Page";
@@ -56,9 +59,18 @@ document.addEventListener("DOMContentLoaded", async () => {
     runPageAudit();
   });
 
-  btnDeepScan.addEventListener("click", () => {
+  btnDeepScan.addEventListener("click", async () => {
     if (activeTabUrl) {
-      const targetUrl = `http://localhost:3000/?url=${encodeURIComponent(activeTabUrl)}`;
+      let baseUrl = "http://localhost:3000";
+      try {
+        const stored = await chrome.storage.local.get(["pqcanaryServerUrl"]);
+        if (stored && stored.pqcanaryServerUrl) {
+          baseUrl = String(stored.pqcanaryServerUrl).replace(/\/+$/, "");
+        }
+      } catch {
+        // Fallback to default local UI URL
+      }
+      const targetUrl = `${baseUrl}/?url=${encodeURIComponent(activeTabUrl)}`;
       chrome.tabs.create({ url: targetUrl });
     }
   });
@@ -70,14 +82,21 @@ document.addEventListener("DOMContentLoaded", async () => {
     btnScanSite.querySelector("span").textContent = "Auditing...";
     findingsListEl.innerHTML = '<div class="pq-empty-state">Inspecting active DOM, scripts, and WebCrypto APIs...</div>';
 
+    const isWebHttp = activeTabUrl.startsWith("https://") || activeTabUrl.startsWith("http://");
+    if (!isWebHttp) {
+      renderRestrictedPage(activeTabUrl);
+      btnScanSite.disabled = false;
+      btnScanSite.querySelector("span").textContent = "Audit Current Site";
+      return;
+    }
+
     let pageData = null;
     try {
       pageData = await chrome.tabs.sendMessage(activeTabId, { action: "getPageCryptoData" });
     } catch (e) {
-      // Content script not injected yet or restricted page (e.g. chrome://)
       pageData = {
         url: activeTabUrl,
-        isHttps: activeTabUrl.startsWith("https:"),
+        isHttps: activeTabUrl.startsWith("https://"),
         scripts: [],
         webCryptoAlgos: [],
         librarySignatures: []
@@ -89,6 +108,44 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     btnScanSite.disabled = false;
     btnScanSite.querySelector("span").textContent = "Audit Current Site";
+  }
+
+  function renderRestrictedPage(tabUrl) {
+    metricFindingsEl.textContent = "0";
+    metricCriticalEl.textContent = "0";
+    metricScriptsEl.textContent = "0";
+    findingsPillEl.textContent = "0";
+    gradeBadgeEl.textContent = "N/A";
+    gradeBadgeEl.className = "pq-grade-circle";
+    gradeStatusEl.textContent = "Restricted Browser Page";
+    gradeSummaryEl.textContent = `Internal scheme (${tabUrl.split(":")[0]}:) blocks extension DOM & script inspection.`;
+    findingsListEl.innerHTML = `
+      <div class="pq-empty-state">
+        <div style="color: #9ca3af; font-weight: 500;">Page Inspection Not Applicable</div>
+        <div style="font-size: 0.68rem; color: #71717a; margin-top: 2px;">
+          Navigate to an http:// or https:// website to audit post-quantum security.
+        </div>
+      </div>
+    `;
+  }
+
+  function compileRuleRegex(rawPattern) {
+    let flags = "";
+    let stripped = rawPattern.replace(/\(\?([imsx-]+)\)/g, (_, spec) => {
+      const pos = spec.split("-")[0];
+      if (pos.includes("i") && !flags.includes("i")) flags += "i";
+      if (pos.includes("m") && !flags.includes("m")) flags += "m";
+      if (pos.includes("s") && !flags.includes("s")) flags += "s";
+      return "";
+    });
+    if (/\(\?[imsx-]+:/i.test(stripped)) {
+      return null;
+    }
+    try {
+      return new RegExp(stripped, flags);
+    } catch {
+      return null;
+    }
   }
 
   function executeRuleAudit(pageData) {
@@ -154,6 +211,50 @@ document.addEventListener("DOMContentLoaded", async () => {
           });
           seenRuleIds.add("LIB-RSA");
         }
+        if (sig.includes("Elliptic") && !seenRuleIds.has("LIB-ELLIPTIC")) {
+          findings.push({
+            id: "LIB-ELLIPTIC",
+            name: "Classical Elliptic Curve JS Library",
+            severity: "HIGH",
+            quantum_risk: "Vulnerable",
+            description: "Website references the classical `elliptic` ECDSA/ECDH library, broken by Shor's algorithm.",
+            remediation: "Transition signatures and key agreement to ML-DSA / ML-KEM hybrid suites."
+          });
+          seenRuleIds.add("LIB-ELLIPTIC");
+        }
+        if (sig.includes("Node Forge") && !seenRuleIds.has("LIB-FORGE")) {
+          findings.push({
+            id: "LIB-FORGE",
+            name: "Classical Node Forge Crypto Library",
+            severity: "HIGH",
+            quantum_risk: "Vulnerable",
+            description: "Website bundles `node-forge` for classical PKCS/RSA/TLS operations.",
+            remediation: "Migrate asymmetric operations to post-quantum hybrid schemes."
+          });
+          seenRuleIds.add("LIB-FORGE");
+        }
+        if (sig.includes("CryptoJS") && !seenRuleIds.has("LIB-CRYPTOJS")) {
+          findings.push({
+            id: "LIB-CRYPTOJS",
+            name: "Classical CryptoJS Symmetric/Hash Library",
+            severity: "MEDIUM",
+            quantum_risk: "Partial",
+            description: "Website uses `CryptoJS`, where legacy hashes/128-bit modes face classical and Grover security reductions.",
+            remediation: "Verify SHA-256+ and 256-bit AEAD usage via WebCrypto or PQC hybrid libraries."
+          });
+          seenRuleIds.add("LIB-CRYPTOJS");
+        }
+        if (sig.includes("SJCL") && !seenRuleIds.has("LIB-SJCL")) {
+          findings.push({
+            id: "LIB-SJCL",
+            name: "Stanford JavaScript Crypto Library (SJCL)",
+            severity: "MEDIUM",
+            quantum_risk: "Partial",
+            description: "Website loads SJCL, whose NIST ECC helpers are vulnerable to Shor's algorithm.",
+            remediation: "Audit SJCL ECC routines and plan migration to FIPS 203/204 primitives."
+          });
+          seenRuleIds.add("LIB-SJCL");
+        }
         if (sig.includes("Post-Quantum Safe") && !seenRuleIds.has("PQC-SAFE")) {
           findings.push({
             id: "PQC-SAFE",
@@ -181,29 +282,25 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     const combinedCode = scriptTexts.join("\n").substring(0, 200000);
 
+    let ruleFindingsCount = 0;
     for (const rule of rules) {
       if (seenRuleIds.has(rule.id)) continue;
-      try {
-        let pattern = rule.regex_pattern;
-        let flags = "i";
-        if (pattern.startsWith("(?i)")) {
-          pattern = pattern.substring(4);
-        }
-        const regex = new RegExp(pattern, flags);
-        if (regex.test(combinedCode) || regex.test(pageData.url)) {
-          findings.push({
-            id: rule.id,
-            name: rule.name,
-            severity: rule.severity,
-            quantum_risk: rule.quantum_risk,
-            description: rule.description,
-            remediation: rule.remediation
-          });
-          seenRuleIds.add(rule.id);
-          if (findings.length >= 25) break; // Cap at 25 findings for popup performance
-        }
-      } catch {
-        // Regex syntax error fallback
+      const qrLower = (rule.quantum_risk || "").toLowerCase();
+      const sevUpper = (rule.severity || "").toUpperCase();
+      if (qrLower === "safe" && sevUpper !== "CRITICAL" && sevUpper !== "HIGH" && sevUpper !== "MEDIUM") continue;
+      const regex = compileRuleRegex(rule.regex_pattern);
+      if (regex && (regex.test(combinedCode) || regex.test(pageData.url))) {
+        findings.push({
+          id: rule.id,
+          name: rule.name,
+          severity: rule.severity,
+          quantum_risk: rule.quantum_risk,
+          description: rule.description,
+          remediation: rule.remediation
+        });
+        seenRuleIds.add(rule.id);
+        ruleFindingsCount += 1;
+        if (ruleFindingsCount >= 25) break; // Cap rule findings at 25 for popup performance
       }
     }
 
@@ -211,10 +308,15 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   function renderAuditResults(findings, pageData) {
-    const totalCount = findings.length;
-    const criticalCount = findings.filter(f => f.severity === "CRITICAL").length;
-    const highCount = findings.filter(f => f.severity === "HIGH").length;
-    const safeCount = findings.filter(f => f.quantum_risk === "Safe").length;
+    const vulnFindings = findings.filter(f => {
+      const qr = (f.quantum_risk || "").toLowerCase();
+      const sev = (f.severity || "").toUpperCase();
+      return sev !== "INFO" && (qr !== "safe" || sev === "CRITICAL" || sev === "HIGH" || sev === "MEDIUM");
+    });
+    const totalCount = vulnFindings.length;
+    const criticalCount = vulnFindings.filter(f => f.severity === "CRITICAL").length;
+    const highCount = vulnFindings.filter(f => f.severity === "HIGH").length;
+    const safeCount = findings.filter(f => (f.quantum_risk || "").toLowerCase() === "safe").length;
 
     metricFindingsEl.textContent = totalCount;
     metricCriticalEl.textContent = criticalCount;
@@ -222,10 +324,12 @@ document.addEventListener("DOMContentLoaded", async () => {
     findingsPillEl.textContent = totalCount;
 
     // Determine Security Health Grade
-    let grade = "A+";
+    let grade = safeCount > 0 ? "A+" : "A";
     let gradeClass = "grade-a";
-    let statusText = "Post-Quantum Safe & Compliant";
-    let summaryText = "Conforms to NIST FIPS 203 (ML-KEM) and FIPS 204 (ML-DSA) standards.";
+    let statusText = safeCount > 0 ? "Post-Quantum Safe & Compliant" : "CLEAN: Zero Quantum Security Deficits";
+    let summaryText = safeCount > 0
+      ? "Conforms to NIST FIPS 203 (ML-KEM) and FIPS 204 (ML-DSA) standards."
+      : "Analyzed webpage contains no classical cryptographic vulnerabilities.";
     let badgeColor = "#10B981";
 
     if (!pageData.isHttps) {
@@ -235,23 +339,23 @@ document.addEventListener("DOMContentLoaded", async () => {
       summaryText = "Traffic is completely unencrypted. Subject to trivial MitM interception.";
       badgeColor = "#EF4444";
     } else if (criticalCount > 0) {
+      grade = "F";
+      gradeClass = "grade-f";
+      statusText = "CRITICAL: Quantum-Vulnerable Cryptography";
+      summaryText = `${criticalCount} critical cryptographic deficits found (RSA / ECC / broken cipher).`;
+      badgeColor = "#EF4444";
+    } else if (highCount > 0) {
       grade = "C";
       gradeClass = "grade-c";
       statusText = "WARNING: Quantum-Vulnerable Cryptography";
-      summaryText = `${criticalCount} critical quantum deficits found (RSA / ECC broken by Shor's algorithm).`;
+      summaryText = `${highCount} high-risk classical cryptographic findings require PQC migration.`;
       badgeColor = "#F97316";
-    } else if (highCount > 0) {
+    } else if (totalCount > 0) {
       grade = "B";
       gradeClass = "grade-b";
       statusText = "NOTICE: Classical Primitives Detected";
-      summaryText = "Classical hash functions or weak symmetric ciphers require PQC migration.";
+      summaryText = `${totalCount} medium/low cryptographic finding(s) require PQC review.`;
       badgeColor = "#F59E0B";
-    } else if (totalCount === 0) {
-      grade = "A";
-      gradeClass = "grade-a";
-      statusText = "CLEAN: Zero Quantum Security Deficits";
-      summaryText = "Analyzed webpage contains no classical cryptographic vulnerabilities.";
-      badgeColor = "#10B981";
     }
 
     gradeBadgeEl.textContent = grade;

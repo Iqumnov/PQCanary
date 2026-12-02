@@ -119,20 +119,67 @@ impl KmipWireProtocol {
         // Tag: bytes 0..3 (3 bytes tag), Type: byte 3, Length: bytes 4..8
         let tag = u32::from_be_bytes([0, data[0], data[1], data[2]]);
         let len = u32::from_be_bytes([data[4], data[5], data[6], data[7]]) as usize;
+        let frame_limit = 8usize.saturating_add(len).min(data.len());
 
-        let has_pqc = data.windows(4).any(|w| w == [0x00, 0x00, 0x00, 0x20] || w == [0x00, 0x00, 0x00, 0x21]);
-        let is_ml_kem_768 = data.windows(4).any(|w| w == [0x00, 0x00, 0x03, 0x00]); // 768
+        let mut algo_code: Option<u32> = None;
+        let mut key_len_bits: Option<u32> = None;
+        Self::scan_ttlv_items(&data[..frame_limit], &mut algo_code, &mut key_len_bits);
+
+        let (algo_name, is_pqc) = match algo_code {
+            Some(0x00000020) => ("NIST FIPS 203 ML-KEM".to_string(), true),
+            Some(0x00000021) => ("NIST FIPS 204 ML-DSA".to_string(), true),
+            Some(0x00000001) => ("Classical RSA".to_string(), false),
+            Some(0x00000006) => ("Classical ECDSA".to_string(), false),
+            Some(other) => (format!("KMIP Algorithm 0x{:08X}", other), false),
+            None => ("Classical RSA/ECDSA".to_string(), false),
+        };
+
+        let resolved_bits = key_len_bits.unwrap_or(0);
 
         KmipBatchOperationResult {
             operation_name: if tag == 0x420078 { "CreateKeyPairRequest".to_string() } else { "CreateKeyPairResponse".to_string() },
             result_status: "Success: TTLV Frame Validated".to_string(),
             unique_identifier: format!("kmip-key-uuid-{:08x}", tag),
-            cryptographic_algorithm: if has_pqc { "NIST FIPS 203 ML-KEM".to_string() } else { "Classical RSA/ECDSA".to_string() },
-            cryptographic_length_bits: if is_ml_kem_768 { 768 } else { 1024 },
-            is_post_quantum: has_pqc,
-            wire_frame_bytes_count: 8usize.saturating_add(len).min(data.len()),
+            cryptographic_algorithm: algo_name,
+            cryptographic_length_bits: resolved_bits,
+            is_post_quantum: is_pqc,
+            wire_frame_bytes_count: frame_limit,
             wire_frame_hex: Self::bytes_to_hex(&data[..data.len().min(64)]),
-            cnsa20_compliant: has_pqc,
+            cnsa20_compliant: is_pqc,
+        }
+    }
+
+    fn scan_ttlv_items(slice: &[u8], algo_code: &mut Option<u32>, key_len_bits: &mut Option<u32>) {
+        let mut pos = 0;
+        while pos + 8 <= slice.len() {
+            let tag = u32::from_be_bytes([0, slice[pos], slice[pos + 1], slice[pos + 2]]);
+            let item_type = slice[pos + 3];
+            let len = u32::from_be_bytes([slice[pos + 4], slice[pos + 5], slice[pos + 6], slice[pos + 7]]) as usize;
+            let val_start = pos + 8;
+            let Some(val_end) = val_start.checked_add(len) else { break; };
+            if val_end > slice.len() {
+                break;
+            }
+            if item_type == KmipItemType::Structure as u8 {
+                Self::scan_ttlv_items(&slice[val_start..val_end], algo_code, key_len_bits);
+            } else if tag == 0x420028 && len >= 4 {
+                *algo_code = Some(u32::from_be_bytes([
+                    slice[val_start], slice[val_start + 1], slice[val_start + 2], slice[val_start + 3],
+                ]));
+            } else if tag == 0x42002A && len >= 4 {
+                let raw = i32::from_be_bytes([
+                    slice[val_start], slice[val_start + 1], slice[val_start + 2], slice[val_start + 3],
+                ]);
+                if raw > 0 {
+                    *key_len_bits = Some(raw as u32);
+                }
+            }
+            let padded_len = if item_type == KmipItemType::Structure as u8 {
+                len
+            } else {
+                (len + 7) & !7
+            };
+            pos = val_start.saturating_add(padded_len);
         }
     }
 

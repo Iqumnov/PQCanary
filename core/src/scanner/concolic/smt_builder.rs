@@ -75,18 +75,15 @@ impl SmtExpr {
         match self {
             SmtExpr::Var(name) => name.clone(),
             SmtExpr::BitVecLit(v, w) => {
-                if *v >= 0 {
-                    format!("(_ bv{} {})", v, w)
+                let mask: u64 = if *w >= 64 {
+                    u64::MAX
+                } else if *w == 0 {
+                    0
                 } else {
-                    // Represent negative as two's complement bvN
-                    let mask: i64 = if *w >= 64 {
-                        -1i64
-                    } else {
-                        (1i64 << *w).wrapping_sub(1)
-                    };
-                    let twos = (*v) & mask;
-                    format!("(_ bv{} {})", twos as u64, w)
-                }
+                    (1u64 << *w) - 1
+                };
+                let bits = (*v as u64) & mask;
+                format!("(_ bv{} {})", bits, w)
             }
             SmtExpr::BoolLit(b) => if *b { "true".to_string() } else { "false".to_string() },
 
@@ -220,6 +217,36 @@ impl SmtConstraintTree {
     /// Declares a symbolic 64-bit pointer (e.g., attacker-controlled buffer index)
     pub fn declare_symbolic_ptr(&mut self, name: &str) -> SmtExpr {
         self.declare_symbolic_bitvec(name, 64)
+    }
+
+    /// Declares a symbolic Boolean variable if not already present (idempotent).
+    pub fn ensure_bool_declared(&mut self, name: &str) -> SmtExpr {
+        if !self.declared_set.contains(name) {
+            self.declarations.push((name.to_string(), SmtSort::Bool));
+            self.declared_set.insert(name.to_string());
+        }
+        SmtExpr::Var(name.to_string())
+    }
+
+    /// Returns declared bit-width if `name` is a declared BitVec symbol.
+    pub fn bitvec_width(&self, name: &str) -> Option<u32> {
+        self.declarations.iter().find_map(|(n, s)| match s {
+            SmtSort::BitVec(w) if n == name => Some(*w),
+            _ => None,
+        })
+    }
+
+    /// Binds a derived 64-bit symbolic register `name` to `(op rhs)` in the constraint tree.
+    pub fn bind_bv64(&mut self, name: &str, expr: SmtExpr) {
+        self.declare_symbolic_bitvec(name, 64);
+        self.assertions.push(SmtExpr::Eq(Box::new(SmtExpr::Var(name.to_string())), Box::new(expr)));
+    }
+
+    /// Binds a derived symbolic Boolean predicate `name` to a Bool expression in the constraint tree.
+    pub fn bind_bool(&mut self, name: &str, expr: SmtExpr) {
+        self.ensure_bool_declared(name);
+        self.taint.taint(name);
+        self.assertions.push(SmtExpr::Eq(Box::new(SmtExpr::Var(name.to_string())), Box::new(expr)));
     }
 
     /// Assert that a symbolic byte value is bounded to the valid ASCII printable range.

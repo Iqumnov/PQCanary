@@ -46,10 +46,12 @@ impl BinaryPatcher {
     pub fn detect_format(data: &[u8]) -> BinaryFormat {
         if data.len() >= 64 && &data[0..2] == b"MZ" {
             let e_lfanew = u32::from_le_bytes([data[60], data[61], data[62], data[63]]) as usize;
-            if data.len() >= e_lfanew + 24 && &data[e_lfanew..e_lfanew + 4] == b"PE\0\0" {
-                let machine = u16::from_le_bytes([data[e_lfanew + 4], data[e_lfanew + 5]]);
-                if machine == 0x8664 || machine == 0xaa64 {
-                    return BinaryFormat::Pe64Windows;
+            if let Some(pe_hdr_end) = e_lfanew.checked_add(24) {
+                if data.len() >= pe_hdr_end && &data[e_lfanew..e_lfanew + 4] == b"PE\0\0" {
+                    let machine = u16::from_le_bytes([data[e_lfanew + 4], data[e_lfanew + 5]]);
+                    if machine == 0x8664 || machine == 0xaa64 {
+                        return BinaryFormat::Pe64Windows;
+                    }
                 }
             }
         } else if data.len() >= 64 && &data[0..4] == b"\x7fELF" && data[4] == 2 {
@@ -111,6 +113,7 @@ impl BinaryPatcher {
         };
 
         let mut sections = Vec::new();
+        let mut text_bounds: Option<(usize, usize)> = None;
         for i in 0..num_sections {
             let s_off = section_table_offset + i * 40;
             if data.len() >= s_off + 40 {
@@ -118,66 +121,45 @@ impl BinaryPatcher {
                 let v_addr = u32::from_le_bytes([data[s_off + 12], data[s_off + 13], data[s_off + 14], data[s_off + 15]]);
                 let raw_size = u32::from_le_bytes([data[s_off + 16], data[s_off + 17], data[s_off + 18], data[s_off + 19]]);
                 let raw_ptr = u32::from_le_bytes([data[s_off + 20], data[s_off + 21], data[s_off + 22], data[s_off + 23]]);
+                if &data[s_off..s_off + 5] == b".text" && raw_size > 0 && (raw_ptr as usize) < data.len() {
+                    text_bounds = Some((raw_ptr as usize, (raw_ptr as usize).saturating_add(raw_size as usize)));
+                }
                 sections.push((v_addr, v_size.max(raw_size), raw_ptr));
             }
         }
 
+        let data_len = patched.len();
         let rva_to_offset = |rva: u32| -> Option<usize> {
             for (v_addr, v_size, raw_ptr) in &sections {
-                if rva >= *v_addr && rva < *v_addr + *v_size {
-                    return Some((*raw_ptr + (rva - *v_addr)) as usize);
+                if let Some(end_rva) = v_addr.checked_add(*v_size) {
+                    if rva >= *v_addr && rva < end_rva {
+                        let off = raw_ptr.checked_add(rva - *v_addr).map(|o| o as usize)?;
+                        if off < data_len {
+                            return Some(off);
+                        }
+                        return None;
+                    }
                 }
             }
             None
         };
 
-        let mut patched_symbols = Vec::new();
-
-        // Search for classical OpenSSL / CryptoAPI symbol strings in binary
         let (target_orig, target_repl) = custom_rule.unwrap_or(("RSA_generate_key_ex", "PQC_MLKEM_keygen_ex"));
-        let target_orig_bytes = target_orig.as_bytes();
-        let target_repl_bytes = target_repl.as_bytes();
-
-        if target_repl_bytes.len() > target_orig_bytes.len() {
-            let res = BinaryPatchResult {
-                target_filename: filename.to_string(),
-                format: BinaryFormat::Pe64Windows,
-                original_checksum: orig_checksum,
-                new_checksum: orig_checksum,
-                patched_symbols_count: 0,
-                patched_symbols: Vec::new(),
-                companion_forwarder_c_source: Self::generate_companion_forwarder("windows", &[]),
-                is_successful: false,
-                status_message: format!(
-                    "Cannot safely patch in-place: replacement symbol '{}' ({} B) exceeds original symbol '{}' ({} B). In-place expansion would shift binary section offsets. Replacement must be <= original length.",
-                    target_repl, target_repl_bytes.len(), target_orig, target_orig_bytes.len()
-                ),
-            };
-            return (res, data.to_vec());
-        }
-
-        let mut search_idx = 0;
-        while search_idx + target_orig_bytes.len() <= patched.len() {
-            if &patched[search_idx..search_idx + target_orig_bytes.len()] == target_orig_bytes {
-                // Perform byte replacement (padded with null bytes to cleanly terminate shorter replacement)
-                let len = target_repl_bytes.len();
-                patched[search_idx..search_idx + len].copy_from_slice(target_repl_bytes);
-                if target_orig_bytes.len() > len {
-                    patched[search_idx + len..search_idx + target_orig_bytes.len()].fill(0);
-                }
-
-                patched_symbols.push(PatchedImportSymbol {
-                    original_dll_or_so: "libcrypto-3-x64.dll".to_string(),
-                    original_symbol: target_orig.to_string(),
-                    replacement_dll_or_so: "pqcanary_pqc_shim.dll".to_string(),
-                    replacement_symbol: target_repl.to_string(),
-                    file_offset_hex: format!("0x{:08x}", search_idx),
-                });
-                search_idx += target_orig_bytes.len();
-            } else {
-                search_idx += 1;
-            }
-        }
+        let mut patched_symbols = match Self::replace_symbol_occurrences(
+            filename,
+            BinaryFormat::Pe64Windows,
+            orig_checksum,
+            "windows",
+            "libcrypto-3-x64.dll",
+            "pqcanary_pqc_shim.dll",
+            &mut patched,
+            target_orig,
+            target_repl,
+            text_bounds,
+        ) {
+            Ok(syms) => syms,
+            Err(err_res) => return (err_res, data.to_vec()),
+        };
 
         // Correlate patched symbols with their parent import descriptor DLL name if available
         if import_rva > 0 && !patched_symbols.is_empty() {
@@ -240,54 +222,24 @@ impl BinaryPatcher {
     /// Patches Linux 64-bit ELF (.so / executable)
     fn patch_elf64(filename: &str, data: &[u8], custom_rule: Option<(&str, &str)>) -> (BinaryPatchResult, Vec<u8>) {
         let mut patched = data.to_vec();
-        let mut patched_symbols = Vec::new();
-
         let (target_orig, target_repl) = custom_rule.unwrap_or(("RSA_generate_key", "PQC_MLKEM_keygen"));
-        let target_orig_bytes = target_orig.as_bytes();
-        let target_repl_bytes = target_repl.as_bytes();
-
-        if target_repl_bytes.len() > target_orig_bytes.len() {
-            let res = BinaryPatchResult {
-                target_filename: filename.to_string(),
-                format: BinaryFormat::Elf64Linux,
-                original_checksum: 0,
-                new_checksum: 0,
-                patched_symbols_count: 0,
-                patched_symbols: Vec::new(),
-                companion_forwarder_c_source: Self::generate_companion_forwarder("linux", &[]),
-                is_successful: false,
-                status_message: format!(
-                    "Cannot safely patch in-place: replacement symbol '{}' ({} B) exceeds original symbol '{}' ({} B). In-place expansion would shift binary section offsets. Replacement must be <= original length.",
-                    target_repl, target_repl_bytes.len(), target_orig, target_orig_bytes.len()
-                ),
-            };
-            return (res, data.to_vec());
-        }
-
-        let mut search_idx = 0;
-        while search_idx + target_orig_bytes.len() <= patched.len() {
-            if &patched[search_idx..search_idx + target_orig_bytes.len()] == target_orig_bytes {
-                let len = target_repl_bytes.len();
-                patched[search_idx..search_idx + len].copy_from_slice(target_repl_bytes);
-                if target_orig_bytes.len() > len {
-                    patched[search_idx + len..search_idx + target_orig_bytes.len()].fill(0);
-                }
-
-                patched_symbols.push(PatchedImportSymbol {
-                    original_dll_or_so: "libcrypto.so.3".to_string(),
-                    original_symbol: target_orig.to_string(),
-                    replacement_dll_or_so: "libpqcanary_pqc.so".to_string(),
-                    replacement_symbol: target_repl.to_string(),
-                    file_offset_hex: format!("0x{:08x}", search_idx),
-                });
-                search_idx += target_orig_bytes.len();
-            } else {
-                search_idx += 1;
-            }
-        }
+        let patched_symbols = match Self::replace_symbol_occurrences(
+            filename,
+            BinaryFormat::Elf64Linux,
+            0,
+            "linux",
+            "libcrypto.so.3",
+            "libpqcanary_pqc.so",
+            &mut patched,
+            target_orig,
+            target_repl,
+            None,
+        ) {
+            Ok(syms) => syms,
+            Err(err_res) => return (err_res, data.to_vec()),
+        };
 
         let forwarder_c = Self::generate_companion_forwarder("linux", &patched_symbols);
-
         let is_successful = !patched_symbols.is_empty();
         let status_message = if is_successful {
             "Successfully patched Linux ELF64 binary symbol table entries.".to_string()
@@ -313,54 +265,24 @@ impl BinaryPatcher {
     /// Patches Apple 64-bit Mach-O (.dylib / macOS executable)
     fn patch_macho64(filename: &str, data: &[u8], custom_rule: Option<(&str, &str)>) -> (BinaryPatchResult, Vec<u8>) {
         let mut patched = data.to_vec();
-        let mut patched_symbols = Vec::new();
-
         let (target_orig, target_repl) = custom_rule.unwrap_or(("RSA_generate_key", "PQC_MLKEM_keygen"));
-        let target_orig_bytes = target_orig.as_bytes();
-        let target_repl_bytes = target_repl.as_bytes();
-
-        if target_repl_bytes.len() > target_orig_bytes.len() {
-            let res = BinaryPatchResult {
-                target_filename: filename.to_string(),
-                format: BinaryFormat::MachO64Apple,
-                original_checksum: 0,
-                new_checksum: 0,
-                patched_symbols_count: 0,
-                patched_symbols: Vec::new(),
-                companion_forwarder_c_source: Self::generate_companion_forwarder("macos", &[]),
-                is_successful: false,
-                status_message: format!(
-                    "Cannot safely patch in-place: replacement symbol '{}' ({} B) exceeds original symbol '{}' ({} B). In-place expansion would shift binary section offsets. Replacement must be <= original length.",
-                    target_repl, target_repl_bytes.len(), target_orig, target_orig_bytes.len()
-                ),
-            };
-            return (res, data.to_vec());
-        }
-
-        let mut search_idx = 0;
-        while search_idx + target_orig_bytes.len() <= patched.len() {
-            if &patched[search_idx..search_idx + target_orig_bytes.len()] == target_orig_bytes {
-                let len = target_repl_bytes.len();
-                patched[search_idx..search_idx + len].copy_from_slice(target_repl_bytes);
-                if target_orig_bytes.len() > len {
-                    patched[search_idx + len..search_idx + target_orig_bytes.len()].fill(0);
-                }
-
-                patched_symbols.push(PatchedImportSymbol {
-                    original_dll_or_so: "libcrypto.3.dylib".to_string(),
-                    original_symbol: target_orig.to_string(),
-                    replacement_dll_or_so: "libpqcanary_pqc.dylib".to_string(),
-                    replacement_symbol: target_repl.to_string(),
-                    file_offset_hex: format!("0x{:08x}", search_idx),
-                });
-                search_idx += target_orig_bytes.len();
-            } else {
-                search_idx += 1;
-            }
-        }
+        let patched_symbols = match Self::replace_symbol_occurrences(
+            filename,
+            BinaryFormat::MachO64Apple,
+            0,
+            "macos",
+            "libcrypto.3.dylib",
+            "libpqcanary_pqc.dylib",
+            &mut patched,
+            target_orig,
+            target_repl,
+            None,
+        ) {
+            Ok(syms) => syms,
+            Err(err_res) => return (err_res, data.to_vec()),
+        };
 
         let forwarder_c = Self::generate_companion_forwarder("macos", &patched_symbols);
-
         let is_successful = !patched_symbols.is_empty();
         let status_message = if is_successful {
             "Successfully patched macOS 64-bit Mach-O dynamic library symbol bindings.".to_string()
@@ -383,6 +305,78 @@ impl BinaryPatcher {
         (result, patched)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn replace_symbol_occurrences(
+        filename: &str,
+        format: BinaryFormat,
+        orig_checksum: u32,
+        os_target: &str,
+        orig_lib: &str,
+        repl_lib: &str,
+        patched: &mut [u8],
+        target_orig: &str,
+        target_repl: &str,
+        text_bounds: Option<(usize, usize)>,
+    ) -> Result<Vec<PatchedImportSymbol>, BinaryPatchResult> {
+        let target_orig_bytes = target_orig.as_bytes();
+        let target_repl_bytes = target_repl.as_bytes();
+        if target_orig_bytes.is_empty() {
+            return Ok(Vec::new());
+        }
+        if target_repl_bytes.len() > target_orig_bytes.len() {
+            return Err(BinaryPatchResult {
+                target_filename: filename.to_string(),
+                format,
+                original_checksum: orig_checksum,
+                new_checksum: orig_checksum,
+                patched_symbols_count: 0,
+                patched_symbols: Vec::new(),
+                companion_forwarder_c_source: Self::generate_companion_forwarder(os_target, &[]),
+                is_successful: false,
+                status_message: format!(
+                    "Cannot safely patch in-place: replacement symbol '{}' ({} B) exceeds original symbol '{}' ({} B). In-place expansion would shift binary section offsets. Replacement must be <= original length.",
+                    target_repl, target_repl_bytes.len(), target_orig, target_orig_bytes.len()
+                ),
+            });
+        }
+
+        let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+        let mut patched_symbols = Vec::new();
+        let mut search_idx = 0usize;
+        while search_idx + target_orig_bytes.len() <= patched.len() {
+            if &patched[search_idx..search_idx + target_orig_bytes.len()] == target_orig_bytes {
+                let in_text = text_bounds.is_some_and(|(s, e)| search_idx >= s && search_idx < e);
+                let before_ok = search_idx == 0
+                    || !is_ident(patched[search_idx - 1])
+                    || (format == BinaryFormat::MachO64Apple
+                        && patched[search_idx - 1] == b'_'
+                        && (search_idx == 1 || !is_ident(patched[search_idx - 2])));
+                let after_ok = patched
+                    .get(search_idx + target_orig_bytes.len())
+                    .copied()
+                    .is_none_or(|b| b == 0 || !is_ident(b));
+                if !in_text && before_ok && after_ok {
+                    let len = target_repl_bytes.len();
+                    patched[search_idx..search_idx + len].copy_from_slice(target_repl_bytes);
+                    if target_orig_bytes.len() > len {
+                        patched[search_idx + len..search_idx + target_orig_bytes.len()].fill(0);
+                    }
+                    patched_symbols.push(PatchedImportSymbol {
+                        original_dll_or_so: orig_lib.to_string(),
+                        original_symbol: target_orig.to_string(),
+                        replacement_dll_or_so: repl_lib.to_string(),
+                        replacement_symbol: target_repl.to_string(),
+                        file_offset_hex: format!("0x{:08x}", search_idx),
+                    });
+                    search_idx += target_orig_bytes.len();
+                    continue;
+                }
+            }
+            search_idx += 1;
+        }
+        Ok(patched_symbols)
+    }
+
     /// Official PE Checksum calculation algorithm: 16-bit word addition with carry wrap-around + file length
     fn compute_pe_checksum(bytes: &[u8], checksum_offset: usize) -> u32 {
         let mut sum: u64 = 0;
@@ -390,17 +384,14 @@ impl BinaryPatcher {
 
         let mut i = 0;
         while i < len {
-            // Skip the 4-byte checksum field in the calculation
-            if i == checksum_offset {
-                i += 4;
-                continue;
-            }
-
-            let word = if i + 1 < len {
-                u16::from_le_bytes([bytes[i], bytes[i + 1]]) as u64
+            // Skip any byte overlapping the 4-byte PE CheckSum field regardless of header alignment.
+            let b0 = if i >= checksum_offset && i < checksum_offset + 4 { 0 } else { bytes[i] };
+            let b1 = if i + 1 < len && !(i + 1 >= checksum_offset && i + 1 < checksum_offset + 4) {
+                bytes[i + 1]
             } else {
-                bytes[i] as u64
+                0
             };
+            let word = u16::from_le_bytes([b0, b1]) as u64;
 
             sum += word;
             if sum > 0xFFFF_FFFF {

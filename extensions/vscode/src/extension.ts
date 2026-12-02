@@ -9,7 +9,7 @@ import { BUILTIN_RULES, RuleDefinition } from './rules';
 
 let diagnosticCollection: vscode.DiagnosticCollection;
 let statusBarItem: vscode.StatusBarItem;
-const debounceTimers = new Map<string, NodeJS.Timeout>();
+const debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 // Precompile regexes once for high-performance real-time analysis
 interface CompiledRule {
@@ -18,14 +18,19 @@ interface CompiledRule {
 }
 
 const compiledRules: CompiledRule[] = BUILTIN_RULES.map(rule => {
-  let pattern = rule.regex_pattern;
   let flags = 'g';
-  if (pattern.startsWith('(?i)')) {
-    pattern = pattern.substring(4);
-    flags = 'gi';
+  const stripped = rule.regex_pattern.replace(/\(\?([imsx-]+)\)/g, (_, spec: string) => {
+    const pos = spec.split('-')[0];
+    if (pos.includes('i') && !flags.includes('i')) flags += 'i';
+    if (pos.includes('m') && !flags.includes('m')) flags += 'm';
+    if (pos.includes('s') && !flags.includes('s')) flags += 's';
+    return '';
+  });
+  if (/\(\?[imsx-]+:/i.test(stripped)) {
+    return null;
   }
   try {
-    return { rule, regex: new RegExp(pattern, flags) };
+    return { rule, regex: new RegExp(stripped, flags) };
   } catch {
     return null;
   }
@@ -91,6 +96,8 @@ export function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     vscode.workspace.onDidCloseTextDocument(doc => {
       diagnosticCollection.delete(doc.uri);
+      findingsByUri.delete(doc.uri.toString());
+      totalFindingsCount = Array.from(findingsByUri.values()).reduce((sum, n) => sum + n, 0);
       debounceTimers.delete(doc.uri.toString());
     })
   );
@@ -123,8 +130,8 @@ export function activate(context: vscode.ExtensionContext) {
         },
         async progress => {
           const files = await vscode.workspace.findFiles(
-            '**/*.{js,ts,jsx,tsx,py,rs,go,java,c,cpp,cs,swift,sol,php,rb,json,yaml,yml,env,pem,key}',
-            '**/node_modules/**'
+            '**/*.{js,ts,jsx,tsx,py,rs,go,java,c,cpp,h,hpp,cs,swift,sol,php,rb,kt,zig,toml,conf,json,yaml,yml,env,pem,crt,cer,key,pub}',
+            '**/{node_modules,.git,target,dist,build,.vinxi,.venv}/**'
           );
 
           let totalIssues = 0;
@@ -216,10 +223,11 @@ export function activate(context: vscode.ExtensionContext) {
   }
 }
 
-let meshHeartbeatTimer: NodeJS.Timeout | null = null;
+let meshHeartbeatTimer: ReturnType<typeof setTimeout> | null = null;
 let patchesAppliedCount = 0;
 let scansCompletedCount = 0;
 let totalFindingsCount = 0;
+const findingsByUri = new Map<string, number>();
 let activeDocumentPath = 'Ready';
 
 function getNodeId(): string {
@@ -308,9 +316,24 @@ function analyzeDocument(document: vscode.TextDocument): number {
   const minRank = SEVERITY_RANKS[minSev] ?? 1;
 
   const text = document.getText();
+  if (text.length > 1_000_000) return 0;
+  const lineTexts = text.split(/\r?\n/);
+  const suppressed = new Map<number, Set<string>>();
+  for (let idx = 0; idx < lineTexts.length; idx++) {
+    const m = /(?:\/\/|#|\/\*)\s*(?:pqcanary|cryptoscan):ignore(?:-next-line)?\s*([A-Za-z0-9-_]*)/i.exec(lineTexts[idx]);
+    if (m) {
+      const targetLine = lineTexts[idx].toLowerCase().includes('next-line') ? idx + 1 : idx;
+      const rid = m[1] ? m[1].trim() : '*';
+      if (!suppressed.has(targetLine)) suppressed.set(targetLine, new Set());
+      suppressed.get(targetLine)!.add(rid);
+    }
+  }
   const diagnostics: vscode.Diagnostic[] = [];
 
   for (const { rule, regex } of compiledRules) {
+    const qrLower = (rule.quantum_risk || '').toLowerCase();
+    const isActionable = qrLower !== 'safe' || rule.severity === 'CRITICAL' || rule.severity === 'HIGH' || rule.severity === 'MEDIUM';
+    if (!isActionable) continue;
     const rank = SEVERITY_RANKS[rule.severity] ?? 0;
     if (rank < minRank) continue;
 
@@ -323,6 +346,11 @@ function analyzeDocument(document: vscode.TextDocument): number {
         continue;
       }
       const startPos = document.positionAt(match.index);
+      const lineSet = suppressed.get(startPos.line);
+      if (lineSet && (lineSet.has('*') || lineSet.has(rule.id))) {
+        continue;
+      }
+      if ((lineTexts[startPos.line] || '').length > 4096) continue;
       const endPos = document.positionAt(match.index + match[0].length);
       const range = new vscode.Range(startPos, endPos);
 
@@ -347,7 +375,8 @@ function analyzeDocument(document: vscode.TextDocument): number {
   updateStatusBar(diagnostics);
 
   scansCompletedCount++;
-  totalFindingsCount = diagnostics.length;
+  findingsByUri.set(document.uri.toString(), diagnostics.length);
+  totalFindingsCount = Array.from(findingsByUri.values()).reduce((sum, n) => sum + n, 0);
   updateMeshRegistration(vscode.workspace.asRelativePath(document.uri.fsPath));
 
   return diagnostics.length;
@@ -389,54 +418,76 @@ class PqCanaryCodeActionProvider implements vscode.CodeActionProvider {
     for (const diagnostic of context.diagnostics) {
       if (diagnostic.source !== 'PQCanary') continue;
       const codeStr = String(diagnostic.code || '');
+      if (codeStr.includes('SAFE') || diagnostic.message.includes('Quantum-Safe')) continue;
+
+      const matchedText = document.getText(diagnostic.range);
+
+      // Helper: replace specific vulnerable token within matched expression if identifiable, else add TODO comment
+      const replaceTokenOrAnnotate = (
+        title: string,
+        tokenRe: RegExp,
+        replacement: string,
+        fallbackComment: string
+      ): vscode.CodeAction => {
+        const action = new vscode.CodeAction(title, vscode.CodeActionKind.QuickFix);
+        action.edit = new vscode.WorkspaceEdit();
+        action.diagnostics = [diagnostic];
+        const m = tokenRe.exec(matchedText);
+        if (m) {
+          const offsetStart = document.offsetAt(diagnostic.range.start) + m.index;
+          const replaceRange = new vscode.Range(
+            document.positionAt(offsetStart),
+            document.positionAt(offsetStart + m[0].length)
+          );
+          action.edit.replace(document.uri, replaceRange, replacement);
+          action.command = { command: 'pqcanary.onPatchApplied', title: 'Remediation Applied', arguments: [replacement, document.uri.fsPath] };
+        } else {
+          const lang = document.languageId;
+          const commentPrefix = ['python', 'yaml', 'toml', 'shellscript', 'ini', 'dotenv', 'properties'].includes(lang) ? '#' : '//';
+          const lineStart = new vscode.Position(diagnostic.range.start.line, 0);
+          action.edit.insert(document.uri, lineStart, `${commentPrefix} TODO(PQCanary): ${fallbackComment}\n`);
+        }
+        return action;
+      };
 
       // Quick fix for RSA or classical asymmetric key exchange
-      if (codeStr.includes('RSA') || codeStr.includes('ASYM') || codeStr.includes('KEX')) {
-        const kemFix = new vscode.CodeAction(
+      if (codeStr.includes('RSA') || codeStr.includes('ECC') || codeStr.includes('ED25519') || codeStr.includes('ECDSA') || codeStr.includes('ASYM') || codeStr.includes('KEX') || codeStr.includes('DSA') || codeStr.includes('DH')) {
+        actions.push(replaceTokenOrAnnotate(
           'Migrate to NIST FIPS 203 (ML-KEM-768)',
-          vscode.CodeActionKind.QuickFix
-        );
-        kemFix.edit = new vscode.WorkspaceEdit();
-        kemFix.edit.replace(document.uri, diagnostic.range, 'ML-KEM-768');
-        kemFix.command = { command: 'pqcanary.onPatchApplied', title: 'Remediation Applied', arguments: ['ML-KEM-768', document.uri.fsPath] };
-        actions.push(kemFix);
+          /\b(?:RSA-?\d*|ECDHE?|ECDSA|secp256r1|secp256k1|X25519|DH|Diffie-Hellman)\b/i,
+          'ML-KEM-768',
+          'Migrate classical asymmetric primitive to NIST FIPS 203 (ML-KEM-768)'
+        ));
 
-        const sigFix = new vscode.CodeAction(
+        actions.push(replaceTokenOrAnnotate(
           'Migrate to NIST FIPS 204 (ML-DSA-65)',
-          vscode.CodeActionKind.QuickFix
-        );
-        sigFix.edit = new vscode.WorkspaceEdit();
-        sigFix.edit.replace(document.uri, diagnostic.range, 'ML-DSA-65');
-        sigFix.diagnostics = [diagnostic];
-        sigFix.command = { command: 'pqcanary.onPatchApplied', title: 'Remediation Applied', arguments: ['ML-DSA-65', document.uri.fsPath] };
-        actions.push(sigFix);
+          /\b(?:RSA-?\d*|ECDSA|Ed25519|DSA)\b/i,
+          'ML-DSA-65',
+          'Migrate classical signature primitive to NIST FIPS 204 (ML-DSA-65)'
+        ));
       }
 
       // Quick fix for classical hash (MD5, SHA-1)
       if (codeStr.includes('MD5') || codeStr.includes('SHA1') || codeStr.includes('HASH')) {
-        const hashFix = new vscode.CodeAction(
-          'Replace with NIST FIPS 202 (SHA-3 / SHAKE256)',
-          vscode.CodeActionKind.QuickFix
+        const hashFix = replaceTokenOrAnnotate(
+          'Replace with NIST FIPS 202 (SHA3-256)',
+          /\b(?:md5|sha-?1)\b/i,
+          'SHA3-256',
+          'Replace weak hash with SHA3-256 / SHA-256'
         );
-        hashFix.edit = new vscode.WorkspaceEdit();
-        hashFix.edit.replace(document.uri, diagnostic.range, 'SHA3-256');
-        hashFix.diagnostics = [diagnostic];
         hashFix.isPreferred = true;
-        hashFix.command = { command: 'pqcanary.onPatchApplied', title: 'Remediation Applied', arguments: ['SHA3-256', document.uri.fsPath] };
         actions.push(hashFix);
       }
 
       // Quick fix for classical symmetric key size (< 256 bits)
-      if (codeStr.includes('SYM') || codeStr.includes('AES128') || codeStr.includes('DES')) {
-        const symFix = new vscode.CodeAction(
+      if (codeStr.includes('SYM') || codeStr.includes('AES128') || codeStr.includes('AES-128') || codeStr.includes('DES') || codeStr.includes('RC4')) {
+        const symFix = replaceTokenOrAnnotate(
           'Upgrade to AES-256-GCM (Quantum-Resistant)',
-          vscode.CodeActionKind.QuickFix
+          /\b(?:aes-?128(?:-[a-z0-9]+)?|des-ede3-cbc|3des|des|rc4)\b/i,
+          'AES-256-GCM',
+          'Upgrade symmetric cipher to AES-256-GCM'
         );
-        symFix.edit = new vscode.WorkspaceEdit();
-        symFix.edit.replace(document.uri, diagnostic.range, 'AES-256-GCM');
-        symFix.diagnostics = [diagnostic];
         symFix.isPreferred = true;
-        symFix.command = { command: 'pqcanary.onPatchApplied', title: 'Remediation Applied', arguments: ['AES-256-GCM', document.uri.fsPath] };
         actions.push(symFix);
       }
     }

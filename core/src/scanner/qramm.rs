@@ -88,7 +88,17 @@ impl QrammEngine {
             *practice_map.entry(practice).or_insert(0) += 1;
 
             match q_risk {
-                "SAFE" => safe_count += 1,
+                "SAFE" => {
+                    if sev == "CRITICAL" {
+                        critical_count += 1;
+                    } else if sev == "HIGH" {
+                        vulnerable_count += 1;
+                    } else if sev == "MEDIUM" {
+                        partial_count += 1;
+                    } else {
+                        safe_count += 1;
+                    }
+                }
                 "HYBRID" => hybrid_count += 1,
                 "PARTIAL" => partial_count += 1,
                 "VULNERABLE" => {
@@ -118,10 +128,10 @@ impl QrammEngine {
             if sev == "CRITICAL" {
                 entry.risk_weight += 25;
                 entry.critical_findings += 1;
-            } else if q_risk == "VULNERABLE" {
+            } else if q_risk == "VULNERABLE" || sev == "HIGH" {
                 entry.risk_weight += 10;
                 entry.vulnerable_findings += 1;
-            } else if q_risk == "PARTIAL" {
+            } else if q_risk == "PARTIAL" || sev == "MEDIUM" {
                 entry.risk_weight += 3;
             }
         }

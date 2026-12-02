@@ -58,24 +58,43 @@ impl CbomDiffEngine {
         let mut modified_count = 0;
         let mut downgraded_count = 0;
 
-        // Index components by bom_ref if present, else fallback to name + assetType
-        let make_key = |c: &CbomComponent| -> String {
-            if !c.bom_ref.is_empty() {
+        // Index components reliably: avoid aliasing sequential `crypto-asset-N` refs when earlier items are removed.
+        let make_base_key = |c: &CbomComponent| -> String {
+            let is_auto_index = c.bom_ref.starts_with("crypto-asset-")
+                && c.bom_ref["crypto-asset-".len()..].chars().all(|ch| ch.is_ascii_digit());
+            if !c.bom_ref.is_empty() && !is_auto_index {
                 c.bom_ref.clone()
             } else {
-                format!("{}:{}", c.crypto_properties.asset_type, c.name)
+                format!(
+                    "{}:{}:{}",
+                    c.crypto_properties.asset_type,
+                    c.crypto_properties.algorithm_properties.execution_location,
+                    c.name
+                )
             }
         };
 
-        let base_map: HashMap<String, &CbomComponent> = base.components
-            .iter()
-            .map(|c| (make_key(c), c))
-            .collect();
+        let mut base_occ: HashMap<String, usize> = HashMap::new();
+        let mut base_map: HashMap<String, &CbomComponent> = HashMap::new();
+        for c in &base.components {
+            let k = make_base_key(c);
+            let cnt = base_occ.entry(k.clone()).or_insert(0);
+            *cnt += 1;
+            let unique_k = if *cnt == 1 { k } else { format!("{}#{}", k, cnt) };
+            base_map.insert(unique_k, c);
+        }
 
-        let target_map: HashMap<String, &CbomComponent> = target.components
-            .iter()
-            .map(|c| (make_key(c), c))
-            .collect();
+        let mut target_occ: HashMap<String, usize> = HashMap::new();
+        let mut target_map: HashMap<String, &CbomComponent> = HashMap::new();
+        for c in &target.components {
+            let k = make_base_key(c);
+            let cnt = target_occ.entry(k.clone()).or_insert(0);
+            *cnt += 1;
+            let unique_k = if *cnt == 1 { k } else { format!("{}#{}", k, cnt) };
+            target_map.insert(unique_k, c);
+        }
+
+        let mut added_safe_count = 0usize;
 
         // 1. Inspect additions and modifications in target
         for (key, target_comp) in &target_map {
@@ -88,13 +107,16 @@ impl CbomDiffEngine {
                 let new_refine = &target_props.algorithm_properties.quantum_refinement;
                 let old_level = base_props.algorithm_properties.classical_security_level;
                 let new_level = target_props.algorithm_properties.classical_security_level;
+                let old_q_level = base_props.algorithm_properties.nist_quantum_security_level;
+                let new_q_level = target_props.algorithm_properties.nist_quantum_security_level;
 
                 let mut change_type = ChangeType::Unchanged;
                 let mut details = Vec::new();
 
-                // Check for security downgrades
+                // Check for security downgrades (posture, NIST quantum level, or classical level)
                 let is_downgrade = (old_refine == "post-quantum-safe" && new_refine != "post-quantum-safe")
-                    || (old_refine == "hybrid" && (new_refine == "quantum-vulnerable" || new_refine == "classically-broken"))
+                    || (old_refine == "hybrid" && (new_refine == "quantum-vulnerable" || new_refine == "classically-broken" || new_refine == "partial"))
+                    || (new_q_level < old_q_level)
                     || (new_level < old_level);
 
                 if is_downgrade {
@@ -103,11 +125,17 @@ impl CbomDiffEngine {
                     if old_refine != new_refine {
                         details.push(format!("Quantum posture downgraded from '{}' to '{}'", old_refine, new_refine));
                     }
+                    if new_q_level < old_q_level {
+                        details.push(format!("NIST quantum security level reduced from {} to {}", old_q_level, new_q_level));
+                    }
                     if new_level < old_level {
                         details.push(format!("Classical security level reduced from {} to {} bits", old_level, new_level));
                     }
                 } else if base_props.algorithm_properties.primitive != target_props.algorithm_properties.primitive
+                    || base_comp.name != target_comp.name
+                    || base_props.oid != target_props.oid
                     || old_refine != new_refine
+                    || old_q_level != new_q_level
                     || old_level != new_level
                 {
                     change_type = ChangeType::Modified;
@@ -116,6 +144,8 @@ impl CbomDiffEngine {
                         details.push(format!("Algorithm updated from '{}' to '{}'",
                             base_props.algorithm_properties.primitive,
                             target_props.algorithm_properties.primitive));
+                    } else if base_comp.name != target_comp.name {
+                        details.push(format!("Component updated from '{}' to '{}'", base_comp.name, target_comp.name));
                     }
                     if old_refine != new_refine {
                         details.push(format!("Refinement updated from '{}' to '{}'", old_refine, new_refine));
@@ -161,6 +191,8 @@ impl CbomDiffEngine {
                 });
                 if is_weak {
                     downgraded_count += 1;
+                } else {
+                    added_safe_count += 1;
                 }
             }
         }
@@ -185,9 +217,10 @@ impl CbomDiffEngine {
             }
         }
 
-        // Calculate drift score: (modified + added + removed + 2*downgraded) / max(total, 1)
+        // Calculate drift score without double/triple-counting newly added weak components:
+        // (modified + non_weak_added + removed + 2*downgraded) / max(total, 1)
         let total_ref = base.components.len().max(target.components.len()).max(1);
-        let weighted_changes = (added_count + removed_count + modified_count + (downgraded_count * 2)) as f64;
+        let weighted_changes = (added_safe_count + removed_count + modified_count + (downgraded_count * 2)) as f64;
         let drift_score = ((weighted_changes / total_ref as f64) * 100.0).min(100.0);
 
         let status = if downgraded_count > 0 {
@@ -247,6 +280,7 @@ impl CbomDiffEngine {
         if !report.diffs.is_empty() {
             out.push_str("| Component | Asset Type | Change | Old Posture | New Posture | Details |\n");
             out.push_str("| :--- | :--- | :--- | :--- | :--- | :--- |\n");
+            let esc = |s: &str| s.replace('|', "\\|").replace(['\r', '\n', '`'], " ");
             for d in &report.diffs {
                 let change_tag = match d.change_type {
                     ChangeType::Downgraded => "**DOWNGRADE**",
@@ -257,12 +291,12 @@ impl CbomDiffEngine {
                 };
                 out.push_str(&format!(
                     "| `{}` | `{}` | {} | `{}` | `{}` | {} |\n",
-                    d.component_name,
-                    d.asset_type,
+                    esc(&d.component_name),
+                    esc(&d.asset_type),
                     change_tag,
-                    d.old_quantum_refinement.as_deref().unwrap_or("-"),
-                    d.new_quantum_refinement.as_deref().unwrap_or("-"),
-                    d.details
+                    esc(d.old_quantum_refinement.as_deref().unwrap_or("-")),
+                    esc(d.new_quantum_refinement.as_deref().unwrap_or("-")),
+                    esc(&d.details)
                 ));
             }
             out.push('\n');

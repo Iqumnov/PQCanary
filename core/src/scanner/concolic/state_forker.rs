@@ -17,6 +17,9 @@ pub struct ExecutionState {
     pub concrete_regs: HashMap<String, i64>,
     /// Symbolic register file (SSA variable name → SMT expression where symbolic).
     pub symbolic_regs: HashMap<String, String>,
+    /// Write tick counter & per-register last-write tick for single-path Phi selection.
+    pub write_clock: u64,
+    pub reg_write_tick: HashMap<String, u64>,
     /// Human-readable path condition summary (for debugging and reporting).
     pub path_summary: Vec<String>,
 }
@@ -32,12 +35,17 @@ impl ExecutionState {
             path_depth: 0,
             concrete_regs: HashMap::new(),
             symbolic_regs: HashMap::new(),
+            write_clock: 0,
+            reg_write_tick: HashMap::new(),
             path_summary: Vec::new(),
         }
     }
 
     /// Record the concrete value of an SSA variable in this state's register file.
     pub fn set_concrete(&mut self, var: &str, val: i64) {
+        self.write_clock += 1;
+        self.reg_write_tick.insert(var.to_string(), self.write_clock);
+        self.symbolic_regs.remove(var);
         self.concrete_regs.insert(var.to_string(), val);
     }
 
@@ -48,6 +56,9 @@ impl ExecutionState {
 
     /// Mark an SSA variable as pointing to a symbolic SMT expression name.
     pub fn set_symbolic(&mut self, var: &str, smt_var: &str) {
+        self.write_clock += 1;
+        self.reg_write_tick.insert(var.to_string(), self.write_clock);
+        self.concrete_regs.remove(var);
         self.symbolic_regs.insert(var.to_string(), smt_var.to_string());
     }
 
@@ -150,8 +161,12 @@ impl StateForker {
         }
     }
 
-    /// Check if a state should be pruned before forking.
+    /// Check if a state should be pruned before forking or stepping.
     pub fn should_prune(&self, state: &ExecutionState) -> bool {
+        const HARD_MAX_DEPTH: u32 = 128;
+        if state.path_depth >= HARD_MAX_DEPTH {
+            return true;
+        }
         // Enforce depth cap
         if let ExplosionStrategy::DepthBounded { max_depth } = self.strategy {
             if state.path_depth >= max_depth {
@@ -181,6 +196,9 @@ impl StateForker {
         true_state.state_id = self.next_id();
         true_state.instruction_pointer = true_ip;
         true_state.path_depth += 1;
+        if condition_smt != "true" && condition_smt != "false" {
+            true_state.constraints.ensure_bool_declared(condition_smt);
+        }
         true_state.constraints.add_raw_assertion(
             crate::scanner::concolic::smt_builder::SmtExpr::Var(condition_smt.to_string())
         );
@@ -190,6 +208,9 @@ impl StateForker {
         false_state.state_id = self.next_id();
         false_state.instruction_pointer = false_ip;
         false_state.path_depth += 1;
+        if condition_smt != "true" && condition_smt != "false" {
+            false_state.constraints.ensure_bool_declared(condition_smt);
+        }
         false_state.constraints.add_raw_assertion(
             crate::scanner::concolic::smt_builder::SmtExpr::Not(
                 Box::new(crate::scanner::concolic::smt_builder::SmtExpr::Var(condition_smt.to_string()))

@@ -20,13 +20,11 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::io::{self, BufRead, Write};
 
 // ─── JSON-RPC 2.0 Types ───────────────────────────────────────────────────────
 
 #[derive(Debug, Deserialize)]
 struct JsonRpcRequest {
-    #[allow(dead_code)]
     jsonrpc: String,
     id: Option<Value>,
     method: String,
@@ -670,6 +668,14 @@ fn tool_list() -> Value {
                         "default_branch": {
                             "type": "string",
                             "description": "Target base branch (default: 'main')."
+                        },
+                        "commit_sha": {
+                            "type": "string",
+                            "description": "Commit SHA triggering remediation (optional)."
+                        },
+                        "author_name": {
+                            "type": "string",
+                            "description": "Author name triggering remediation (optional)."
                         }
                     },
                     "required": ["path"]
@@ -706,6 +712,10 @@ fn tool_list() -> Value {
                         "strict_cnsa": {
                             "type": "boolean",
                             "description": "Whether to enforce strict CNSA 2.0 fail-closed validation (default: false)."
+                        },
+                        "offline": {
+                            "type": "boolean",
+                            "description": "Run offline policy matrix simulation instead of probing target over TCP (default: false)."
                         }
                     },
                     "required": ["target"]
@@ -1109,63 +1119,158 @@ fn tool_list() -> Value {
 
 // ─── Tool Dispatch ────────────────────────────────────────────────────────────
 
+fn require_nonempty_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, Value> {
+    match args.get(key).and_then(Value::as_str).map(str::trim) {
+        Some(s) if !s.is_empty() => Ok(s),
+        _ => Err(json!({ "error": format!("Missing or empty required string parameter '{}'.", key) })),
+    }
+}
+
+fn require_str_present<'a>(args: &'a Value, key: &str) -> Result<&'a str, Value> {
+    match args.get(key).and_then(Value::as_str) {
+        Some(s) => Ok(s),
+        None => Err(json!({ "error": format!("Missing required string parameter '{}'.", key) })),
+    }
+}
+
+fn opt_usize(args: &Value, key: &str) -> Option<usize> {
+    let val = args.get(key)?;
+    if let Some(u) = val.as_u64() {
+        return usize::try_from(u).ok();
+    }
+    if let Some(f) = val.as_f64() {
+        if f.is_finite() && f >= 0.0 && f.fract() == 0.0 && f <= (usize::MAX as f64) {
+            return Some(f as usize);
+        }
+    }
+    None
+}
+
+struct McpTempDirGuard(std::path::PathBuf);
+
+impl Drop for McpTempDirGuard {
+    fn drop(&mut self) {
+        pqcanary_core::scanner::git_cloner::GitRepositoryFetcher::cleanup_temp_dir(&self.0);
+    }
+}
+
+static MCP_WATCH_SNAPSHOTS: std::sync::OnceLock<tokio::sync::Mutex<std::collections::HashMap<String, pqcanary_core::scanner::watcher::WorkspaceWatchSnapshot>>> = std::sync::OnceLock::new();
+
+fn decode_strict_hex_mcp(input: &str) -> Result<Vec<u8>, Value> {
+    let trimmed = input.trim();
+    let no_prefix = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .unwrap_or(trimmed);
+    let cleaned: String = no_prefix.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    if cleaned.is_empty() {
+        return Err(json!({ "error": "Hex payload cannot be empty." }));
+    }
+    if !cleaned.len().is_multiple_of(2) {
+        return Err(json!({ "error": format!("Invalid hex payload: odd length ({}).", cleaned.len()) }));
+    }
+    let mut bytes = Vec::with_capacity(cleaned.len() / 2);
+    for i in (0..cleaned.len()).step_by(2) {
+        let slice = &cleaned[i..i + 2];
+        let b = u8::from_str_radix(slice, 16)
+            .map_err(|_| json!({ "error": format!("Invalid hex byte '{}' at offset {}.", slice, i) }))?;
+        bytes.push(b);
+    }
+    Ok(bytes)
+}
+
+fn read_validated_bounded_bytes(path: &str, max_bytes: u64) -> Result<(String, Vec<u8>), Value> {
+    let safe_path = match pqcanary_core::api::validate_existing_local_path(path) {
+        Ok(p) => p,
+        Err(err) => return Err(json!({ "error": format!("{}: {}", err.vulnerability_class, err.description) })),
+    };
+    let meta = std::fs::metadata(&safe_path)
+        .map_err(|e| json!({ "error": format!("Failed to stat file '{}': {}", safe_path, e) }))?;
+    if meta.len() > max_bytes {
+        return Err(json!({ "error": format!("File '{}' exceeds {} MiB limit.", safe_path, max_bytes / (1024 * 1024)) }));
+    }
+    let bytes = std::fs::read(&safe_path)
+        .map_err(|e| json!({ "error": format!("Failed to read file '{}': {}", safe_path, e) }))?;
+    Ok((safe_path, bytes))
+}
+
 async fn resolve_target_findings(target: &str) -> Result<Vec<pqcanary_core::scanner::orchestrator::ComprehensiveFinding>, Value> {
-    let target = target.trim();
-    if pqcanary_core::scanner::git_cloner::GitRepositoryFetcher::is_git_repository_url(target) {
-        if let Err(e) = pqcanary_core::api::validate_network_target(target) {
+    let target = target.trim().to_string();
+    if pqcanary_core::scanner::git_cloner::GitRepositoryFetcher::is_git_repository_url(&target) {
+        if let Err(e) = pqcanary_core::api::validate_network_target(&target) {
             return Err(json!({ "error": format!("Invalid repository target: {}", e) }));
         }
         let fetcher = pqcanary_core::scanner::git_cloner::GitRepositoryFetcher::new();
-        match fetcher.fetch_repository(target).await {
+        match fetcher.fetch_repository(&target).await {
             Ok(temp_dir) => {
+                let guard = McpTempDirGuard(temp_dir.clone());
                 let temp_str = temp_dir.to_string_lossy().to_string();
-                let orchestrator = pqcanary_core::scanner::orchestrator::MasterOrchestrator::new(&temp_str);
-                let mut findings = orchestrator.execute_full_scan();
-                for f in &mut findings {
-                    if let Ok(rel) = std::path::Path::new(&f.file_path).strip_prefix(&temp_dir) {
-                        f.file_path = rel.to_string_lossy().to_string();
+                let findings = tokio::task::spawn_blocking(move || {
+                    let _keep = guard;
+                    let orchestrator = pqcanary_core::scanner::orchestrator::MasterOrchestrator::new(&temp_str);
+                    let mut raw = orchestrator.execute_full_scan();
+                    for f in &mut raw {
+                        if let Ok(rel) = std::path::Path::new(&f.file_path).strip_prefix(&temp_dir) {
+                            f.file_path = rel.to_string_lossy().to_string();
+                        }
                     }
-                }
-                pqcanary_core::scanner::git_cloner::GitRepositoryFetcher::cleanup_temp_dir(&temp_dir);
+                    raw
+                })
+                .await
+                .map_err(|e| json!({ "error": format!("Scan worker failed: {}", e) }))?;
                 Ok(findings)
             }
             Err(e) => Err(json!({ "error": format!("Failed to fetch repository: {}", e) })),
         }
-    } else if std::path::Path::new(target).exists() {
-        let safe_path = match pqcanary_core::api::validate_local_path(target) {
+    } else if std::path::Path::new(&target).exists() {
+        let safe_path = match pqcanary_core::api::validate_local_path(&target) {
             Ok(p) => p,
             Err(err) => return Err(json!({ "error": format!("{}: {}", err.vulnerability_class, err.description) })),
         };
-        let orchestrator = pqcanary_core::scanner::orchestrator::MasterOrchestrator::new(&safe_path);
-        Ok(orchestrator.execute_full_scan())
-    } else if target.starts_with("http://") || target.starts_with("https://") || (target.contains('.') && !target.contains('/') && !target.contains('\\')) {
-        if let Err(e) = pqcanary_core::api::validate_network_target(target) {
+        tokio::task::spawn_blocking(move || {
+            pqcanary_core::scanner::orchestrator::MasterOrchestrator::new(&safe_path).execute_full_scan()
+        })
+        .await
+        .map_err(|e| json!({ "error": format!("Scan worker failed: {}", e) }))
+    } else if pqcanary_core::api::is_likely_web_url_or_domain(&target) {
+        if let Err(e) = pqcanary_core::api::validate_network_target(&target) {
             return Err(json!({ "error": format!("Invalid network target: {}", e) }));
         }
-        Ok(pqcanary_core::api::audit_remote_url(target).await)
+        Ok(pqcanary_core::api::audit_remote_url(&target).await)
     } else {
-        let safe_path = match pqcanary_core::api::validate_local_path(target) {
+        let safe_path = match pqcanary_core::api::validate_existing_local_path(&target) {
             Ok(p) => p,
             Err(err) => return Err(json!({ "error": format!("{}: {}", err.vulnerability_class, err.description) })),
         };
-        let orchestrator = pqcanary_core::scanner::orchestrator::MasterOrchestrator::new(&safe_path);
-        Ok(orchestrator.execute_full_scan())
+        tokio::task::spawn_blocking(move || {
+            pqcanary_core::scanner::orchestrator::MasterOrchestrator::new(&safe_path).execute_full_scan()
+        })
+        .await
+        .map_err(|e| json!({ "error": format!("Scan worker failed: {}", e) }))
     }
 }
 
 async fn dispatch_tool(name: &str, args: &Value) -> Value {
     match name {
         "scan_directory" => {
-            let path = args.get("path")
-                .and_then(Value::as_str)
-                .unwrap_or(".");
-            let safe_path = match pqcanary_core::api::validate_local_path(path) {
+            let path = match require_nonempty_str(args, "path") {
+                Ok(p) => p,
+                Err(e) => return e,
+            };
+            let safe_path = match pqcanary_core::api::validate_existing_local_path(path) {
                 Ok(p) => p,
                 Err(err) => return json!({ "error": format!("{}: {}", err.vulnerability_class, err.description) }),
             };
             eprintln!("pqcanary-mcp: Scanning directory: {}", safe_path);
-            let orchestrator = pqcanary_core::scanner::orchestrator::MasterOrchestrator::new(&safe_path);
-            let findings = orchestrator.execute_full_scan();
+            let sp = safe_path.clone();
+            let findings = match tokio::task::spawn_blocking(move || {
+                pqcanary_core::scanner::orchestrator::MasterOrchestrator::new(&sp).execute_full_scan()
+            })
+            .await
+            {
+                Ok(f) => f,
+                Err(e) => return json!({ "error": format!("Scan worker failed: {}", e) }),
+            };
             let count = findings.len();
             eprintln!("pqcanary-mcp: Found {} findings", count);
             json!({
@@ -1176,11 +1281,12 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "scan_github_repository" => {
-            let url = args.get("url")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if url.trim().is_empty() {
-                return json!({ "error": "URL parameter cannot be empty." });
+            let url = match require_nonempty_str(args, "url") {
+                Ok(u) => u,
+                Err(e) => return e,
+            };
+            if !pqcanary_core::scanner::git_cloner::GitRepositoryFetcher::is_git_repository_url(url) {
+                return json!({ "error": "Invalid Git repository URL: expected https:// or git:// URL to a Git repository." });
             }
             if let Err(e) = pqcanary_core::api::validate_network_target(url) {
                 return json!({ "error": format!("Invalid target: {}", e) });
@@ -1190,18 +1296,24 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
             let result = fetcher.fetch_repository(url).await;
             match result {
                 Ok(temp_dir) => {
+                    let guard = McpTempDirGuard(temp_dir.clone());
                     let temp_str = temp_dir.to_string_lossy().to_string();
-                    let orchestrator = pqcanary_core::scanner::orchestrator::MasterOrchestrator::new(&temp_str);
-                    let findings = orchestrator.execute_full_scan();
-                    let count = findings.len();
-                    // Strip absolute temp path prefix from finding file_paths
-                    let sanitized: Vec<_> = findings.into_iter().map(|mut f| {
-                        if let Ok(rel) = std::path::Path::new(&f.file_path).strip_prefix(&temp_dir) {
-                            f.file_path = rel.to_string_lossy().to_string();
-                        }
-                        f
-                    }).collect();
-                    pqcanary_core::scanner::git_cloner::GitRepositoryFetcher::cleanup_temp_dir(&temp_dir);
+                    let sanitized = match tokio::task::spawn_blocking(move || {
+                        let _keep = guard;
+                        let findings = pqcanary_core::scanner::orchestrator::MasterOrchestrator::new(&temp_str).execute_full_scan();
+                        findings.into_iter().map(|mut f| {
+                            if let Ok(rel) = std::path::Path::new(&f.file_path).strip_prefix(&temp_dir) {
+                                f.file_path = rel.to_string_lossy().to_string();
+                            }
+                            f
+                        }).collect::<Vec<_>>()
+                    })
+                    .await
+                    {
+                        Ok(s) => s,
+                        Err(e) => return json!({ "error": format!("Scan worker failed: {}", e) }),
+                    };
+                    let count = sanitized.len();
                     json!({
                         "findings_count": count,
                         "findings": sanitized,
@@ -1217,11 +1329,25 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "analyze_snippet" => {
-            let snippet = args.get("snippet")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let orchestrator = pqcanary_core::scanner::orchestrator::MasterOrchestrator::new(".");
-            match orchestrator.execute_concolic_target(snippet) {
+            let snippet = match require_nonempty_str(args, "snippet") {
+                Ok(s) => s.to_string(),
+                Err(e) => return e,
+            };
+            let res = match tokio::task::spawn_blocking(move || {
+                pqcanary_core::scanner::orchestrator::MasterOrchestrator::new(".").execute_concolic_target(&snippet)
+            })
+            .await
+            {
+                Ok(r) => r,
+                Err(e) => return json!({ "error": format!("Concolic worker failed: {}", e) }),
+            };
+            match res {
+                Some(msg) if msg.starts_with("Concolic engine error:") => json!({ "error": msg }),
+                Some(msg) if msg.contains("No exploitable") => json!({
+                    "status": "safe",
+                    "finding": null,
+                    "note": msg,
+                }),
                 Some(finding) => json!({
                     "status": "vulnerable",
                     "finding": finding,
@@ -1229,15 +1355,16 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
                 None => json!({
                     "status": "safe",
                     "finding": null,
-                    "note": "No exploitable vulnerabilities found (or z3 not on PATH)."
+                    "note": "No exploitable vulnerabilities found."
                 }),
             }
         }
 
         "classify_algorithm" => {
-            let algorithm = args.get("algorithm")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown");
+            let algorithm = match require_nonempty_str(args, "algorithm") {
+                Ok(a) => a,
+                Err(e) => return e,
+            };
             let prover = pqcanary_core::omega::hott_prover::HottProver::new();
             let classification = prover.classify_algorithm(algorithm);
             json!({
@@ -1248,9 +1375,10 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "generate_hott_proof" => {
-            let algorithm = args.get("algorithm")
-                .and_then(Value::as_str)
-                .unwrap_or("AES256");
+            let algorithm = match require_nonempty_str(args, "algorithm") {
+                Ok(a) => a,
+                Err(e) => return e,
+            };
             let prover = pqcanary_core::omega::hott_prover::HottProver::new();
             let lean4_source = prover.export_lean_proof(algorithm);
             let classification = prover.classify_algorithm(algorithm);
@@ -1289,12 +1417,14 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "generate_patch" => {
-            let file_path = args.get("file_path")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown.ts");
-            let source = args.get("source")
-                .and_then(Value::as_str)
-                .unwrap_or("");
+            let file_path = match require_nonempty_str(args, "file_path") {
+                Ok(p) => p,
+                Err(e) => return e,
+            };
+            let source = match require_str_present(args, "source") {
+                Ok(s) => s,
+                Err(e) => return e,
+            };
 
             let patcher = pqcanary_core::refactor::autonomous_pr::SemanticPatcher::new();
             let result = patcher.patch_file(file_path, source);
@@ -1313,15 +1443,22 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "run_memory_sandbox" => {
-            let orchestrator = pqcanary_core::scanner::orchestrator::MasterOrchestrator::new(".");
-            let report = orchestrator.run_memory_sandbox_test();
+            let report = match tokio::task::spawn_blocking(|| {
+                pqcanary_core::scanner::orchestrator::MasterOrchestrator::new(".").run_memory_sandbox_test()
+            })
+            .await
+            {
+                Ok(r) => r,
+                Err(e) => return json!({ "error": format!("Memory sandbox worker failed: {}", e) }),
+            };
             json!({ "report": report })
         }
 
         "compute_halstead_metrics" => {
-            let snippet = args.get("snippet")
-                .and_then(Value::as_str)
-                .unwrap_or("");
+            let snippet = match require_str_present(args, "snippet") {
+                Ok(s) => s,
+                Err(e) => return e,
+            };
             let analyzer = pqcanary_core::refactor::cognitive_security::CognitiveSecurityAnalyzer::new();
             let metrics = analyzer.analyze_halstead(snippet);
             let cyclomatic = analyzer.compute_cyclomatic_complexity(snippet);
@@ -1345,10 +1482,10 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "generate_cbom" => {
-            let path = args.get("path")
-                .and_then(Value::as_str)
-                .unwrap_or(".");
-            let target = path.trim();
+            let target = match require_nonempty_str(args, "path") {
+                Ok(p) => p,
+                Err(e) => return e,
+            };
             let findings = match resolve_target_findings(target).await {
                 Ok(f) => f,
                 Err(err_json) => return err_json,
@@ -1358,9 +1495,10 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "probe_tls_endpoint" => {
-            let target = args.get("target")
-                .and_then(Value::as_str)
-                .unwrap_or("cloudflare.com");
+            let target = match require_nonempty_str(args, "target") {
+                Ok(t) => t,
+                Err(e) => return e,
+            };
             if let Err(e) = pqcanary_core::api::validate_network_target(target) {
                 return json!({ "error": format!("Invalid network target: {}", e) });
             }
@@ -1382,9 +1520,10 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "probe_ssh_endpoint" => {
-            let target = args.get("target")
-                .and_then(Value::as_str)
-                .unwrap_or("github.com");
+            let target = match require_nonempty_str(args, "target") {
+                Ok(t) => t,
+                Err(e) => return e,
+            };
             if let Err(e) = pqcanary_core::api::validate_network_target(target) {
                 return json!({ "error": format!("Invalid network target: {}", e) });
             }
@@ -1406,10 +1545,10 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "generate_sarif" => {
-            let path = args.get("path")
-                .and_then(Value::as_str)
-                .unwrap_or(".");
-            let target = path.trim();
+            let target = match require_nonempty_str(args, "path") {
+                Ok(p) => p,
+                Err(e) => return e,
+            };
             let findings = match resolve_target_findings(target).await {
                 Ok(f) => f,
                 Err(err_json) => return err_json,
@@ -1419,19 +1558,23 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "generate_report" => {
-            let path = args.get("path")
-                .and_then(Value::as_str)
-                .unwrap_or(".");
+            let target = match require_nonempty_str(args, "path") {
+                Ok(p) => p,
+                Err(e) => return e,
+            };
             let format = args.get("format")
                 .and_then(Value::as_str)
                 .unwrap_or("html");
-            let target = path.trim();
+            let fmt_lower = format.to_lowercase();
+            if !matches!(fmt_lower.as_str(), "html" | "markdown" | "md" | "csv") {
+                return json!({ "error": format!("Invalid format '{}'. Expected 'html', 'markdown', or 'csv'.", format) });
+            }
             let findings = match resolve_target_findings(target).await {
                 Ok(f) => f,
                 Err(err_json) => return err_json,
             };
 
-            match format.to_lowercase().as_str() {
+            match fmt_lower.as_str() {
                 "csv" => {
                     let csv = pqcanary_core::scanner::reporters::CsvReporter::generate(&findings);
                     json!({ "format": "csv", "report": csv })
@@ -1448,68 +1591,80 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "compare_baseline" => {
-            let current_path = args.get("current_path")
-                .and_then(Value::as_str)
-                .unwrap_or(".");
-            let baseline_path = args.get("baseline_path")
-                .and_then(Value::as_str)
-                .unwrap_or("");
+            let current_path = match require_nonempty_str(args, "current_path") {
+                Ok(p) => p,
+                Err(e) => return e,
+            };
+            let baseline_path = match require_nonempty_str(args, "baseline_path") {
+                Ok(p) => p,
+                Err(e) => return e,
+            };
 
-            let safe_current = match pqcanary_core::api::validate_local_path(current_path) {
+            let safe_current = match pqcanary_core::api::validate_existing_local_path(current_path) {
                 Ok(p) => p,
                 Err(err) => return json!({ "error": format!("current_path {}: {}", err.vulnerability_class, err.description) }),
             };
-            let safe_baseline = match pqcanary_core::api::validate_local_path(baseline_path) {
+            let safe_baseline = match pqcanary_core::api::validate_existing_local_path(baseline_path) {
                 Ok(p) => p,
                 Err(err) => return json!({ "error": format!("baseline_path {}: {}", err.vulnerability_class, err.description) }),
             };
 
-            match pqcanary_core::scanner::baseline::BaselineEngine::load_baseline(&safe_baseline) {
-                Ok(baseline_findings) => {
-                    let orchestrator = pqcanary_core::scanner::orchestrator::MasterOrchestrator::new(&safe_current);
-                    let current_findings = orchestrator.execute_full_scan();
-                    let comparison = pqcanary_core::scanner::baseline::BaselineEngine::compare(&current_findings, &baseline_findings);
-                    serde_json::to_value(&comparison).unwrap_or_default()
-                }
-                Err(e) => json!({ "error": format!("Failed to load baseline: {}", e) }),
+            match tokio::task::spawn_blocking(move || {
+                let baseline_findings = pqcanary_core::scanner::baseline::BaselineEngine::load_baseline(&safe_baseline)
+                    .map_err(|e| json!({ "error": format!("Failed to load baseline: {}", e) }))?;
+                let current_findings = pqcanary_core::scanner::orchestrator::MasterOrchestrator::new(&safe_current).execute_full_scan();
+                Ok::<_, Value>(pqcanary_core::scanner::baseline::BaselineEngine::compare(&current_findings, &baseline_findings))
+            })
+            .await
+            {
+                Ok(Ok(comparison)) => serde_json::to_value(&comparison).unwrap_or_default(),
+                Ok(Err(err_val)) => err_val,
+                Err(e) => json!({ "error": format!("Baseline compare worker failed: {}", e) }),
             }
         }
 
         "diff_codebases" => {
-            let base_path = args.get("base_path")
-                .and_then(Value::as_str)
-                .unwrap_or(".");
-            let target_path = args.get("target_path")
-                .and_then(Value::as_str)
-                .unwrap_or(".");
-
-            let safe_base = match pqcanary_core::api::validate_local_path(base_path) {
+            let base_path = match require_nonempty_str(args, "base_path") {
                 Ok(p) => p,
-                Err(err) => return json!({ "error": format!("base_path {}: {}", err.vulnerability_class, err.description) }),
+                Err(e) => return e,
             };
-            let safe_target = match pqcanary_core::api::validate_local_path(target_path) {
+            let target_path = match require_nonempty_str(args, "target_path") {
                 Ok(p) => p,
-                Err(err) => return json!({ "error": format!("target_path {}: {}", err.vulnerability_class, err.description) }),
+                Err(e) => return e,
             };
 
-            let base_findings = if std::path::Path::new(&safe_base).is_file() {
-                match pqcanary_core::scanner::baseline::BaselineEngine::load_baseline(&safe_base) {
-                    Ok(f) => f,
-                    Err(e) => return json!({ "error": format!("Failed to load base baseline: {}", e) }),
+            let base_findings = if std::path::Path::new(base_path).is_file() {
+                let safe_base = match pqcanary_core::api::validate_existing_local_path(base_path) {
+                    Ok(p) => p,
+                    Err(err) => return json!({ "error": format!("base_path {}: {}", err.vulnerability_class, err.description) }),
+                };
+                match tokio::task::spawn_blocking(move || pqcanary_core::scanner::baseline::BaselineEngine::load_baseline(&safe_base)).await {
+                    Ok(Ok(f)) => f,
+                    Ok(Err(e)) => return json!({ "error": format!("Failed to load base baseline: {}", e) }),
+                    Err(e) => return json!({ "error": format!("Baseline load worker failed: {}", e) }),
                 }
             } else {
-                let orchestrator = pqcanary_core::scanner::orchestrator::MasterOrchestrator::new(&safe_base);
-                orchestrator.execute_full_scan()
+                match resolve_target_findings(base_path).await {
+                    Ok(f) => f,
+                    Err(err) => return err,
+                }
             };
 
-            let target_findings = if std::path::Path::new(&safe_target).is_file() {
-                match pqcanary_core::scanner::baseline::BaselineEngine::load_baseline(&safe_target) {
-                    Ok(f) => f,
-                    Err(e) => return json!({ "error": format!("Failed to load target baseline: {}", e) }),
+            let target_findings = if std::path::Path::new(target_path).is_file() {
+                let safe_target = match pqcanary_core::api::validate_existing_local_path(target_path) {
+                    Ok(p) => p,
+                    Err(err) => return json!({ "error": format!("target_path {}: {}", err.vulnerability_class, err.description) }),
+                };
+                match tokio::task::spawn_blocking(move || pqcanary_core::scanner::baseline::BaselineEngine::load_baseline(&safe_target)).await {
+                    Ok(Ok(f)) => f,
+                    Ok(Err(e)) => return json!({ "error": format!("Failed to load target baseline: {}", e) }),
+                    Err(e) => return json!({ "error": format!("Baseline load worker failed: {}", e) }),
                 }
             } else {
-                let orchestrator = pqcanary_core::scanner::orchestrator::MasterOrchestrator::new(&safe_target);
-                orchestrator.execute_full_scan()
+                match resolve_target_findings(target_path).await {
+                    Ok(f) => f,
+                    Err(err) => return err,
+                }
             };
 
             let report = pqcanary_core::scanner::baseline::BaselineEngine::compare(&target_findings, &base_findings);
@@ -1517,10 +1672,10 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "audit_cbom_policy" => {
-            let path = args.get("path")
-                .and_then(Value::as_str)
-                .unwrap_or(".");
-            let target = path.trim();
+            let target = match require_nonempty_str(args, "path") {
+                Ok(p) => p,
+                Err(e) => return e,
+            };
             let findings = match resolve_target_findings(target).await {
                 Ok(f) => f,
                 Err(err_json) => return err_json,
@@ -1531,10 +1686,10 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "calculate_qramm_score" => {
-            let path = args.get("path")
-                .and_then(Value::as_str)
-                .unwrap_or(".");
-            let target = path.trim();
+            let target = match require_nonempty_str(args, "path") {
+                Ok(p) => p,
+                Err(e) => return e,
+            };
             let findings = match resolve_target_findings(target).await {
                 Ok(f) => f,
                 Err(err_json) => return err_json,
@@ -1549,7 +1704,10 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "audit_host_cryptography" => {
-            let report = pqcanary_core::scanner::os_crypto::OsCryptoAuditor::audit_host();
+            let report = match tokio::task::spawn_blocking(pqcanary_core::scanner::os_crypto::OsCryptoAuditor::audit_host).await {
+                Ok(r) => r,
+                Err(e) => return json!({ "error": format!("Host audit worker failed: {}", e) }),
+            };
             let md = pqcanary_core::scanner::os_crypto::OsCryptoAuditor::format_markdown(&report);
             json!({
                 "report": serde_json::to_value(&report).unwrap_or_default(),
@@ -1565,17 +1723,20 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
 
             let filtered: Vec<_> = all_rules.into_iter().filter(|d| {
                 if let Some(cat) = cat_filter {
-                    if !d.category.to_lowercase().contains(&cat.to_lowercase()) {
+                    let c = cat.trim();
+                    if !c.is_empty() && !c.eq_ignore_ascii_case("all") && !d.category.to_lowercase().contains(&c.to_lowercase()) {
                         return false;
                     }
                 }
                 if let Some(sev) = sev_filter {
-                    if !d.severity.eq_ignore_ascii_case(sev) {
+                    let s = sev.trim();
+                    if !s.is_empty() && !s.eq_ignore_ascii_case("all") && !d.severity.eq_ignore_ascii_case(s) {
                         return false;
                     }
                 }
                 if let Some(qr) = qr_filter {
-                    if !d.quantum_risk.as_str().eq_ignore_ascii_case(qr) {
+                    let q = qr.trim();
+                    if !q.is_empty() && !q.eq_ignore_ascii_case("all") && !d.quantum_risk.as_str().eq_ignore_ascii_case(q) {
                         return false;
                     }
                 }
@@ -1589,17 +1750,13 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "scan_binary" => {
-            let path = args.get("path").and_then(Value::as_str).unwrap_or("");
-            if path.is_empty() {
-                return json!({ "error": "Path to binary file is required" });
-            }
-            let safe_path = match pqcanary_core::api::validate_local_path(path) {
+            let path = match require_nonempty_str(args, "path") {
                 Ok(p) => p,
-                Err(err) => return json!({ "error": format!("{}: {}", err.vulnerability_class, err.description) }),
+                Err(e) => return e,
             };
-            let bytes = match std::fs::read(&safe_path) {
-                Ok(b) => b,
-                Err(e) => return json!({ "error": format!("Failed to read file: {}", e) }),
+            let (safe_path, bytes) = match read_validated_bounded_bytes(path, 50 * 1024 * 1024) {
+                Ok(res) => res,
+                Err(e) => return e,
             };
             let file_name = std::path::Path::new(&safe_path).file_name().and_then(|s| s.to_str()).unwrap_or("binary");
             let report = pqcanary_core::scanner::binary_scanner::BinaryScanner::scan_buffer(file_name, &bytes);
@@ -1625,12 +1782,18 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "broadcast_mesh_event" => {
-            let title = args.get("title").and_then(Value::as_str).unwrap_or("AI Agent Event");
-            let details = args.get("details").and_then(Value::as_str).unwrap_or("");
+            let title = match require_nonempty_str(args, "title") {
+                Ok(t) => t,
+                Err(e) => return e,
+            };
+            let details = match require_str_present(args, "details") {
+                Ok(d) => d,
+                Err(e) => return e,
+            };
             let severity = args.get("severity").and_then(Value::as_str).unwrap_or("INFO");
 
             let evt = pqcanary_core::scanner::mesh::MeshEvent {
-                event_id: format!("evt-mcp-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()),
+                event_id: pqcanary_core::scanner::mesh::FleetMeshBus::next_event_id("mcp"),
                 timestamp_epoch: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs(),
                 source_node_id: "node-mcp-agent".to_string(),
                 source_medium: pqcanary_core::scanner::mesh::OperationalMedium::McpAgent,
@@ -1645,40 +1808,69 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "audit_cloud_kms" => {
-            let content = args.get("content").and_then(Value::as_str).unwrap_or("");
-            let report = pqcanary_core::scanner::cloud_kms::CloudKmsAuditor::audit_raw_content(content);
+            let content = match require_str_present(args, "content") {
+                Ok(c) => c.to_string(),
+                Err(e) => return e,
+            };
+            let report = match tokio::task::spawn_blocking(move || {
+                pqcanary_core::scanner::cloud_kms::CloudKmsAuditor::audit_raw_content(&content)
+            }).await {
+                Ok(r) => r,
+                Err(e) => return json!({ "error": format!("Cloud KMS audit worker failed: {}", e) }),
+            };
             serde_json::to_value(&report).unwrap_or_default()
         }
 
         "diff_cbom" => {
-            let base_str = args.get("base_cbom").and_then(Value::as_str).unwrap_or("");
-            let target_str = args.get("target_cbom").and_then(Value::as_str).unwrap_or("");
-            let base_content = if std::path::Path::new(base_str).is_file() {
-                std::fs::read_to_string(base_str).unwrap_or_else(|_| base_str.to_string())
-            } else {
-                base_str.to_string()
+            let base_str = match require_nonempty_str(args, "base_cbom") {
+                Ok(s) => s,
+                Err(e) => return e,
             };
-            let target_content = if std::path::Path::new(target_str).is_file() {
-                std::fs::read_to_string(target_str).unwrap_or_else(|_| target_str.to_string())
-            } else {
-                target_str.to_string()
+            let target_str = match require_nonempty_str(args, "target_cbom") {
+                Ok(s) => s,
+                Err(e) => return e,
             };
-            match pqcanary_core::scanner::cbom_diff::CbomDiffEngine::diff_json_strings(&base_content, &target_content) {
-                Ok(rep) => serde_json::to_value(&rep).unwrap_or_default(),
-                Err(e) => json!({ "error": e }),
+            let read_cbom_arg = |raw: &str| -> Result<String, Value> {
+                if raw.trim_start().starts_with('{') {
+                    return Ok(raw.to_string());
+                }
+                let (_, bytes) = read_validated_bounded_bytes(raw, 50 * 1024 * 1024)?;
+                String::from_utf8(bytes)
+                    .map_err(|e| json!({ "error": format!("CBOM file '{}' is not valid UTF-8: {}", raw, e) }))
+            };
+            let base_content = match read_cbom_arg(base_str) {
+                Ok(c) => c,
+                Err(e) => return e,
+            };
+            let target_content = match read_cbom_arg(target_str) {
+                Ok(c) => c,
+                Err(e) => return e,
+            };
+            match tokio::task::spawn_blocking(move || {
+                pqcanary_core::scanner::cbom_diff::CbomDiffEngine::diff_json_strings(&base_content, &target_content)
+            }).await {
+                Ok(Ok(rep)) => serde_json::to_value(&rep).unwrap_or_default(),
+                Ok(Err(e)) => json!({ "error": e }),
+                Err(e) => json!({ "error": format!("CBOM diff worker failed: {}", e) }),
             }
         }
 
         "analyze_pqc_mtu" => {
-            let algo = args.get("algorithm").and_then(Value::as_str).unwrap_or("ML-KEM-768");
-            let mtu = args.get("mtu").and_then(Value::as_u64).map(|v| v as usize);
+            let algo = match require_nonempty_str(args, "algorithm") {
+                Ok(a) => a,
+                Err(e) => return e,
+            };
+            let mtu = opt_usize(args, "mtu");
             let ipv6 = args.get("is_ipv6").and_then(Value::as_bool).unwrap_or(false);
             let rep = pqcanary_core::scanner::pqc_mtu::PqcMtuAnalyzer::analyze(algo, mtu, ipv6);
             serde_json::to_value(&rep).unwrap_or_default()
         }
 
         "audit_crypto_agility" => {
-            let code = args.get("source_code").and_then(Value::as_str).unwrap_or("");
+            let code = match require_str_present(args, "source_code") {
+                Ok(c) => c,
+                Err(e) => return e,
+            };
             let file_name = args.get("file_name").and_then(Value::as_str).unwrap_or("snippet.ts");
             let findings = pqcanary_core::scanner::agility_scanner::AgilityScanner::audit_source(file_name, code);
             let rep = pqcanary_core::scanner::agility_scanner::AgilityScanner::evaluate_report(findings);
@@ -1686,7 +1878,10 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "generate_migration_roadmap" => {
-            let path = args.get("path").and_then(Value::as_str).unwrap_or(".");
+            let path = match require_nonempty_str(args, "path") {
+                Ok(p) => p,
+                Err(e) => return e,
+            };
             let name = args.get("project_name").and_then(Value::as_str).unwrap_or("Workspace");
             match resolve_target_findings(path).await {
                 Ok(findings) => {
@@ -1698,26 +1893,29 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "generate_reencrypt_playbook" => {
-            let provider = args.get("provider").and_then(Value::as_str).unwrap_or("AWS");
-            let resource = args.get("resource_name").and_then(Value::as_str).unwrap_or("production-vault");
+            let provider = match require_nonempty_str(args, "provider") {
+                Ok(p) => p,
+                Err(e) => return e,
+            };
+            let resource = match require_nonempty_str(args, "resource_name") {
+                Ok(r) => r,
+                Err(e) => return e,
+            };
             let pb = pqcanary_core::scanner::reencrypt_playbook::ReencryptPlaybookGenerator::generate(provider, resource);
             serde_json::to_value(&pb).unwrap_or_default()
         }
 
         "analyze_ebpf_handshake" => {
-            let hex_str = args.get("payload_hex").and_then(Value::as_str).unwrap_or("");
+            let hex_str = match require_nonempty_str(args, "payload_hex") {
+                Ok(s) => s,
+                Err(e) => return e,
+            };
             let src = args.get("source_address").and_then(Value::as_str).unwrap_or("192.168.1.100:44320");
             let dst = args.get("destination_address").and_then(Value::as_str).unwrap_or("10.0.0.1:443");
-            let bytes = (0..hex_str.len())
-                .step_by(2)
-                .filter_map(|i| {
-                    if i + 2 <= hex_str.len() {
-                        u8::from_str_radix(&hex_str[i..i + 2], 16).ok()
-                    } else {
-                        None
-                    }
-                })
-                .collect::<Vec<u8>>();
+            let bytes = match decode_strict_hex_mcp(hex_str) {
+                Ok(b) => b,
+                Err(e) => return e,
+            };
             match pqcanary_core::scanner::ebpf_sniffer::EbpfSniffer::parse_handshake_bytes(&bytes, src, dst) {
                 Ok(res) => serde_json::to_value(&res).unwrap_or_default(),
                 Err(e) => json!({ "error": e }),
@@ -1725,15 +1923,19 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "generate_k8s_mesh_remediation" => {
-            let platform = args.get("platform").and_then(Value::as_str).unwrap_or("istio");
+            let platform = match require_nonempty_str(args, "platform") {
+                Ok(p) => p,
+                Err(e) => return e,
+            };
             let name = args.get("name").and_then(Value::as_str).unwrap_or("pqc-hybrid-tls-enforce");
             let namespace = args.get("namespace").and_then(Value::as_str).unwrap_or("istio-system");
             let hybrid = args.get("hybrid_group").and_then(Value::as_str).unwrap_or("X25519MLKEM768");
             let p = match platform.to_lowercase().as_str() {
+                "istio" => pqcanary_core::scanner::k8s_mesh::K8sIngressPlatform::IstioEnvoyFilter,
                 "traefik" => pqcanary_core::scanner::k8s_mesh::K8sIngressPlatform::TraefikTLSOption,
                 "nginx" => pqcanary_core::scanner::k8s_mesh::K8sIngressPlatform::NginxIngress,
-                "gateway" => pqcanary_core::scanner::k8s_mesh::K8sIngressPlatform::GatewayApi,
-                _ => pqcanary_core::scanner::k8s_mesh::K8sIngressPlatform::IstioEnvoyFilter,
+                "gateway" | "gatewayapi" => pqcanary_core::scanner::k8s_mesh::K8sIngressPlatform::GatewayApi,
+                _ => return json!({ "error": format!("Unsupported Kubernetes ingress platform '{}'. Expected istio, traefik, nginx, or gateway.", platform) }),
             };
             let cfg = pqcanary_core::scanner::k8s_mesh::K8sMeshConfig {
                 platform: p,
@@ -1748,10 +1950,13 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "audit_hsm_token" => {
-            let provider = args.get("provider").and_then(Value::as_str).unwrap_or("luna");
+            let provider = match require_nonempty_str(args, "provider") {
+                Ok(p) => p,
+                Err(e) => return e,
+            };
             let label = args.get("token_label").and_then(Value::as_str).unwrap_or("Production-Token");
             let firmware = args.get("firmware_version").and_then(Value::as_str).unwrap_or("7.8.1");
-            let keys = args.get("keys_stored").and_then(Value::as_u64).unwrap_or(50) as usize;
+            let keys = opt_usize(args, "keys_stored").unwrap_or(50);
             let ml_kem = args.get("has_ml_kem").and_then(Value::as_bool).unwrap_or(false);
             let ml_dsa = args.get("has_ml_dsa").and_then(Value::as_bool).unwrap_or(false);
             let prov = match provider.to_lowercase().as_str() {
@@ -1760,7 +1965,8 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
                 "aws" | "cloudhsm" => pqcanary_core::scanner::hsm_audit::HsmProviderType::AwsCloudHsm,
                 "yubikey" => pqcanary_core::scanner::hsm_audit::HsmProviderType::YubiKeyPqc,
                 "kmip" => pqcanary_core::scanner::hsm_audit::HsmProviderType::OasisKmip3,
-                _ => pqcanary_core::scanner::hsm_audit::HsmProviderType::Pkcs11V3,
+                "pkcs11" | "generic" => pqcanary_core::scanner::hsm_audit::HsmProviderType::Pkcs11V3,
+                _ => return json!({ "error": format!("Unknown HSM provider '{}'. Expected luna, nshield, cloudhsm, yubikey, kmip, or pkcs11.", provider) }),
             };
             let rep = pqcanary_core::scanner::hsm_audit::HsmAuditor::audit_hsm(prov, label, firmware, keys, ml_kem, ml_dsa);
             serde_json::to_value(&rep).unwrap_or_default()
@@ -1770,10 +1976,10 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
             let mode_str = args.get("mode").and_then(Value::as_str).unwrap_or("audit");
             let log_path = args.get("log_output_path").and_then(Value::as_str).unwrap_or("/var/log/pqcanary_runtime.log");
             let hybrid = args.get("force_hybrid_group").and_then(Value::as_str).unwrap_or("X25519MLKEM768:X25519");
-            let m = if mode_str == "enforce" {
-                pqcanary_core::scanner::runtime_shim::ShimInterceptionMode::ActiveEnforcementAndPqcUpgrade
-            } else {
-                pqcanary_core::scanner::runtime_shim::ShimInterceptionMode::AuditAndLogOnly
+            let m = match mode_str.trim().to_ascii_lowercase().as_str() {
+                "enforce" | "active" | "active_enforcement" => pqcanary_core::scanner::runtime_shim::ShimInterceptionMode::ActiveEnforcementAndPqcUpgrade,
+                "audit" | "log" | "monitor" => pqcanary_core::scanner::runtime_shim::ShimInterceptionMode::AuditAndLogOnly,
+                _ => return json!({ "error": format!("Invalid shim mode '{}'. Expected 'audit' or 'enforce'.", mode_str) }),
             };
             let cfg = pqcanary_core::scanner::runtime_shim::RuntimeShimConfig {
                 mode: m,
@@ -1790,20 +1996,32 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "generate_autonomous_pr" => {
-            let path = args.get("path").and_then(Value::as_str).unwrap_or(".");
+            let path = match require_nonempty_str(args, "path") {
+                Ok(p) => p,
+                Err(e) => return e,
+            };
             let repo = args.get("repository_name").and_then(Value::as_str).unwrap_or("workspace/repo");
             let branch = args.get("default_branch").and_then(Value::as_str).unwrap_or("main");
             let commit = args.get("commit_sha").and_then(Value::as_str).unwrap_or("head");
             let author = args.get("author_name").and_then(Value::as_str).unwrap_or("CI/CD");
             match resolve_target_findings(path).await {
                 Ok(findings) => {
+                    let mut modified_files: Vec<String> = Vec::new();
+                    for f in &findings {
+                        if !f.file_path.is_empty() && !modified_files.contains(&f.file_path) {
+                            modified_files.push(f.file_path.clone());
+                        }
+                    }
+                    if modified_files.is_empty() {
+                        modified_files.push(path.to_string());
+                    }
                     let evt = pqcanary_core::scanner::autonomous_bot::GitWebhookPushEvent {
                         provider: pqcanary_core::scanner::autonomous_bot::GitPlatformProvider::GitHub,
                         repository_name: repo.to_string(),
                         default_branch: branch.to_string(),
                         commit_sha: commit.to_string(),
                         author_name: author.to_string(),
-                        modified_files: vec!["src/crypto.ts".to_string()],
+                        modified_files,
                     };
                     match pqcanary_core::scanner::autonomous_bot::AutonomousBotEngine::process_event(&evt, &findings) {
                         Some(pr) => serde_json::to_value(&pr).unwrap_or_default(),
@@ -1815,7 +2033,10 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "export_oscal_compliance" => {
-            let path = args.get("path").and_then(Value::as_str).unwrap_or(".");
+            let path = match require_nonempty_str(args, "path") {
+                Ok(p) => p,
+                Err(e) => return e,
+            };
             let project = args.get("project_name").and_then(Value::as_str).unwrap_or("Production System");
             match resolve_target_findings(path).await {
                 Ok(findings) => {
@@ -1831,19 +2052,57 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "simulate_quantum_downgrade" => {
-            let target = args.get("target").and_then(Value::as_str).unwrap_or("localhost:443");
+            let target = match require_nonempty_str(args, "target") {
+                Ok(t) => t,
+                Err(e) => return e,
+            };
             let strict = args.get("strict_cnsa").and_then(Value::as_bool).unwrap_or(false);
-            let rep = pqcanary_core::scanner::downgrade_sim::DowngradeSimulator::simulate(target, strict);
-            json!({
-                "downgrade_report": rep,
-                "markdown": pqcanary_core::scanner::downgrade_sim::DowngradeSimulator::format_markdown(&rep)
-            })
+            let offline = args.get("offline").and_then(Value::as_bool).unwrap_or(false);
+            if offline {
+                let rep = pqcanary_core::scanner::downgrade_sim::DowngradeSimulator::simulate(target, strict);
+                return json!({
+                    "downgrade_report": rep,
+                    "strict_cnsa": strict,
+                    "markdown": pqcanary_core::scanner::downgrade_sim::DowngradeSimulator::format_markdown(&rep)
+                });
+            }
+            if let Err(e) = pqcanary_core::api::validate_network_target(target) {
+                return json!({ "error": format!("Invalid network target: {}", e) });
+            }
+            match pqcanary_core::scanner::downgrade_sim::DowngradeSimulator::probe_downgrade_live(target).await {
+                Ok(rep) => {
+                    let strict_cnsa_passed = !strict
+                        || (rep.vulnerable_count == 0
+                            && rep.results.iter().all(|r| {
+                                r.verdict == pqcanary_core::scanner::downgrade_sim::DowngradeVerdict::ResilientFailClosed
+                                    && r.cnsa_compliance
+                            }));
+                    json!({
+                        "downgrade_report": rep,
+                        "strict_cnsa": strict,
+                        "strict_cnsa_passed": strict_cnsa_passed,
+                        "markdown": pqcanary_core::scanner::downgrade_sim::DowngradeSimulator::format_markdown(&rep)
+                    })
+                }
+                Err(e) => json!({ "error": format!("Live downgrade probe failed: {} (set offline=true for policy matrix simulation)", e) }),
+            }
         }
 
         "verify_acvp_kat_vectors" => {
-            let library = args.get("library_name").and_then(Value::as_str).unwrap_or("Default-Implementation");
+            let raw_lib = match require_nonempty_str(args, "library_name") {
+                Ok(l) => l,
+                Err(e) => return e,
+            };
+            let resolved_lib = if std::path::Path::new(raw_lib).exists() {
+                match pqcanary_core::api::validate_existing_local_path(raw_lib) {
+                    Ok(p) => p,
+                    Err(err) => return json!({ "error": format!("{}: {}", err.vulnerability_class, err.description) }),
+                }
+            } else {
+                raw_lib.to_string()
+            };
             let algo = args.get("algorithm_filter").and_then(Value::as_str);
-            let rep = pqcanary_core::scanner::acvp_kat::AcvpKatHarness::verify_vectors(library, algo);
+            let rep = pqcanary_core::scanner::acvp_kat::AcvpKatHarness::verify_vectors(&resolved_lib, algo);
             json!({
                 "kat_report": rep,
                 "markdown": pqcanary_core::scanner::acvp_kat::AcvpKatHarness::format_markdown(&rep)
@@ -1851,7 +2110,10 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "validate_composite_certificate" => {
-            let target = args.get("target_name").and_then(Value::as_str).unwrap_or("Certificate");
+            let target = match require_nonempty_str(args, "target_name") {
+                Ok(t) => t,
+                Err(e) => return e,
+            };
             let raw_pem = args.get("certificate_pem").and_then(Value::as_str).unwrap_or("");
             let rep = pqcanary_core::scanner::composite_cert::CompositeCertValidator::audit_certificate(target, raw_pem);
             json!({
@@ -1861,7 +2123,10 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "export_otel_cryptography" => {
-            let path = args.get("path").and_then(Value::as_str).unwrap_or(".");
+            let path = match require_nonempty_str(args, "path") {
+                Ok(p) => p,
+                Err(e) => return e,
+            };
             let service = args.get("service_name").and_then(Value::as_str).unwrap_or("crypto-service");
             let endpoint = args.get("collector_endpoint").and_then(Value::as_str).unwrap_or("http://localhost:4318/v1/logs");
             match resolve_target_findings(path).await {
@@ -1877,8 +2142,17 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "verify_constant_time_execution" => {
-            let routine = args.get("routine_name").and_then(Value::as_str).unwrap_or("ML-KEM-768: NTT Polynomial Multiplication");
-            let samples = args.get("sample_count").and_then(Value::as_u64).unwrap_or(10000) as usize;
+            let routine = match require_nonempty_str(args, "routine_name") {
+                Ok(r) => r,
+                Err(e) => return e,
+            };
+            let samples = match args.get("sample_count") {
+                None | Some(Value::Null) => 10_000usize,
+                Some(_) => match opt_usize(args, "sample_count") {
+                    Some(n) if (2..=1_000_000).contains(&n) => n,
+                    _ => return json!({ "error": "Invalid 'sample_count': must be an integer between 2 and 1,000,000." }),
+                },
+            };
             let rep = pqcanary_core::scanner::constant_time::ConstantTimeVerifier::audit_library(routine, samples);
             json!({
                 "constant_time_report": rep,
@@ -1887,9 +2161,12 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "attest_cbom_provenance" => {
-            let cbom = args.get("cbom_json").and_then(Value::as_str).unwrap_or(r#"{"bomFormat":"CycloneDX","specVersion":"1.6"}"#);
+            let cbom = match require_nonempty_str(args, "cbom_json") {
+                Ok(c) => c,
+                Err(e) => return e,
+            };
             let project = args.get("project_name").and_then(Value::as_str).unwrap_or("production-workload");
-            let signer = args.get("signer_identity").and_then(Value::as_str).unwrap_or("matvei@iqumnov.com");
+            let signer = args.get("signer_identity").and_then(Value::as_str).unwrap_or("security@example.com");
             let env = pqcanary_core::scanner::cbom_attest::CbomAttestor::attest_cbom(cbom, project, signer);
             json!({
                 "attestation_envelope": env,
@@ -1898,8 +2175,14 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "audit_hbs_state" => {
-            let target = args.get("target_name").and_then(Value::as_str).unwrap_or("hbs_config.json");
-            let content = args.get("state_content").and_then(Value::as_str).unwrap_or("");
+            let target = match require_nonempty_str(args, "target_name") {
+                Ok(t) => t,
+                Err(e) => return e,
+            };
+            let content = match require_str_present(args, "state_content") {
+                Ok(c) => c,
+                Err(e) => return e,
+            };
             let rep = pqcanary_core::scanner::hbs_state_auditor::HbsStateAuditor::audit_state_and_config(target, content);
             json!({
                 "audit_report": rep,
@@ -1908,8 +2191,14 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "audit_vpn_tunnel" => {
-            let target = args.get("target_name").and_then(Value::as_str).unwrap_or("wg0.conf");
-            let content = args.get("config_content").and_then(Value::as_str).unwrap_or("");
+            let target = match require_nonempty_str(args, "target_name") {
+                Ok(t) => t,
+                Err(e) => return e,
+            };
+            let content = match require_str_present(args, "config_content") {
+                Ok(c) => c,
+                Err(e) => return e,
+            };
             let rep = pqcanary_core::scanner::vpn_scanner::VpnScanner::audit_config(target, content);
             json!({
                 "audit_report": rep,
@@ -1918,8 +2207,14 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "plan_db_envelope_migration" => {
-            let schema = args.get("schema_name").and_then(Value::as_str).unwrap_or("UserEntity.java");
-            let content = args.get("source_content").and_then(Value::as_str).unwrap_or("");
+            let schema = match require_nonempty_str(args, "schema_name") {
+                Ok(s) => s,
+                Err(e) => return e,
+            };
+            let content = match require_str_present(args, "source_content") {
+                Ok(c) => c,
+                Err(e) => return e,
+            };
             let plan = pqcanary_core::scanner::db_envelope_scanner::DbEnvelopeScanner::audit_schema_or_orm(schema, content);
             json!({
                 "migration_plan": plan,
@@ -1928,14 +2223,32 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "watch_workspace_delta" => {
-            let path = args.get("workspace_path").and_then(Value::as_str).unwrap_or(".");
-            let safe_path = match pqcanary_core::api::validate_local_path(path) {
+            let path = match require_nonempty_str(args, "workspace_path") {
+                Ok(p) => p,
+                Err(e) => return e,
+            };
+            let safe_path = match pqcanary_core::api::validate_existing_local_path(path) {
                 Ok(p) => p,
                 Err(err) => return json!({ "error": format!("{}: {}", err.vulnerability_class, err.description) }),
             };
-            let mut snapshot = pqcanary_core::scanner::watcher::WorkspaceWatcher::initialize_snapshot(&safe_path);
-            let findings = pqcanary_core::scanner::orchestrator::MasterOrchestrator::new(&safe_path).execute_full_scan();
-            let delta = pqcanary_core::scanner::watcher::WorkspaceWatcher::evaluate_cycle(&mut snapshot, &findings);
+            let sp_for_scan = safe_path.clone();
+            let findings = match tokio::task::spawn_blocking(move || {
+                pqcanary_core::scanner::orchestrator::MasterOrchestrator::new(&sp_for_scan).execute_full_scan()
+            }).await {
+                Ok(f) => f,
+                Err(e) => return json!({ "error": format!("Watch scan worker failed: {}", e) }),
+            };
+            let store = MCP_WATCH_SNAPSHOTS.get_or_init(|| tokio::sync::Mutex::new(std::collections::HashMap::new()));
+            let mut guard = store.lock().await;
+            let delta = if let Some(prev_snap) = guard.get_mut(&safe_path) {
+                pqcanary_core::scanner::watcher::WorkspaceWatcher::evaluate_cycle(prev_snap, &findings)
+            } else {
+                let mut init_snap = pqcanary_core::scanner::watcher::WorkspaceWatcher::initialize_snapshot(&safe_path);
+                init_snap.active_findings = findings.clone();
+                let d = pqcanary_core::scanner::watcher::WorkspaceWatcher::evaluate_cycle(&mut init_snap, &findings);
+                guard.insert(safe_path, init_snap);
+                d
+            };
             json!({
                 "delta_report": delta,
                 "markdown": pqcanary_core::scanner::watcher::WorkspaceWatcher::format_markdown(&delta)
@@ -1943,8 +2256,14 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "audit_kerberos_pkinit" => {
-            let realm = args.get("realm_name").and_then(Value::as_str).unwrap_or("krb5.conf");
-            let content = args.get("krb5_conf_content").and_then(Value::as_str).unwrap_or("");
+            let realm = match require_nonempty_str(args, "realm_name") {
+                Ok(r) => r,
+                Err(e) => return e,
+            };
+            let content = match require_str_present(args, "krb5_conf_content") {
+                Ok(c) => c,
+                Err(e) => return e,
+            };
             let rep = pqcanary_core::scanner::kerberos_pkinit::KerberosPkinitAuditor::audit_config(realm, content);
             json!({
                 "audit_report": rep,
@@ -1953,39 +2272,53 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "patch_binary_import_table" => {
-            let filename = args.get("filename").and_then(Value::as_str).unwrap_or("target.exe");
+            let filename = match require_nonempty_str(args, "filename") {
+                Ok(f) => f,
+                Err(e) => return e,
+            };
             let target_sym = args.get("target_symbol").and_then(Value::as_str).unwrap_or("RSA_generate_key_ex");
             let repl_sym = args.get("replacement_symbol").and_then(Value::as_str).unwrap_or("PQ_MLKEM768_keygen");
             let bytes = if let Some(hex_str) = args.get("binary_hex").and_then(Value::as_str) {
-                let clean = hex_str.trim().replace("0x", "").replace(" ", "");
-                (0..clean.len())
-                    .step_by(2)
-                    .filter_map(|i| if i + 2 <= clean.len() { u8::from_str_radix(&clean[i..i+2], 16).ok() } else { None })
-                    .collect()
+                match decode_strict_hex_mcp(hex_str) {
+                    Ok(b) => b,
+                    Err(e) => return e,
+                }
             } else if std::path::Path::new(filename).exists() {
-                std::fs::read(filename).unwrap_or_else(|_| Vec::new())
+                match read_validated_bounded_bytes(filename, 50 * 1024 * 1024) {
+                    Ok((_, b)) => b,
+                    Err(e) => return e,
+                }
             } else {
-                Vec::new()
+                return json!({ "error": format!("Binary file '{}' not found and binary_hex omitted.", filename) });
             };
             let (res, patched_bytes) = pqcanary_core::scanner::binary_patcher::BinaryPatcher::patch_binary(
                 filename,
                 &bytes,
                 Some((target_sym, repl_sym))
             );
+            let patched_hex: String = patched_bytes.iter().map(|b| format!("{:02x}", b)).collect();
             json!({
                 "patch_result": res,
                 "patched_bytes_len": patched_bytes.len(),
+                "patched_binary_hex": patched_hex,
                 "markdown": pqcanary_core::scanner::binary_patcher::BinaryPatcher::format_markdown(&res)
             })
         }
 
         "interrogate_pkcs11_token" => {
-            let path = args.get("driver_path_or_desc").and_then(Value::as_str).unwrap_or("/usr/lib/libCryptoki2_64.so");
-            let content_str = args.get("content").and_then(Value::as_str).unwrap_or("");
-            let data = if std::path::Path::new(path).exists() {
-                std::fs::read(path).unwrap_or_else(|_| content_str.as_bytes().to_vec())
-            } else {
+            let path = match require_nonempty_str(args, "driver_path_or_desc") {
+                Ok(p) => p,
+                Err(e) => return e,
+            };
+            let data = if let Some(content_str) = args.get("content").and_then(Value::as_str) {
                 content_str.as_bytes().to_vec()
+            } else if std::path::Path::new(path).exists() {
+                match read_validated_bounded_bytes(path, 50 * 1024 * 1024) {
+                    Ok((_, b)) => b,
+                    Err(e) => return e,
+                }
+            } else {
+                return json!({ "error": format!("PKCS#11 module '{}' not found and content omitted.", path) });
             };
             let rep = pqcanary_core::scanner::pkcs11_interrogator::Pkcs11Interrogator::interrogate_module(path, &data);
             json!({
@@ -1995,7 +2328,10 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "generate_cbom_datalake_schema" => {
-            let repo = args.get("repository_id").and_then(Value::as_str).unwrap_or("enterprise-repo");
+            let repo = match require_nonempty_str(args, "repository_id") {
+                Ok(r) => r,
+                Err(e) => return e,
+            };
             let cbom = args.get("cbom_json").and_then(Value::as_str).unwrap_or(r#"{"bomFormat":"CycloneDX","specVersion":"1.6","components":[]}"#);
             let plan = pqcanary_core::scanner::cbom_datalake::CbomDatalakeEngine::plan_datalake_integration(repo, cbom);
             json!({
@@ -2005,8 +2341,11 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "profile_pqc_handshake_latency" => {
-            let target = args.get("target_endpoint").and_then(Value::as_str).unwrap_or("api.internal:443");
-            let samples = args.get("sample_count").and_then(Value::as_u64).unwrap_or(10) as usize;
+            let target = match require_nonempty_str(args, "target_endpoint") {
+                Ok(t) => t,
+                Err(e) => return e,
+            };
+            let samples = opt_usize(args, "sample_count").unwrap_or(10);
             let rtt = args.get("base_rtt_ms").and_then(Value::as_f64).unwrap_or(25.0);
             let rep = pqcanary_core::scanner::pqc_latency_profiler::PqcLatencyProfiler::profile_endpoint(target, samples, Some(rtt));
             json!({
@@ -2016,31 +2355,41 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "verify_binary_patch_equivalence" => {
-            let orig_name = args.get("original_binary_name").and_then(Value::as_str).unwrap_or("app.exe");
-            let patched_name = args.get("patched_binary_name").and_then(Value::as_str).unwrap_or("app_pqc.exe");
-
-            let decode_hex = |s: &str| -> Vec<u8> {
-                let clean = s.trim().replace("0x", "").replace(" ", "");
-                (0..clean.len())
-                    .step_by(2)
-                    .filter_map(|i| if i + 2 <= clean.len() { u8::from_str_radix(&clean[i..i+2], 16).ok() } else { None })
-                    .collect()
+            let orig_name = match require_nonempty_str(args, "original_binary_name") {
+                Ok(n) => n,
+                Err(e) => return e,
+            };
+            let patched_name = match require_nonempty_str(args, "patched_binary_name") {
+                Ok(n) => n,
+                Err(e) => return e,
             };
 
             let orig_data = if let Some(hex_str) = args.get("original_binary_hex").and_then(Value::as_str) {
-                decode_hex(hex_str)
+                match decode_strict_hex_mcp(hex_str) {
+                    Ok(b) => b,
+                    Err(e) => return e,
+                }
             } else if std::path::Path::new(orig_name).exists() {
-                std::fs::read(orig_name).unwrap_or_else(|_| Vec::new())
+                match read_validated_bounded_bytes(orig_name, 50 * 1024 * 1024) {
+                    Ok((_, b)) => b,
+                    Err(e) => return e,
+                }
             } else {
-                Vec::new()
+                return json!({ "error": format!("Original binary '{}' not found and original_binary_hex omitted.", orig_name) });
             };
 
             let patched_data = if let Some(hex_str) = args.get("patched_binary_hex").and_then(Value::as_str) {
-                decode_hex(hex_str)
+                match decode_strict_hex_mcp(hex_str) {
+                    Ok(b) => b,
+                    Err(e) => return e,
+                }
             } else if std::path::Path::new(patched_name).exists() {
-                std::fs::read(patched_name).unwrap_or_else(|_| Vec::new())
+                match read_validated_bounded_bytes(patched_name, 50 * 1024 * 1024) {
+                    Ok((_, b)) => b,
+                    Err(e) => return e,
+                }
             } else {
-                Vec::new()
+                return json!({ "error": format!("Patched binary '{}' not found and patched_binary_hex omitted.", patched_name) });
             };
 
             let rep = pqcanary_core::scanner::binary_translation_validator::BinaryTranslationValidator::validate_translation(
@@ -2057,8 +2406,14 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "audit_dynamic_symbols" => {
-            let target = args.get("target_name").and_then(Value::as_str).unwrap_or("code.c");
-            let content = args.get("content").and_then(Value::as_str).unwrap_or("");
+            let target = match require_nonempty_str(args, "target_name") {
+                Ok(t) => t,
+                Err(e) => return e,
+            };
+            let content = match require_str_present(args, "content") {
+                Ok(c) => c,
+                Err(e) => return e,
+            };
             let rep = pqcanary_core::scanner::dynamic_symbol_interceptor::DynamicSymbolInterceptor::audit_source(target, content);
             json!({
                 "dynamic_symbols_report": rep,
@@ -2067,7 +2422,10 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "plan_post_quantum_acme_enrollment" => {
-            let domain = args.get("domain").and_then(Value::as_str).unwrap_or("api.enterprise.internal");
+            let domain = match require_nonempty_str(args, "domain") {
+                Ok(d) => d,
+                Err(e) => return e,
+            };
             let algo = args.get("algorithm").and_then(Value::as_str).unwrap_or("ML-DSA-65");
             let dir = args.get("acme_directory").and_then(Value::as_str).unwrap_or("https://acme.enterprise.internal/directory");
             let challenge = args.get("challenge_type").and_then(Value::as_str).unwrap_or("dns-01");
@@ -2079,13 +2437,18 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "evaluate_qrng_min_entropy" => {
-            let source = args.get("source_name").and_then(Value::as_str).unwrap_or("QRNG-Device");
-            let hex_str = args.get("sample_hex").and_then(Value::as_str).unwrap_or("");
-            let clean = hex_str.trim().replace("0x", "").replace(' ', "");
-            let bytes: Vec<u8> = (0..clean.len())
-                .step_by(2)
-                .filter_map(|i| if i + 2 <= clean.len() { u8::from_str_radix(&clean[i..i+2], 16).ok() } else { None })
-                .collect();
+            let source = match require_nonempty_str(args, "source_name") {
+                Ok(s) => s,
+                Err(e) => return e,
+            };
+            let hex_str = match require_nonempty_str(args, "sample_hex") {
+                Ok(s) => s,
+                Err(e) => return e,
+            };
+            let bytes = match decode_strict_hex_mcp(hex_str) {
+                Ok(b) => b,
+                Err(e) => return e,
+            };
             let rep = pqcanary_core::scanner::qrng_entropy_evaluator::QrngEntropyEvaluator::evaluate_sample(source, &bytes);
             json!({
                 "entropy_report": rep,
@@ -2094,7 +2457,10 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "attest_cmvp_fips140_firmware" => {
-            let module = args.get("module_query").and_then(Value::as_str).unwrap_or("Luna");
+            let module = match require_nonempty_str(args, "module_query") {
+                Ok(m) => m,
+                Err(e) => return e,
+            };
             let fw = args.get("firmware_version").and_then(Value::as_str).unwrap_or("7.8.1");
             let rep = pqcanary_core::scanner::cmvp_firmware_registry::CmvpFirmwareRegistry::attest_module(module, fw);
             json!({
@@ -2104,8 +2470,17 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "encode_kmip_wire_frame" => {
-            let algo = args.get("algorithm").and_then(Value::as_str).unwrap_or("ML-KEM");
-            let len = args.get("length_bits").and_then(Value::as_u64).unwrap_or(768) as u32;
+            let algo = match require_nonempty_str(args, "algorithm") {
+                Ok(a) => a,
+                Err(e) => return e,
+            };
+            let len: u32 = match args.get("length_bits") {
+                None | Some(Value::Null) => 768,
+                Some(_) => match opt_usize(args, "length_bits").and_then(|v| u32::try_from(v).ok()) {
+                    Some(v) if v > 0 => v,
+                    _ => return json!({ "error": "Invalid 'length_bits': must be a positive integer fitting in u32." }),
+                },
+            };
             let wire = pqcanary_core::scanner::kmip_wire_protocol::KmipWireProtocol::encode_create_key_pair_request(algo, len);
             let rep = pqcanary_core::scanner::kmip_wire_protocol::KmipWireProtocol::decode_response_frame(&wire);
             json!({
@@ -2274,26 +2649,37 @@ fn install_to_client(target: &str) -> Result<(), String> {
     for config_path in config_paths {
         let path = std::path::Path::new(&config_path);
 
-        // Read existing config if present
+        // Read existing config if present (refuse to overwrite corrupt/non-object JSON)
         let mut existing: serde_json::Value = if path.exists() {
-            let content = match std::fs::read_to_string(path) {
-                Ok(c) => c,
-                Err(_) => continue,
-            };
-            serde_json::from_str(&content).unwrap_or(serde_json::json!({}))
+            let content = std::fs::read_to_string(path)
+                .map_err(|e| format!("Failed to read '{}': {}", config_path, e))?;
+            if content.trim().is_empty() {
+                serde_json::json!({})
+            } else {
+                serde_json::from_str(&content)
+                    .map_err(|e| format!("Existing config '{}' is invalid JSON (refusing to overwrite): {}", config_path, e))?
+            }
         } else {
             serde_json::json!({})
         };
 
-        // Merge pqcanary server entry into mcpServers object
-        if existing.get("mcpServers").is_none() {
-            existing["mcpServers"] = serde_json::json!({});
+        let Some(root_obj) = existing.as_object_mut() else {
+            return Err(format!("Existing config '{}' root must be a JSON object.", config_path));
+        };
+        if !root_obj.contains_key("mcpServers") {
+            root_obj.insert("mcpServers".to_string(), serde_json::json!({}));
         }
-        existing["mcpServers"]["pqcanary"] = serde_json::json!({
-            "command": exe_str,
-            "args": [],
-            "env": {}
-        });
+        let Some(servers_obj) = root_obj.get_mut("mcpServers").and_then(|v| v.as_object_mut()) else {
+            return Err(format!("Existing config '{}' field 'mcpServers' is not a JSON object.", config_path));
+        };
+        servers_obj.insert(
+            "pqcanary".to_string(),
+            serde_json::json!({
+                "command": exe_str,
+                "args": [],
+                "env": {}
+            }),
+        );
 
         // Create parent directories if needed
         if let Some(parent) = path.parent() {
@@ -2328,7 +2714,11 @@ async fn main() {
                 print_mcp_install_config();
                 return;
             }
-            "--install-to" if args.len() > 2 => {
+            "--install-to" => {
+                if args.len() <= 2 || args[2].trim().is_empty() {
+                    eprintln!("pqcanary-mcp: --install-to requires a client name (e.g. antigravity, cursor, windsurf, claude-desktop).");
+                    std::process::exit(2);
+                }
                 if let Err(e) = install_to_client(&args[2]) {
                     eprintln!("pqcanary-mcp: Install error: {}", e);
                     std::process::exit(1);
@@ -2354,38 +2744,75 @@ async fn main() {
         }
     }
 
-    eprintln!("pqcanary-mcp: PQCanary MCP Server v0.1.0 starting on stdio");
+    eprintln!("pqcanary-mcp: PQCanary MCP Server v1.0.0 starting on stdio");
     eprintln!("pqcanary-mcp: Waiting for JSON-RPC 2.0 requests on stdin...");
 
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let mut stdout = stdout.lock();
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let mut stdin_lines = BufReader::new(tokio::io::stdin()).lines();
+    let mut async_stdout = tokio::io::stdout();
 
-    for line in stdin.lock().lines() {
-        let line = match line {
-            Ok(l) if l.trim().is_empty() => continue,
-            Ok(l) => l,
+    loop {
+        let line = match stdin_lines.next_line().await {
+            Ok(Some(l)) => l,
+            Ok(None) => break,
             Err(e) => {
                 eprintln!("pqcanary-mcp: stdin read error: {}", e);
                 break;
             }
         };
+        if line.trim().is_empty() {
+            continue;
+        }
 
-        eprintln!("pqcanary-mcp: Received: {}", &line[..line.len().min(200)]);
+        let preview: String = line.chars().take(200).collect();
+        eprintln!("pqcanary-mcp: Received: {}", preview);
 
-        let request: JsonRpcRequest = match serde_json::from_str(&line) {
-            Ok(r) => r,
+        let raw_val: Value = match serde_json::from_str(&line) {
+            Ok(v) => v,
             Err(e) => {
                 let err_response = JsonRpcResponse::err(
                     Value::Null,
                     -32700,
                     format!("Parse error: {}", e),
                 );
-                let _ = writeln!(stdout, "{}", serde_json::to_string(&err_response).unwrap_or_default());
-                let _ = stdout.flush();
+                let out_line = serde_json::to_string(&err_response).unwrap_or_default();
+                let _ = async_stdout.write_all(out_line.as_bytes()).await;
+                let _ = async_stdout.write_all(b"\n").await;
+                let _ = async_stdout.flush().await;
                 continue;
             }
         };
+
+        let raw_id = raw_val.get("id").cloned().unwrap_or(Value::Null);
+        let request: JsonRpcRequest = match serde_json::from_value::<JsonRpcRequest>(raw_val) {
+            Ok(r) if r.jsonrpc == "2.0" => r,
+            Ok(r) => {
+                let id = r.id.unwrap_or(Value::Null);
+                let err_response = JsonRpcResponse::err(id, -32600, "Invalid Request: 'jsonrpc' must be '2.0'".to_string());
+                let out_line = serde_json::to_string(&err_response).unwrap_or_default();
+                let _ = async_stdout.write_all(out_line.as_bytes()).await;
+                let _ = async_stdout.write_all(b"\n").await;
+                let _ = async_stdout.flush().await;
+                continue;
+            }
+            Err(e) => {
+                let err_response = JsonRpcResponse::err(
+                    raw_id,
+                    -32600,
+                    format!("Invalid Request: {}", e),
+                );
+                let out_line = serde_json::to_string(&err_response).unwrap_or_default();
+                let _ = async_stdout.write_all(out_line.as_bytes()).await;
+                let _ = async_stdout.write_all(b"\n").await;
+                let _ = async_stdout.flush().await;
+                continue;
+            }
+        };
+
+        // Per JSON-RPC 2.0, notifications strictly have no `id` and MUST NOT receive a response
+        if request.id.is_none() {
+            continue;
+        }
 
         let id = request.id.clone().unwrap_or(Value::Null);
         let response = match request.method.as_str() {
@@ -2395,17 +2822,12 @@ async fn main() {
                     "protocolVersion": "2024-11-05",
                     "serverInfo": {
                         "name": "pqcanary",
-                        "version": "0.1.0"
+                        "version": "1.0.0"
                     },
                     "capabilities": {
                         "tools": {}
                     }
                 }))
-            }
-
-            "notifications/initialized" => {
-                // Client ack — no response needed (notification)
-                continue;
             }
 
             // ── MCP Tool Discovery ────────────────────────────────────────────
@@ -2416,22 +2838,51 @@ async fn main() {
             // ── MCP Tool Invocation ───────────────────────────────────────────
             "tools/call" => {
                 let params = request.params.as_ref().unwrap_or(&Value::Null);
-                let tool_name = params.get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let tool_name = match params.get("name").and_then(Value::as_str).map(str::trim) {
+                    Some(n) if !n.is_empty() => n,
+                    _ => {
+                        let err_resp = JsonRpcResponse::err(
+                            id,
+                            -32602,
+                            "Invalid params: tools/call requires non-empty string 'name'".to_string(),
+                        );
+                        let out_line = serde_json::to_string(&err_resp).unwrap_or_default();
+                        let _ = async_stdout.write_all(out_line.as_bytes()).await;
+                        let _ = async_stdout.write_all(b"\n").await;
+                        let _ = async_stdout.flush().await;
+                        continue;
+                    }
+                };
                 let tool_args = params.get("arguments").unwrap_or(&Value::Null);
+                if !tool_args.is_object() && !tool_args.is_null() {
+                    let err_resp = JsonRpcResponse::err(
+                        id,
+                        -32602,
+                        "Invalid params: 'arguments' must be a JSON object.".to_string(),
+                    );
+                    let out_line = serde_json::to_string(&err_resp).unwrap_or_default();
+                    let _ = async_stdout.write_all(out_line.as_bytes()).await;
+                    let _ = async_stdout.write_all(b"\n").await;
+                    let _ = async_stdout.flush().await;
+                    continue;
+                }
 
                 eprintln!("pqcanary-mcp: Calling tool: {}", tool_name);
                 let result = dispatch_tool(tool_name, tool_args).await;
+                let is_err = result.get("error").is_some();
 
-                JsonRpcResponse::ok(id, json!({
+                let mut payload = json!({
                     "content": [
                         {
                             "type": "text",
                             "text": serde_json::to_string_pretty(&result).unwrap_or_default()
                         }
                     ]
-                }))
+                });
+                if is_err {
+                    payload["isError"] = json!(true);
+                }
+                JsonRpcResponse::ok(id, payload)
             }
 
             // ── Unknown method ────────────────────────────────────────────────
@@ -2443,9 +2894,68 @@ async fn main() {
 
         let response_str = serde_json::to_string(&response).unwrap_or_default();
         eprintln!("pqcanary-mcp: Sending response ({}B)", response_str.len());
-        let _ = writeln!(stdout, "{}", response_str);
-        let _ = stdout.flush();
+        let _ = async_stdout.write_all(response_str.as_bytes()).await;
+        let _ = async_stdout.write_all(b"\n").await;
+        let _ = async_stdout.flush().await;
     }
 
     eprintln!("pqcanary-mcp: stdin closed, shutting down.");
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn mcp_tool_list_has_58_unique_tools_and_error_dispatch() {
+        let list = tool_list();
+        let tools = list
+            .get("tools")
+            .and_then(Value::as_array)
+            .expect("tool_list must contain tools array");
+        assert_eq!(tools.len(), 58, "Expected exact 58 MCP tools");
+
+        let mut names = HashSet::new();
+        for tool in tools {
+            let name = tool.get("name").and_then(Value::as_str).expect("tool must have string name");
+            assert!(!name.is_empty());
+            assert!(tool.get("description").and_then(Value::as_str).is_some());
+            assert!(tool.get("inputSchema").is_some());
+            assert!(names.insert(name.to_string()), "Duplicate MCP tool name: {}", name);
+        }
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let err_res = dispatch_tool("definitely_nonexistent_tool", &json!({})).await;
+            assert!(err_res.get("error").is_some(), "unknown tool must return error field for isError flag");
+
+            let ok_res = dispatch_tool("classify_algorithm", &json!({ "algorithm": "ML-KEM-768" })).await;
+            assert!(ok_res.get("error").is_none(), "classify_algorithm(ML-KEM-768) returned error: {:?}", ok_res);
+
+            let snippet_res = dispatch_tool("analyze_snippet", &json!({ "snippet": "function add(a, b) { return a + b; }" })).await;
+            assert_ne!(
+                snippet_res.get("status").and_then(Value::as_str),
+                Some("vulnerable"),
+                "safe arithmetic snippet must not be marked vulnerable: {:?}",
+                snippet_res
+            );
+
+            let mtu_res = dispatch_tool("analyze_pqc_mtu", &json!({ "algorithm": "ML-KEM-768", "mtu": 1500.0 })).await;
+            assert!(mtu_res.get("error").is_none(), "analyze_pqc_mtu failed: {:?}", mtu_res);
+            assert_eq!(mtu_res.get("mtu_bytes").and_then(Value::as_u64), Some(1500));
+
+            let missing_cbom = dispatch_tool("diff_cbom", &json!({
+                "base_cbom": "../definitely_nonexistent_base_cbom_999.json",
+                "target_cbom": "../definitely_nonexistent_target_cbom_999.json"
+            })).await;
+            assert!(missing_cbom.get("error").is_some(), "diff_cbom must reject missing local paths");
+        });
+
+        assert_eq!(decode_strict_hex_mcp("0xde ad be ef").unwrap(), vec![0xde, 0xad, 0xbe, 0xef]);
+        assert!(decode_strict_hex_mcp("").is_err());
+        assert!(decode_strict_hex_mcp("abc").is_err());
+        assert!(decode_strict_hex_mcp("zzzz").is_err());
+    }
+}
+

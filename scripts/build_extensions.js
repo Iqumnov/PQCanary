@@ -1,6 +1,9 @@
 const fs = require('fs');
 const path = require('path');
 
+const ROOT_DIR = path.resolve(__dirname, '..');
+process.chdir(ROOT_DIR);
+
 // Ensure directories
 ['extensions/browser', 'extensions/vscode/src', 'extensions/neovim/lua/pqcanary', 'extensions/neovim/plugin'].forEach(dir => {
   fs.mkdirSync(dir, { recursive: true });
@@ -52,22 +55,86 @@ export const BUILTIN_RULES: RuleDefinition[] = ${rulesArrayStr};
 `;
 fs.writeFileSync('extensions/vscode/src/rules.ts', vscodeRulesTs);
 
-// Generate Neovim rules.lua
+// Generate Neovim rules.lua (translates Rust regex into valid Neovim very-magic \v patterns)
 function convertToVimRegex(raw) {
   let isCaseInsensitive = false;
   let p = raw;
-  if (p.startsWith('(?i)')) {
-    isCaseInsensitive = true;
-    p = p.substring(4);
+  const inlineMatch = p.match(/^\(\?([imsx-]+)\)/);
+  if (inlineMatch) {
+    if (inlineMatch[1].includes('i')) {
+      isCaseInsensitive = true;
+    }
+    p = p.slice(inlineMatch[0].length);
   }
-  let vim = p
-    .replace(/^\\b/, '<')
-    .replace(/\\b$/, '>')
-    .replace(/\\b\(/g, '<(')
-    .replace(/\)\\b/g, ')>')
-    .replace(/\\b/g, '(<|>)');
+  // Escape Vim \v magic operators that act as quantifiers/atoms (`=` means `{0,1}`, `@`, `~`, `&`)
+  // while converting PCRE non-capturing `(?:` -> `%(`, word boundaries `\b` -> `<` / `>`, and bracket `\s`
+  let out = '';
+  let inCharClass = false;
+  for (let i = 0; i < p.length; i++) {
+    const ch = p[i];
+    if (ch === '\\') {
+      const next = p[i + 1] || '';
+      if (inCharClass) {
+        if (next === 's') {
+          out += ' \\t';
+          i++;
+          continue;
+        }
+        if (next === 'd') {
+          out += '0-9';
+          i++;
+          continue;
+        }
+        if (next === 'w') {
+          out += '0-9A-Za-z_';
+          i++;
+          continue;
+        }
+        out += '\\' + next;
+        i++;
+        continue;
+      } else {
+        if (next === 'b') {
+          const prev = i > 0 ? p[i - 1] : '';
+          const after = p[i + 2] || '';
+          if (i === 0 || '(|:='.includes(prev)) {
+            out += '<';
+          } else if (i + 2 === p.length || ')|'.includes(after)) {
+            out += '>';
+          } else {
+            out += '(<|>)';
+          }
+          i++;
+          continue;
+        }
+        out += '\\' + next;
+        i++;
+        continue;
+      }
+    }
+    if (ch === '[' && !inCharClass) {
+      inCharClass = true;
+      out += ch;
+      continue;
+    }
+    if (ch === ']' && inCharClass) {
+      inCharClass = false;
+      out += ch;
+      continue;
+    }
+    if (!inCharClass && p.slice(i, i + 3) === '(?:') {
+      out += '%(';
+      i += 2;
+      continue;
+    }
+    if (!inCharClass && (ch === '=' || ch === '@' || ch === '~' || ch === '&' || ch === '%')) {
+      out += '\\' + ch;
+      continue;
+    }
+    out += ch;
+  }
   const prefix = isCaseInsensitive ? '\\v\\c' : '\\v\\C';
-  return prefix + vim;
+  return prefix + out;
 }
 
 const parsedRules = JSON.parse(rulesArrayStr);

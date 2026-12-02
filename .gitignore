@@ -88,3 +88,10 @@ temp/
 
 # Excluded Unrelated Projects
 artei-main/
+
+# Lean 4 build cache
+**/.lake/
+
+# Local Vinxi / Tauri build scratch artifacts
+**/app.config.timestamp_*.js
+web/src-tauri/gen/schemas/linux-schema.json

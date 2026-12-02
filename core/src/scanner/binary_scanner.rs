@@ -241,12 +241,16 @@ impl BinaryScanner {
             }
 
             if Self::contains_ascii_ci(data, "crypt32.dll") {
+                let mut fns = Vec::new();
+                for f in &["CertOpenStore", "CertFindCertificateInStore", "CryptSignMessage", "CryptEncryptMessage", "CryptDecodeObjectEx"] {
+                    if Self::contains_ascii_ci(data, f) { fns.push(f.to_string()); }
+                }
                 libs.push(ImportedLibrary {
                     name: "crypt32.dll".to_string(),
                     is_cryptographic: true,
                     description: "Windows CryptoAPI (Legacy CAPI) Certificate Management & X.509 Engine".to_string(),
                     quantum_risk: "VULNERABLE (Legacy Classical CryptoAPI)".to_string(),
-                    imported_functions: vec!["CertOpenStore".to_string(), "CertFindCertificateInStore".to_string()],
+                    imported_functions: fns,
                 });
             }
         }
@@ -269,23 +273,31 @@ impl BinaryScanner {
 
         // 3. Apple Security & CommonCrypto
         if Self::contains_ascii_ci(data, "security.framework") || Self::contains_ascii_ci(data, "commoncrypto") {
+            let mut fns = Vec::new();
+            for f in &["SecKeyCreateRandomKey", "SecKeyEncrypt", "SecKeyDecrypt", "SecKeyCreateSignature", "CCCrypt"] {
+                if Self::contains_ascii_ci(data, f) { fns.push(f.to_string()); }
+            }
             libs.push(ImportedLibrary {
                 name: "Security.framework / libcommonCrypto.dylib".to_string(),
                 is_cryptographic: true,
                 description: "Apple Secure Enclave & macOS/iOS System Cryptography Framework".to_string(),
                 quantum_risk: "TRANSITIONING".to_string(),
-                imported_functions: vec!["SecKeyCreateRandomKey".to_string(), "SecKeyEncrypt".to_string()],
+                imported_functions: fns,
             });
         }
 
         // 4. Open Quantum Safe (liboqs / OQS Provider)
         if Self::contains_ascii_ci(data, "liboqs") || Self::contains_ascii_ci(data, "oqs-provider") || Self::contains_ascii_ci(data, "oqs_kem") {
+            let mut fns = Vec::new();
+            for f in &["OQS_KEM_new", "OQS_SIG_new", "OQS_KEM_mlkem_768", "OQS_KEM_mlkem_1024", "OQS_SIG_mldsa_65"] {
+                if Self::contains_ascii_ci(data, f) { fns.push(f.to_string()); }
+            }
             libs.push(ImportedLibrary {
                 name: "liboqs.so / oqs-provider.dll".to_string(),
                 is_cryptographic: true,
                 description: "Open Quantum Safe Library (NIST FIPS 203 ML-KEM & FIPS 204 ML-DSA)".to_string(),
                 quantum_risk: "SAFE (Verified Post-Quantum Standard)".to_string(),
-                imported_functions: vec!["OQS_KEM_new".to_string(), "OQS_SIG_new".to_string(), "OQS_KEM_mlkem_768".to_string()],
+                imported_functions: fns,
             });
         }
 

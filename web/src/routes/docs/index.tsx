@@ -2,6 +2,7 @@ import { Title, Meta, Link } from "@solidjs/meta";
 
 export default function DocsIndex() {
   return (
+    <div style={{ "min-height": "100vh", width: "100%", background: "#0C0A09" }}>
     <main style={{ "max-width": "900px", margin: "0 auto", padding: "4rem 1.5rem", "font-family": "system-ui, -apple-system, sans-serif", color: "#F5F5F4", "line-height": "1.7" }}>
       <Title>PQCanary Documentation & Architectural Manual | Post-Quantum Security</Title>
       <Meta name="description" content="Official documentation for PQCanary: NIST FIPS 203/204 cryptographic scanning, universal binary installation, CBOM generation, and concolic SMT verification." />
@@ -29,7 +30,7 @@ export default function DocsIndex() {
 
       <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(280px, 1fr))", gap: "1.5rem" }}>
         <a href="/docs/installation" style={{ display: "block", padding: "1.75rem", background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.08)", "border-radius": "14px", "text-decoration": "none", color: "inherit", transition: "border-color 0.2s, transform 0.2s" }}>
-          <span style={{ display: "inline-block", padding: "0.2rem 0.6rem", background: "rgba(245,158,11,0.15)", color: "#F59E0B", "border-radius": "9999px", "font-size": "0.75rem", "font-weight": "600", "margin-bottom": "0.75rem" }}>v0.1.0</span>
+          <span style={{ display: "inline-block", padding: "0.2rem 0.6rem", background: "rgba(245,158,11,0.15)", color: "#F59E0B", "border-radius": "9999px", "font-size": "0.75rem", "font-weight": "600", "margin-bottom": "0.75rem" }}>v1.0.0</span>
           <h2 style={{ "font-size": "1.35rem", "font-weight": "700", color: "#FFFFFF", "margin-bottom": "0.5rem" }}>Installation &amp; Binaries</h2>
           <p style={{ "font-size": "0.95rem", color: "#A8A29E" }}>Universal standalone curl installer, Void/Alpine musl static binaries, macOS, Windows, and Docker.</p>
         </a>
@@ -53,6 +54,7 @@ export default function DocsIndex() {
         </a>
       </div>
     </main>
+    </div>
   );
 }
 

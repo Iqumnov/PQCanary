@@ -64,6 +64,14 @@ pub struct DistributedClusterWorker {
     in_memory_results: Arc<Mutex<std::collections::HashMap<String, JobExecutionResult>>>,
 }
 
+struct TempRepoCleanup(std::path::PathBuf);
+
+impl Drop for TempRepoCleanup {
+    fn drop(&mut self) {
+        crate::scanner::git_cloner::GitRepositoryFetcher::cleanup_temp_dir(&self.0);
+    }
+}
+
 impl DistributedClusterWorker {
     pub fn new(worker_id: &str, redis_url_opt: Option<&str>) -> Result<Self, String> {
         let hostname = std::env::var("HOSTNAME")
@@ -122,26 +130,43 @@ impl DistributedClusterWorker {
         if let Some(ref client) = self.redis_client {
             let mut con = client.get_multiplexed_async_connection().await
                 .map_err(|e| format!("Redis connect failure: {}", e))?;
+            let seen_key = format!("pqcanary:cluster:seen:{}", job.job_id);
+            let inserted: bool = con.set_nx(&seen_key, "queued").await
+                .map_err(|e| format!("Redis dedup failure: {}", e))?;
+            if !inserted {
+                return Ok(());
+            }
+            let _: Result<(), _> = con.expire(&seen_key, 86_400).await;
             let json_data = serde_json::to_string(&job).map_err(|e| e.to_string())?;
             con.rpush::<_, _, ()>(&self.pending_queue_key, json_data).await
                 .map_err(|e| format!("Redis submit failure: {}", e))?;
         } else {
             let mut queue = self.in_memory_jobs.lock().await;
+            let results = self.in_memory_results.lock().await;
+            if results.contains_key(&job.job_id) || queue.iter().any(|existing| existing.job_id == job.job_id) {
+                return Ok(());
+            }
             queue.push_back(job);
         }
         Ok(())
     }
 
-    /// Atomically lease a job from the distributed cluster queue (blocking pop).
+    /// Atomically lease a job from the distributed cluster queue (non-blocking if timeout <= 0).
     pub async fn claim_job(&self, timeout_sec: f64) -> Result<Option<ScanJob>, String> {
         if let Some(ref client) = self.redis_client {
-            let safe_timeout = if timeout_sec.is_finite() && timeout_sec >= 0.0 { timeout_sec } else { 0.0 };
             let mut con = client.get_multiplexed_async_connection().await
                 .map_err(|e| format!("Redis connect failure: {}", e))?;
-            let result: Option<(String, String)> = con.blpop(&self.pending_queue_key, safe_timeout).await
-                .map_err(|e| format!("Redis blpop error: {}", e))?;
+            let json_opt: Option<String> = if timeout_sec.is_finite() && timeout_sec > 0.0 {
+                let res: Option<(String, String)> = con.blpop(&self.pending_queue_key, timeout_sec.max(0.001)).await
+                    .map_err(|e| format!("Redis blpop error: {}", e))?;
+                res.map(|(_, val)| val)
+            } else {
+                // Never pass 0.0 to Redis BLPOP (which blocks indefinitely)
+                con.lpop(&self.pending_queue_key, None).await
+                    .map_err(|e| format!("Redis lpop error: {}", e))?
+            };
 
-            if let Some((_, json_data)) = result {
+            if let Some(json_data) = json_opt {
                 let job = serde_json::from_str(&json_data)
                     .map_err(|e| format!("Job deserialization error: {}", e))?;
                 return Ok(Some(job));
@@ -158,20 +183,27 @@ impl DistributedClusterWorker {
     pub async fn execute_job(&self, job: &ScanJob) -> Result<JobExecutionResult, String> {
         self.send_heartbeat(WorkerStatus::Busy, Some(job.job_id.clone())).await.ok();
 
-        let target = job.repository_url.trim();
-        let findings = if crate::scanner::git_cloner::GitRepositoryFetcher::is_git_repository_url(target) {
+        let target = job.repository_url.trim().to_string();
+        let findings = if crate::scanner::git_cloner::GitRepositoryFetcher::is_git_repository_url(&target) {
             let fetcher = crate::scanner::git_cloner::GitRepositoryFetcher::new();
-            let temp_dir = fetcher.fetch_repository(target).await?;
+            let temp_dir = fetcher.fetch_repository(&target).await?;
+            let _cleanup_guard = TempRepoCleanup(temp_dir.clone());
             let temp_str = temp_dir.to_string_lossy().to_string();
-            let orchestrator = crate::scanner::orchestrator::MasterOrchestrator::new(&temp_str);
-            let results = orchestrator.execute_full_scan();
-            crate::scanner::git_cloner::GitRepositoryFetcher::cleanup_temp_dir(&temp_dir);
-            results
+            tokio::task::spawn_blocking(move || {
+                let orchestrator = crate::scanner::orchestrator::MasterOrchestrator::new(&temp_str);
+                orchestrator.execute_full_scan()
+            })
+            .await
+            .map_err(|e| format!("Worker scan task failed: {}", e))?
         } else {
-            let safe_target = crate::api::validate_local_path(target)
+            let safe_target = crate::api::validate_local_path(&target)
                 .map_err(|e| format!("Worker rejected job path: {}", e.description))?;
-            let orchestrator = crate::scanner::orchestrator::MasterOrchestrator::new(&safe_target);
-            orchestrator.execute_full_scan()
+            tokio::task::spawn_blocking(move || {
+                let orchestrator = crate::scanner::orchestrator::MasterOrchestrator::new(&safe_target);
+                orchestrator.execute_full_scan()
+            })
+            .await
+            .map_err(|e| format!("Worker scan task failed: {}", e))?
         };
 
         let critical_count = findings.iter().filter(|f| f.severity == "CRITICAL").count();
@@ -190,13 +222,12 @@ impl DistributedClusterWorker {
 
         // Persist result in Redis or local store
         if let Some(ref client) = self.redis_client {
-            if let Ok(mut con) = client.get_multiplexed_async_connection().await {
-                let res_key = format!("{}{}", self.result_store_prefix, job.job_id);
-                if let Ok(json) = serde_json::to_string(&result) {
-                    // Retain results in Redis for 7 days (604,800s)
-                    let _: Result<(), _> = con.set_ex(&res_key, json, 604_800).await;
-                }
-            }
+            let mut con = client.get_multiplexed_async_connection().await
+                .map_err(|e| format!("Redis connection error saving result: {}", e))?;
+            let res_key = format!("{}{}", self.result_store_prefix, job.job_id);
+            let json = serde_json::to_string(&result).map_err(|e| e.to_string())?;
+            con.set_ex::<_, _, ()>(&res_key, json, 604_800).await
+                .map_err(|e| format!("Redis result write error: {}", e))?;
         } else {
             let mut store = self.in_memory_results.lock().await;
             store.insert(job.job_id.clone(), result.clone());

@@ -21,14 +21,16 @@ impl Default for GaloisField {
 
 impl GaloisField {
     fn new() -> Self {
+        // Generator g(x) = x + 1 (0x03) has full multiplicative order 255 in GF(2^8)
+        // mod (x^8 + x^4 + x^3 + x + 1), unlike 0x02 whose order is only 51.
         let mut exp = [0u8; 512];
         let mut log = [0u8; 256];
         let mut x = 1usize;
         for (i, slot) in exp.iter_mut().enumerate().take(255) {
             *slot = x as u8;
             log[x] = i as u8;
-            x <<= 1;
-            if x & 0x100 != 0 { x ^= GF_POLY; }
+            let x2 = (x << 1) ^ (if x & 0x80 != 0 { GF_POLY } else { 0 });
+            x ^= x2; // Multiply by 0x03 = (x + 1)
         }
         for i in 255..512 { exp[i] = exp[i - 255]; }
         Self { exp, log }
@@ -38,6 +40,7 @@ impl GaloisField {
         if x == 0 || y == 0 { return 0; }
         self.exp[self.log[x as usize] as usize + self.log[y as usize] as usize]
     }
+    #[allow(dead_code)]
     #[inline(always)] fn add(&self, x: u8, y: u8) -> u8 { x ^ y }
 }
 
@@ -188,12 +191,18 @@ impl PowerTrace {
         let ciphertext = aes128_encrypt(plaintext, round_keys);
         let mut samples = Vec::with_capacity(1000);
 
+        let mut state = *plaintext;
+        for byte_idx in 0..16 {
+            state[byte_idx] ^= round_keys[0][byte_idx];
+        }
+
         // Model 10 rounds × 16 bytes per round = 160 operation clusters
         for round in 0..10 {
             for byte_idx in 0..16 {
                 // Hamming weight of the SubBytes output models the physical current draw
-                let intermediate = AES_SBOX[(plaintext[byte_idx] ^ round_keys[round][byte_idx]) as usize];
-                let hw = intermediate.count_ones() as f64;
+                let sub = AES_SBOX[state[byte_idx] as usize];
+                state[byte_idx] = sub;
+                let hw = sub.count_ones() as f64;
                 // Normalize to [0.0, 1.0] and add simulated oscilloscope noise
                 let noise = simulate_gaussian_noise(0.0, 0.08);
                 samples.push(hw / 8.0 + noise);
@@ -204,20 +213,72 @@ impl PowerTrace {
                 samples.push(simulate_gaussian_noise(0.5, 0.10));
                 samples.push(simulate_gaussian_noise(0.5, 0.12));
             }
+            // Advance AES round state via ShiftRows, optional MixColumns (rounds 1..9), and AddRoundKey
+            let t = state[1]; state[1] = state[5]; state[5] = state[9]; state[9] = state[13]; state[13] = t;
+            state.swap(2, 10);
+            state.swap(6, 14);
+            let t = state[15]; state[15] = state[11]; state[11] = state[7]; state[7] = state[3]; state[3] = t;
+            if round < 9 {
+                for col in 0..4 {
+                    let b = col * 4;
+                    let (s0, s1, s2, s3) = (state[b], state[b + 1], state[b + 2], state[b + 3]);
+                    state[b]     = xtime(s0) ^ xtime(s1) ^ s1 ^ s2 ^ s3;
+                    state[b + 1] = s0 ^ xtime(s1) ^ xtime(s2) ^ s2 ^ s3;
+                    state[b + 2] = s0 ^ s1 ^ xtime(s2) ^ xtime(s3) ^ s3;
+                    state[b + 3] = xtime(s0) ^ s0 ^ s1 ^ s2 ^ xtime(s3);
+                }
+            }
+            for byte_idx in 0..16 {
+                state[byte_idx] ^= round_keys[round + 1][byte_idx];
+            }
         }
 
         Self { samples, plaintext: *plaintext, ciphertext }
     }
 }
 
-/// Box-Muller transform to generate Gaussian-distributed noise samples.
-/// σ (stddev) models oscilloscope measurement noise and electromagnetic interference.
+/// Invert AES-128 key schedule from Round-10 subkey K₁₀ back to the 128-bit master key K₀.
+pub fn aes128_invert_round10_key(round10_key: &[u8; 16]) -> [u8; 16] {
+    const RCON: [u8; 10] = [0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80,0x1B,0x36];
+    let mut cur = *round10_key;
+    for round in (1..=10).rev() {
+        let mut prev = [0u8; 16];
+        for j in (4..16).step_by(4) {
+            for k in 0..4 {
+                prev[j + k] = cur[j + k] ^ cur[j + k - 4];
+            }
+        }
+        let rotated = [prev[13], prev[14], prev[15], prev[12]];
+        let subbed = [
+            AES_SBOX[rotated[0] as usize],
+            AES_SBOX[rotated[1] as usize],
+            AES_SBOX[rotated[2] as usize],
+            AES_SBOX[rotated[3] as usize],
+        ];
+        prev[0] = cur[0] ^ subbed[0] ^ RCON[round - 1];
+        prev[1] = cur[1] ^ subbed[1];
+        prev[2] = cur[2] ^ subbed[2];
+        prev[3] = cur[3] ^ subbed[3];
+        cur = prev;
+    }
+    cur
+}
+
+/// Box-Muller transform using a deterministic SplitMix64 stream so rapid oscilloscope
+/// samples receive independent zero-mean / arbitrary-stddev Gaussian draws.
 fn simulate_gaussian_noise(mean: f64, stddev: f64) -> f64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    // Deterministic seed from time for reproducibility in tests
-    let t = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().subsec_nanos() as f64;
-    let u1 = (t % 997.0 + 1.0) / 998.0;
-    let u2 = (t % 991.0 + 1.0) / 992.0;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0x243F_6A88_85A3_08D3);
+    let next_u = || {
+        let s = SEQ.fetch_add(0x9E37_79B9_7F4A_7C15, Ordering::Relaxed);
+        let mut z = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        (((z >> 11) as f64) / ((1u64 << 53) as f64)).max(1e-12)
+    };
+    let u1 = next_u();
+    let u2 = next_u();
     let z = (-2.0 * u1.ln()).sqrt() * (2.0 * PI * u2).cos();
     mean + stddev * z
 }
@@ -258,11 +319,13 @@ impl TraceAligner {
             // Compute FFT of candidate trace
             let cand_fft = naive_dft(&candidate);
 
-            // Compute the phase-only cross-correlation spectrum (Whittened Cross-Correlation)
-            let cross: Vec<(f64, f64)> = ref_fft.iter().zip(cand_fft.iter()).map(|((re_r, im_r), (re_c, im_c))| {
-                // ref * conj(cand) = (re_r + j*im_r) * (re_c - j*im_c)
-                let re = re_r * re_c + im_r * im_c;
-                let im = im_r * re_c - re_r * im_c;
+            // Compute the phase-only cross-correlation spectrum: cand * conj(ref) / |...|
+            // When cand[j] = ref[(j - d) mod n] (delayed by +d samples), phase is -2*pi*k*d/n so
+            // naive_idft peaks at +d; left-shifting candidate by +d restores cand[d] -> result[0].
+            let cross: Vec<(f64, f64)> = cand_fft.iter().zip(ref_fft.iter()).map(|((re_c, im_c), (re_r, im_r))| {
+                // cand * conj(ref) = (re_c + j*im_c) * (re_r - j*im_r)
+                let re = re_c * re_r + im_c * im_r;
+                let im = im_c * re_r - re_c * im_r;
                 let magnitude = (re * re + im * im).sqrt().max(1e-12);
                 (re / magnitude, im / magnitude)
             }).collect();
@@ -276,14 +339,13 @@ impl TraceAligner {
                 .map(|(i, _)| i)
                 .unwrap_or(0);
 
-            // Apply the circular shift to align the trace
+            // Apply the circular shift on the n-sized candidate vector to align the trace
             let actual_shift = if shift > n / 2 { shift as isize - n as isize } else { shift as isize };
-            if actual_shift != 0 {
-                trace.samples = circular_shift(&trace.samples, actual_shift);
-            }
-
-            // Normalize length to reference
-            trace.samples.resize(n, 0.0);
+            trace.samples = if actual_shift != 0 {
+                circular_shift(&candidate, actual_shift)
+            } else {
+                candidate
+            };
         }
     }
 }
@@ -391,7 +453,7 @@ impl DifferentialPowerAnalyzer {
         }
 
         let denom = (var_x * var_y).sqrt();
-        if denom < 1e-12 { 0.0 } else { cov / denom }
+        if !denom.is_finite() || denom < 1e-12 || !cov.is_finite() { 0.0 } else { cov / denom }
     }
 
     /// Run full Correlation Power Analysis (CPA) against a single target key byte.
@@ -526,130 +588,164 @@ impl Default for AesDfaEngine {
 impl AesDfaEngine {
     pub fn new() -> Self { Self { gf: GaloisField::new() } }
 
-    /// Invert the final AES round to get the state just BEFORE AddRoundKey(round10).
-    /// This is: InvSubBytes(InvShiftRows(ciphertext XOR round_key_guess))
-    /// Without the true round key, we skip AddRoundKey and work with ciphertext directly.
-    fn apply_inv_final_round(&self, ct: &[u8; 16]) -> [u8; 16] {
-        let mut state = *ct;
-
-        // Inverse ShiftRows
-        let t = state[13]; state[13] = state[9]; state[9] = state[5]; state[5] = state[1]; state[1] = t;
-        let _t = state[2];
-        state.swap(2, 10);
-        let _t = state[6];
-        state.swap(6, 14);
-        let t = state[3]; state[3] = state[7]; state[7] = state[11]; state[11] = state[15]; state[15] = t;
-
-        // Inverse SubBytes
-        for i in 0..16 { state[i] = AES_INV_SBOX[state[i] as usize]; }
-
-        state
-    }
-
-    /// AES MixColumns inverse: recover 1 column (4 bytes) from the MixColumns output.
-    /// The inverse of MixColumns is multiplication by the inverse MDS matrix in GF(2^8):
-    ///   [14, 11, 13,  9]
-    ///   [ 9, 14, 11, 13]
-    ///   [13,  9, 14, 11]
-    ///   [11, 13,  9, 14]
-    fn inv_mix_single_column(&self, s: [u8; 4]) -> [u8; 4] {
+    /// Map round-9 MixColumns output column `col` (rows b = 0..3) through Round-10 ShiftRows
+    /// to ciphertext byte indices: row r shifts left by r columns mod 4.
+    #[inline]
+    fn shifted_column_indices(col: usize) -> [usize; 4] {
         [
-            self.gf.add(self.gf.add(self.gf.add(self.gf.mul(14, s[0]), self.gf.mul(11, s[1])), self.gf.mul(13, s[2])), self.gf.mul(9, s[3])),
-            self.gf.add(self.gf.add(self.gf.add(self.gf.mul(9, s[0]),  self.gf.mul(14, s[1])), self.gf.mul(11, s[2])), self.gf.mul(13, s[3])),
-            self.gf.add(self.gf.add(self.gf.add(self.gf.mul(13, s[0]), self.gf.mul(9, s[1])),  self.gf.mul(14, s[2])), self.gf.mul(11, s[3])),
-            self.gf.add(self.gf.add(self.gf.add(self.gf.mul(11, s[0]), self.gf.mul(13, s[1])), self.gf.mul(9, s[2])),  self.gf.mul(14, s[3])),
+            (col % 4) * 4,
+            ((col + 3) % 4) * 4 + 1,
+            ((col + 2) % 4) * 4 + 2,
+            ((col + 1) % 4) * 4 + 3,
         ]
     }
 
-    /// Analyze a single fault pair to generate candidate sets for one column of the round-10 key.
-    ///
-    /// The DFA equation for each of the 4 affected bytes b in column C is:
-    ///   SBOX[valid_state[b] XOR k[b]] XOR SBOX[faulted_state[b] XOR k[b]] = fault_delta[b]
-    ///   where fault_delta is derived from the fault propagation through InvMixColumns.
-    ///
-    /// We exhaustively search all 256 possible values of k[b] and retain those that
-    /// satisfy the equation — producing the candidate set for byte b.
-    pub fn analyze_fault_pair(&self, fault: &FaultTrace) -> DfaColumnResult {
-        let valid_state   = self.apply_inv_final_round(&fault.valid_ciphertext);
-        let faulted_state = self.apply_inv_final_round(&fault.faulted_ciphertext);
-
-        // Compute the difference between valid and faulted states BEFORE InvSubBytes+InvShiftRows
-        // This gives us the fault delta in the round-9 output space.
-        let mut delta = [0u8; 16];
-        for i in 0..16 { delta[i] = self.gf.add(valid_state[i], faulted_state[i]); }
-
-        // The fault propagates through the MixColumns of round 9 affecting exactly one column.
-        // By applying InvMixColumns to the delta column, we reconstruct the fault's origin byte.
+    /// Analyze a single Round-9 fault pair using the Dusart-Letarte-Quisquater (DLQ) /
+    /// Piret-Quisquater joint equations and return valid Round-10 subkey 4-tuples `[k0, k1, k2, k3]`
+    /// at `shifted_column_indices(col)`.
+    fn candidate_column_tuples(&self, fault: &FaultTrace) -> (usize, Vec<[u8; 4]>) {
         let col = fault.fault_column.min(3);
-        let delta_col = [delta[col*4], delta[col*4+1], delta[col*4+2], delta[col*4+3]];
-        let fault_origin = self.inv_mix_single_column(delta_col);
+        let idxs = Self::shifted_column_indices(col);
 
-        // For each of the 4 bytes in the column, enumerate all 256 candidate key bytes.
-        let candidates: [Vec<u8>; 4] = std::array::from_fn(|b| {
-            let byte_idx = col * 4 + b;
-            let valid_ct_byte   = fault.valid_ciphertext[byte_idx];
-            let faulted_ct_byte = fault.faulted_ciphertext[byte_idx];
-            let expected_fault  = fault_origin[b];
-
-            let mut cands = Vec::new();
+        let mut by_diff: [Vec<Vec<u8>>; 4] = std::array::from_fn(|_| vec![Vec::new(); 256]);
+        for b in 0..4 {
+            let c_ok = fault.valid_ciphertext[idxs[b]];
+            let c_bad = fault.faulted_ciphertext[idxs[b]];
             for k_guess in 0u16..=255 {
                 let k = k_guess as u8;
-                // Equation: SBOX[valid XOR k] XOR SBOX[faulted XOR k] == expected_fault
-                let v_sub = AES_SBOX[(valid_ct_byte   ^ k) as usize];
-                let f_sub = AES_SBOX[(faulted_ct_byte ^ k) as usize];
-                if v_sub ^ f_sub == expected_fault {
-                    cands.push(k);
+                let diff = AES_INV_SBOX[(c_ok ^ k) as usize] ^ AES_INV_SBOX[(c_bad ^ k) as usize];
+                by_diff[b][diff as usize].push(k);
+            }
+        }
+
+        let coeff_patterns: [[u8; 4]; 4] = [
+            [2, 1, 1, 3],
+            [3, 2, 1, 1],
+            [1, 3, 2, 1],
+            [1, 1, 3, 2],
+        ];
+        let mut tuples = Vec::new();
+        for coeffs in &coeff_patterns {
+            for f in 1u8..=255 {
+                let d0 = self.gf.mul(coeffs[0], f) as usize;
+                let d1 = self.gf.mul(coeffs[1], f) as usize;
+                let d2 = self.gf.mul(coeffs[2], f) as usize;
+                let d3 = self.gf.mul(coeffs[3], f) as usize;
+                if by_diff[0][d0].is_empty()
+                    || by_diff[1][d1].is_empty()
+                    || by_diff[2][d2].is_empty()
+                    || by_diff[3][d3].is_empty()
+                {
+                    continue;
+                }
+                for &k0 in &by_diff[0][d0] {
+                    for &k1 in &by_diff[1][d1] {
+                        for &k2 in &by_diff[2][d2] {
+                            for &k3 in &by_diff[3][d3] {
+                                tuples.push([k0, k1, k2, k3]);
+                            }
+                        }
+                    }
                 }
             }
-            cands
-        });
+        }
+        tuples.sort_unstable();
+        tuples.dedup();
+        (col, tuples)
+    }
 
+    /// Analyze a single Round-9 fault pair to generate marginal key-byte candidate sets
+    /// for the 4 ciphertext positions shifted from column `col`.
+    pub fn analyze_fault_pair(&self, fault: &FaultTrace) -> DfaColumnResult {
+        let (col, tuples) = self.candidate_column_tuples(fault);
+        let mut seen = [[false; 256]; 4];
+        for t in &tuples {
+            for b in 0..4 {
+                seen[b][t[b] as usize] = true;
+            }
+        }
+        let candidates: [Vec<u8>; 4] = std::array::from_fn(|b| {
+            (0u8..=255).filter(|&k| seen[b][k as usize]).collect()
+        });
         let resolved = candidates.iter().all(|c| c.len() == 1);
         DfaColumnResult { column: col, candidates, resolved }
     }
 
-    /// Run the full multi-fault DFA attack.
-    ///
-    /// Each additional fault pair intersects with the candidate sets from prior pairs,
-    /// progressively reducing each 256-candidate set down to exactly 1 correct key byte.
-    /// Typically 2-3 fault pairs per column are sufficient to recover the full key.
+    /// Inverse AES MixColumns on a 4-byte column in GF(2^8).
+    fn inv_mix_single_column(&self, s: [u8; 4]) -> [u8; 4] {
+        [
+            self.gf.mul(14, s[0]) ^ self.gf.mul(11, s[1]) ^ self.gf.mul(13, s[2]) ^ self.gf.mul(9, s[3]),
+            self.gf.mul(9, s[0])  ^ self.gf.mul(14, s[1]) ^ self.gf.mul(11, s[2]) ^ self.gf.mul(13, s[3]),
+            self.gf.mul(13, s[0]) ^ self.gf.mul(9, s[1])  ^ self.gf.mul(14, s[2]) ^ self.gf.mul(11, s[3]),
+            self.gf.mul(11, s[0]) ^ self.gf.mul(13, s[1]) ^ self.gf.mul(9, s[2])  ^ self.gf.mul(14, s[3]),
+        ]
+    }
+
+    /// Run the full multi-fault DFA attack via joint Piret-Quisquater tuple filtering per column,
+    /// recovering K₁₀ cleanly in ~2 faults/column and inverting the AES-128 key schedule to K₀.
     pub fn run_multi_fault_attack(&self, faults: &[FaultTrace]) -> Option<SecureMaterial> {
         if faults.is_empty() { return None; }
 
-        // Initialize candidate sets to all 256 possible values for all 16 bytes
+        let mut col_faults: [Vec<&FaultTrace>; 4] = Default::default();
+        for f in faults {
+            col_faults[f.fault_column.min(3)].push(f);
+        }
+
         let mut global_candidates: [Vec<u8>; 16] = std::array::from_fn(|_| (0u8..=255).collect());
 
-        for fault in faults {
-            let result = self.analyze_fault_pair(fault);
-            let col = fault.fault_column.min(3);
+        for (col, f_list) in col_faults.iter().enumerate() {
+            if f_list.is_empty() {
+                continue;
+            }
+            let (_, mut tuples) = self.candidate_column_tuples(f_list[0]);
+            let idxs = Self::shifted_column_indices(col);
 
-            // Intersect the new candidates with the existing candidates for this column's 4 bytes
-            for (b, new_cands) in result.candidates.iter().enumerate() {
-                let byte_idx = col * 4 + b;
-                global_candidates[byte_idx].retain(|k| new_cands.contains(k));
+            for fault in f_list.iter().skip(1) {
+                tuples.retain(|&ks| {
+                    let mut diff = [0u8; 4];
+                    for b in 0..4 {
+                        let i = idxs[b];
+                        diff[b] = AES_INV_SBOX[(fault.valid_ciphertext[i] ^ ks[b]) as usize]
+                            ^ AES_INV_SBOX[(fault.faulted_ciphertext[i] ^ ks[b]) as usize];
+                    }
+                    let origin = self.inv_mix_single_column(diff);
+                    origin.iter().filter(|&&x| x != 0).count() == 1
+                });
+            }
+
+            let mut seen = [[false; 256]; 4];
+            for ks in &tuples {
+                for b in 0..4 {
+                    seen[b][ks[b] as usize] = true;
+                }
+            }
+            for b in 0..4 {
+                global_candidates[idxs[b]] = (0u8..=255).filter(|&k| seen[b][k as usize]).collect();
             }
         }
 
-        // Check if all 16 bytes have been uniquely resolved
         let fully_recovered = global_candidates.iter().all(|c| c.len() == 1);
         if fully_recovered {
-            let recovered_key: Vec<u8> = global_candidates.iter().map(|c| c[0]).collect();
+            let mut r10_key = [0u8; 16];
+            for (i, c) in global_candidates.iter().enumerate() {
+                r10_key[i] = c[0];
+            }
+            let master_key = aes128_invert_round10_key(&r10_key);
             Some(SecureMaterial::new(
-                recovered_key,
-                "dfa_multi_fault_aes128_round10_key",
+                master_key.to_vec(),
+                "dfa_multi_fault_aes128_master_key",
                 0,
             ))
         } else {
-            // Partially recovered: report how many bytes were resolved
             let resolved_count = global_candidates.iter().filter(|c| c.len() == 1).count();
             let partial_key: Vec<u8> = global_candidates.iter().map(|c| {
-                if c.len() == 1 { c[0] } else { 0xFF } // 0xFF = unresolved
+                if c.len() == 1 { c[0] } else { 0xFF }
             }).collect();
 
             if resolved_count > 0 {
                 Some(SecureMaterial::new(
                     partial_key,
-                    &format!("dfa_partial_key_{}_of_16_bytes_recovered", resolved_count),
+                    &format!("dfa_partial_round10_{}_of_16_bytes_recovered", resolved_count),
                     0,
                 ))
             } else {

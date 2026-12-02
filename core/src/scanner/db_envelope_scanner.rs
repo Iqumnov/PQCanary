@@ -68,9 +68,10 @@ impl DbEnvelopeScanner {
         }
 
         // 2. Prisma Schema (schema.prisma)
-        if filename_lower.contains("prisma") || content.contains("model ") && content.contains("@id") {
+        if filename_lower.contains("prisma") || (content.contains("model ") && content.contains("@id")) {
             let mut current_model = "Account".to_string();
-            for line in content.lines() {
+            let prisma_lines: Vec<&str> = content.lines().collect();
+            for (idx, line) in prisma_lines.iter().enumerate() {
                 let line_trim = line.trim();
                 if line_trim.starts_with("model ") {
                     let parts: Vec<&str> = line_trim.split_whitespace().collect();
@@ -78,8 +79,18 @@ impl DbEnvelopeScanner {
                         current_model = parts[1].replace('{', "").to_string();
                     }
                 } else if line_trim.contains("@encrypted") || line_trim.contains("/// @encrypted") {
-                    let parts: Vec<&str> = line_trim.split_whitespace().collect();
-                    let field_name = if !parts.is_empty() { parts[0] } else { "secret_field" };
+                    let target_line = if line_trim.starts_with("//") {
+                        prisma_lines.get(idx + 1).map(|l| l.trim()).unwrap_or("")
+                    } else {
+                        line_trim
+                    };
+                    let parts: Vec<&str> = target_line.split_whitespace().collect();
+                    let raw_field = parts.first().copied().unwrap_or("secret_field");
+                    let field_name = if raw_field.starts_with("//") || raw_field.is_empty() || !raw_field.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                        "secret_field"
+                    } else {
+                        raw_field
+                    };
                     columns.push(EncryptedColumnDefinition {
                         table_or_collection: current_model.clone(),
                         column_or_field: field_name.to_string(),
@@ -99,20 +110,24 @@ impl DbEnvelopeScanner {
             let mut current_table = "CustomerRecord".to_string();
             for line in content.lines() {
                 let line_trim = line.trim();
-                if line_trim.starts_with("class ") && line_trim.contains("(") {
+                if line_trim.starts_with('#') || line_trim.is_empty() {
+                    continue;
+                }
+                if line_trim.starts_with("class ") && line_trim.contains('(') {
                     let parts: Vec<&str> = line_trim.split('(').collect();
                     if !parts.is_empty() {
                         current_table = parts[0].replace("class ", "").trim().to_string();
                     }
                 } else if line_trim.contains("EncryptedCharField") || line_trim.contains("PGP_SYMMETRIC_ENCRYPT") || line_trim.contains("EncryptedType") {
                     let field = line_trim.split('=').next().unwrap_or("ssn_field").trim();
+                    let py_pqc = content_lower.contains("mlkem");
                     columns.push(EncryptedColumnDefinition {
                         table_or_collection: current_table.clone(),
                         column_or_field: field.to_string(),
                         orm_framework: "Python SQLAlchemy / Django ORM".to_string(),
                         dek_algorithm: "AES-128/256-CFB (pgcrypto)".to_string(),
-                        kek_wrap_algorithm: "RSA-2048 Envelope".to_string(),
-                        is_quantum_safe: false,
+                        kek_wrap_algorithm: if py_pqc { "ML-KEM-768 (FIPS 203)".to_string() } else { "RSA-2048 Envelope".to_string() },
+                        is_quantum_safe: py_pqc,
                         encryption_type: "Randomized Nonce".to_string(),
                         estimated_record_count: 250_000,
                     });

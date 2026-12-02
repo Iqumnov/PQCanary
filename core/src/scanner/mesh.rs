@@ -18,17 +18,27 @@
 //! 4. Dynamic policy hot-reloading across all active fleet mediums without restart.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::{RwLock, broadcast};
 use serde::{Serialize, Deserialize};
 use crate::scanner::orchestrator::ComprehensiveFinding;
 
+static NEXT_EVENT_SEQ: AtomicU64 = AtomicU64::new(1);
+
 fn current_epoch_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+fn current_epoch_millis() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -187,6 +197,12 @@ impl FleetMeshBus {
         GLOBAL_MESH.get_or_init(|| Arc::new(RwLock::new(FleetMeshState::default())))
     }
 
+    /// Generate a collision-free monotonic event identifier using millisecond time and sequence.
+    pub fn next_event_id(prefix: &str) -> String {
+        let seq = NEXT_EVENT_SEQ.fetch_add(1, Ordering::Relaxed);
+        format!("evt-{}-{}-{}", prefix, current_epoch_millis(), seq)
+    }
+
     /// Register or refresh heartbeat for an operational medium node
     pub async fn register_or_heartbeat(mut node: MeshNode) {
         let bus = Self::get_instance();
@@ -211,7 +227,7 @@ impl FleetMeshBus {
 
         if is_new {
             let evt = MeshEvent {
-                event_id: format!("evt-join-{}", now),
+                event_id: Self::next_event_id("join"),
                 timestamp_epoch: now,
                 source_node_id: id,
                 source_medium: node.medium,
@@ -260,29 +276,45 @@ impl FleetMeshBus {
         if event.severity == "CRITICAL" || event.severity == "HIGH" {
             if let Some(webhook_url) = webhook_url_opt {
                 let trimmed = webhook_url.trim().to_string();
-                if !trimmed.is_empty() {
-                    // SSRF prevention: ensure target is valid and not targeting internal metadata/private endpoints
-                    if crate::api::validate_network_target(&trimmed).is_ok() {
-                        let evt_clone = event.clone();
-                        tokio::spawn(async move {
-                            let client = reqwest::Client::builder()
-                                .timeout(std::time::Duration::from_secs(10))
-                                .build()
-                                .unwrap_or_else(|_| reqwest::Client::new());
-                            let payload = serde_json::json!({
-                                "text": format!("ALERT: *PQCanary {}* {}", evt_clone.severity, evt_clone.title),
-                                "event_id": evt_clone.event_id,
-                                "severity": evt_clone.severity,
-                                "medium": evt_clone.source_medium.as_str(),
-                                "details": evt_clone.details,
-                                "timestamp": evt_clone.timestamp_epoch,
-                            });
-                            let _ = client.post(&trimmed)
-                                .json(&payload)
-                                .send()
-                                .await;
+                if !trimmed.is_empty() && crate::api::validate_network_target(&trimmed).is_ok() {
+                    let evt_clone = event.clone();
+                    tokio::spawn(async move {
+                        let Ok(url) = reqwest::Url::parse(&trimmed) else {
+                            return;
+                        };
+                        let scheme = url.scheme();
+                        if scheme != "http" && scheme != "https" {
+                            return;
+                        }
+                        let Some(raw_host) = url.host_str() else {
+                            return;
+                        };
+                        let host = raw_host.trim_start_matches('[').trim_end_matches(']').to_string();
+                        let port = url.port_or_known_default().unwrap_or(if scheme == "https" { 443 } else { 80 });
+                        let Ok(addrs) = crate::api::resolve_validated_addrs(&host, port).await else {
+                            return;
+                        };
+                        let Ok(client) = reqwest::Client::builder()
+                            .timeout(std::time::Duration::from_secs(10))
+                            .redirect(reqwest::redirect::Policy::none())
+                            .resolve_to_addrs(&host, &addrs)
+                            .build()
+                        else {
+                            return;
+                        };
+                        let payload = serde_json::json!({
+                            "text": format!("ALERT: *PQCanary {}* {}", evt_clone.severity, evt_clone.title),
+                            "event_id": evt_clone.event_id,
+                            "severity": evt_clone.severity,
+                            "medium": evt_clone.source_medium.as_str(),
+                            "details": evt_clone.details,
+                            "timestamp": evt_clone.timestamp_epoch,
                         });
-                    }
+                        let _ = client.post(url)
+                            .json(&payload)
+                            .send()
+                            .await;
+                    });
                 }
             }
         }
@@ -290,32 +322,45 @@ impl FleetMeshBus {
 
     /// Save current mesh state snapshot to disk (nodes, events, and unified findings)
     pub async fn save_snapshot_to_path(path: &std::path::Path) -> Result<(), String> {
-        let bus = Self::get_instance();
-        let state = bus.read().await;
-        let serializable = serde_json::json!({
-            "nodes": state.nodes,
-            "events": state.events,
-            "unified_findings": state.unified_findings,
-            "webhook_url": state.webhook_url,
-            "saved_at_epoch": current_epoch_secs(),
-        });
-        let json_str = serde_json::to_string_pretty(&serializable)
-            .map_err(|e| format!("Serialization error: {}", e))?;
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                let _ = std::fs::create_dir_all(parent);
+        let json_str = {
+            let bus = Self::get_instance();
+            let state = bus.read().await;
+            let serializable = serde_json::json!({
+                "nodes": state.nodes,
+                "events": state.events,
+                "unified_findings": state.unified_findings,
+                "webhook_url": state.webhook_url,
+                "saved_at_epoch": current_epoch_secs(),
+            });
+            serde_json::to_string_pretty(&serializable)
+                .map_err(|e| format!("Serialization error: {}", e))?
+        };
+        let path_owned = path.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            if let Some(parent) = path_owned.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
             }
-        }
-        std::fs::write(path, json_str)
-            .map_err(|e| format!("Write error: {}", e))
+            std::fs::write(&path_owned, json_str)
+                .map_err(|e| format!("Write error: {}", e))
+        })
+        .await
+        .map_err(|e| format!("Snapshot save task failed: {}", e))?
     }
 
     /// Load mesh state snapshot from disk (restoring nodes, events, and unified findings)
     pub async fn load_snapshot_from_path(path: &std::path::Path) -> Result<usize, String> {
-        let content = std::fs::read_to_string(path)
-            .map_err(|e| format!("Read error: {}", e))?;
-        let v: serde_json::Value = serde_json::from_str(&content)
-            .map_err(|e| format!("Parse error: {}", e))?;
+        let path_owned = path.to_path_buf();
+        let v: serde_json::Value = tokio::task::spawn_blocking(move || {
+            let content = std::fs::read_to_string(&path_owned)
+                .map_err(|e| format!("Read error: {}", e))?;
+            serde_json::from_str::<serde_json::Value>(&content)
+                .map_err(|e| format!("Parse error: {}", e))
+        })
+        .await
+        .map_err(|e| format!("Snapshot load task failed: {}", e))??;
+
         let bus = Self::get_instance();
         let mut state = bus.write().await;
         let mut restored = 0;
@@ -386,7 +431,7 @@ impl FleetMeshBus {
         }
 
         let evt = MeshEvent {
-            event_id: format!("evt-sync-{}", now),
+            event_id: Self::next_event_id("sync"),
             timestamp_epoch: now,
             source_node_id: node_id.to_string(),
             source_medium: medium,
@@ -411,7 +456,9 @@ impl FleetMeshBus {
 
         for n in state.nodes.values() {
             let is_daemon = n.node_id == "node-api-daemon";
-            let is_alive = is_daemon || n.last_heartbeat_epoch >= now || now.saturating_sub(n.last_heartbeat_epoch) <= 600; // 10 min window
+            let is_alive = is_daemon
+                || (n.status != MeshNodeStatus::Offline
+                    && (n.last_heartbeat_epoch >= now || now.saturating_sub(n.last_heartbeat_epoch) <= 600));
             if is_alive {
                 online_count += 1;
                 *nodes_by_medium.entry(n.medium.as_str().to_string()).or_insert(0) += 1;

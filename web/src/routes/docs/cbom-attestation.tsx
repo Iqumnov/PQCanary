@@ -2,6 +2,7 @@ import { Title, Meta, Link } from "@solidjs/meta";
 
 export default function CbomAttestationDoc() {
   return (
+    <div style={{ "min-height": "100vh", width: "100%", background: "#0C0A09" }}>
     <main style={{ "max-width": "860px", margin: "0 auto", padding: "4rem 1.5rem", "font-family": "system-ui, -apple-system, sans-serif", color: "#F5F5F4", "line-height": "1.7" }}>
       <Title>CycloneDX 1.6 Cryptographic Bill of Materials (CBOM) &amp; Sigstore Cosign Attestation | PQCanary</Title>
       <Meta name="description" content="Generate and cryptographically attest CycloneDX 1.6 Cryptographic Bills of Materials (CBOM) using in-toto SLSA Provenance v1.0 and Sigstore Cosign DSSE envelopes." />
@@ -48,6 +49,7 @@ pqcanary cbom-attest ./cbom.json --project enterprise-core --signer user@domain.
         </pre>
       </section>
     </main>
+    </div>
   );
 }
 

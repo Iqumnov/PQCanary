@@ -4,8 +4,6 @@ use std::f64;
 /// Stored as [[ρ₀₀, ρ₀₁], [ρ₁₀, ρ₁₁]] where elements are (real, imag) pairs.
 #[derive(Debug, Clone)]
 pub struct DensityMatrix {
-    /// ρ[row][col] = (real, imaginary)
-    pub rho: [[f64; 4]; 2], // [row][col_re, col_im] — packed as [re00, im00, re01, im01; re10, im10, re11, im11]
     /// Simplified storage: [[re00, re01], [re10, re11]] for real parts, [[im00, im01], [im10, im11]] for imag
     re: [[f64; 2]; 2],
     im: [[f64; 2]; 2],
@@ -15,7 +13,6 @@ impl DensityMatrix {
     /// Create the pure state |0⟩⟨0| density matrix: ρ = [[1,0],[0,0]]
     pub fn ground_state() -> Self {
         Self {
-            rho: [[0.0; 4]; 2],
             re: [[1.0, 0.0], [0.0, 0.0]],
             im: [[0.0, 0.0], [0.0, 0.0]],
         }
@@ -24,7 +21,6 @@ impl DensityMatrix {
     /// Create the maximally mixed state ρ = I/2 = [[0.5,0],[0,0.5]]
     pub fn maximally_mixed() -> Self {
         Self {
-            rho: [[0.0; 4]; 2],
             re: [[0.5, 0.0], [0.0, 0.5]],
             im: [[0.0, 0.0], [0.0, 0.0]],
         }
@@ -33,7 +29,6 @@ impl DensityMatrix {
     /// Create the pure state |+⟩⟨+| = [[0.5,0.5],[0.5,0.5]] (Hadamard state)
     pub fn plus_state() -> Self {
         Self {
-            rho: [[0.0; 4]; 2],
             re: [[0.5, 0.5], [0.5, 0.5]],
             im: [[0.0, 0.0], [0.0, 0.0]],
         }
@@ -100,7 +95,7 @@ impl DensityMatrix {
 //
 // For a qubit in a thermal bath, the relevant jump operators are:
 //   L₁ = σ₋ = [[0,1],[0,0]] — relaxation (energy decay, rate γ₁ = 1/T1)
-//   L₂ = σ_z = [[1,0],[0,-1]] — dephasing (phase randomization, rate γ_φ = 1/T2 - 1/(2T1))
+//   L₂ = σ_z / √2 — pure dephasing (transverse decay rate contribution γ_φ = 1/T2 - 1/(2T1), giving dρ₀₁/dt = -γ_φ ρ₀₁)
 
 /// Quantum Decoherence Taint Tracker
 /// Uses the full Lindblad Master Equation to simulate environmental noise and wave-function collapse.
@@ -113,7 +108,10 @@ pub struct DecoherenceSimulator {
 
 impl DecoherenceSimulator {
     pub fn new(gamma_decay_rate: f64, gamma_dephasing: f64) -> Self {
-        Self { gamma_decay_rate, gamma_dephasing }
+        Self {
+            gamma_decay_rate: if gamma_decay_rate.is_finite() { gamma_decay_rate.max(0.0) } else { 0.0 },
+            gamma_dephasing: if gamma_dephasing.is_finite() { gamma_dephasing.max(0.0) } else { 0.0 },
+        }
     }
 
     /// Convenience constructor with standard T1/T2 relaxation times (in seconds).
@@ -137,6 +135,9 @@ impl DecoherenceSimulator {
     ///   ρ₀₁(t) = ρ₀₁(0) · e^{-(γ₁/2 + γ_φ) t}   ← T₂ decay of coherences
     ///   ρ₁₀(t) = ρ₁₀(0) · e^{-(γ₁/2 + γ_φ) t}   ← complex conjugate
     pub fn evolve(&self, rho_initial: &DensityMatrix, time_t: f64) -> DensityMatrix {
+        if !time_t.is_finite() || time_t <= 0.0 {
+            return rho_initial.clone();
+        }
         let gamma_transverse = self.gamma_decay_rate / 2.0 + self.gamma_dephasing;
 
         // Exponential decay factors
@@ -155,7 +156,6 @@ impl DecoherenceSimulator {
         let rho10_im = -rho01_im;
 
         DensityMatrix {
-            rho: [[0.0; 4]; 2],
             re: [[rho00_t, rho01_re], [rho10_re, rho11_t]],
             im: [[0.0, rho01_im], [rho10_im, 0.0]],
         }
@@ -209,11 +209,10 @@ impl DecoherenceSimulator {
         drho_re[1][0] -= 0.5 * g1 * rho.re[1][0];
         drho_im[1][0] -= 0.5 * g1 * rho.im[1][0];
 
-        // Jump operator L₂ = σ_z = [[1,0],[0,-1]] with rate γ_φ (pure dephasing)
-        // L₂ ρ L₂† = [[ρ₀₀, -ρ₀₁],[-ρ₁₀, ρ₁₁]]
-        // ½{L₂†L₂, ρ} = ½{I, ρ} = ρ (since σ_z† σ_z = I)
-        // Net: γ_φ (L₂ρL₂ - ρ) kills only the off-diagonal elements:
-        //   dρ₀₁/dt += γ_φ(-ρ₀₁ - ρ₀₁) = -2γ_φ ρ₀₁
+        // Pure dephasing jump operator L₂ = σ_z / √2 with rate γ_φ:
+        //   γ_φ (L₂ ρ L₂† - ½{L₂†L₂, ρ}) = (γ_φ / 2)(σ_z ρ σ_z - ρ)
+        // Diagonal populations are preserved, while off-diagonal coherences decay cleanly at rate γ_φ:
+        //   dρ₀₁/dt += -γ_φ ρ₀₁,  resulting in total T₂ coherence decay rate γ₁/2 + γ_φ = 1/T₂.
         let gp = self.gamma_dephasing;
         drho_re[0][1] -= gp * rho.re[0][1];
         drho_im[0][1] -= gp * rho.im[0][1];
@@ -221,7 +220,6 @@ impl DecoherenceSimulator {
         drho_im[1][0] -= gp * rho.im[1][0];
 
         DensityMatrix {
-            rho: [[0.0; 4]; 2],
             re: drho_re,
             im: drho_im,
         }
@@ -236,7 +234,7 @@ impl DecoherenceSimulator {
                 im[i][j] = a.im[i][j] + scale * b.im[i][j];
             }
         }
-        DensityMatrix { rho: [[0.0; 4]; 2], re, im }
+        DensityMatrix { re, im }
     }
 
     /// Simple T2 analytic formula — legacy API kept for backward compatibility.

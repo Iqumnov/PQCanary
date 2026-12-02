@@ -17,6 +17,13 @@
     }
   });
 
+  // Request replay of any WebCrypto calls captured at document_start before document_idle
+  try {
+    window.dispatchEvent(new CustomEvent('__PQCANARY_REQUEST_REPLAY__'));
+  } catch {
+    // Sandboxed DOM guard
+  }
+
   // Fallback: Also monitor subtle crypto directly if accessible in current world
   try {
     if (window.crypto && window.crypto.subtle) {

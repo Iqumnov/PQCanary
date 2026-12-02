@@ -37,16 +37,35 @@ impl Default for RuntimeShimConfig {
 pub struct RuntimeShimGenerator;
 
 impl RuntimeShimGenerator {
+    fn escape_c_string(s: &str) -> String {
+        let mut out = String::with_capacity(s.len());
+        for ch in s.chars() {
+            match ch {
+                '\\' => out.push_str("\\\\"),
+                '"' => out.push_str("\\\""),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\0' => {}
+                c => out.push(c),
+            }
+        }
+        out
+    }
+
     /// Generates pure, standards-compliant C source code for an LD_PRELOAD dynamic interceptor
     pub fn generate_linux_c_shim(config: &RuntimeShimConfig) -> String {
+        let safe_log_path = Self::escape_c_string(&config.log_output_path);
+        let safe_groups = Self::escape_c_string(&config.force_hybrid_group);
         let is_enforce = config.mode == ShimInterceptionMode::ActiveEnforcementAndPqcUpgrade;
         let enforce_code = if is_enforce {
             format!(
 r#"    // ENFORCEMENT: Override curves to force Hybrid Post-Quantum negotiation
     const char *pqc_curves = "{}";
-    orig_SSL_CTX_set1_groups_list(ctx, pqc_curves);
-    pqcanary_log("ENFORCE: Successfully forced PQC groups: %s\n", pqc_curves);"#,
-                config.force_hybrid_group
+    if (orig_SSL_CTX_set1_groups_list && ctx) {{
+        orig_SSL_CTX_set1_groups_list(ctx, pqc_curves);
+        pqcanary_log("ENFORCE: Successfully forced PQC groups: %s\n", pqc_curves);
+    }}"#,
+                safe_groups
             )
         } else {
             "    // Audit only mode: pass through without tampering".to_string()
@@ -98,8 +117,13 @@ static void pqcanary_log(const char *format, ...) {{
     }}
     if (log_file) {{
         time_t now = time(NULL);
+        struct tm tm_buf;
         char t_buf[64];
-        strftime(t_buf, sizeof(t_buf), "%Y-%m-%d %H:%M:%S", localtime(&now));
+        if (localtime_r(&now, &tm_buf)) {{
+            strftime(t_buf, sizeof(t_buf), "%Y-%m-%d %H:%M:%S", &tm_buf);
+        }} else {{
+            snprintf(t_buf, sizeof(t_buf), "1970-01-01 00:00:00");
+        }}
         fprintf(log_file, "[%s] [PID:%d] %s", t_buf, getpid(), buffer);
         fflush(log_file);
     }}
@@ -117,7 +141,7 @@ void pqcanary_init(void) {{
 
 // Intercept SSL_CTX_set_cipher_list
 int SSL_CTX_set_cipher_list(void *ctx, const char *str) {{
-    pqcanary_log("INTERCEPT: SSL_CTX_set_cipher_list called: '%s'\n", str);
+    pqcanary_log("INTERCEPT: SSL_CTX_set_cipher_list called: '%s'\n", str ? str : "(null)");
 {}
     if (orig_SSL_CTX_set_cipher_list) {{
         return orig_SSL_CTX_set_cipher_list(ctx, str);
@@ -127,7 +151,7 @@ int SSL_CTX_set_cipher_list(void *ctx, const char *str) {{
 
 // Intercept SSL_CTX_set1_groups_list (Curve selection)
 int SSL_CTX_set1_groups_list(void *ctx, const char *list) {{
-    pqcanary_log("INTERCEPT: SSL_CTX_set1_groups_list called: '%s'\n", list);
+    pqcanary_log("INTERCEPT: SSL_CTX_set1_groups_list called: '%s'\n", list ? list : "(null)");
     if (orig_SSL_CTX_set1_groups_list) {{
         return orig_SSL_CTX_set1_groups_list(ctx, list);
     }}
@@ -143,12 +167,13 @@ void* RSA_generate_key_ex(void *rsa, int bits, void *e, void *cb) {{
     return NULL;
 }}
 "#,
-            config.log_output_path, enforce_code
+            safe_log_path, enforce_code
         )
     }
 
     /// Generates Windows Detours C++ interception stub
     pub fn generate_windows_detour_cpp(config: &RuntimeShimConfig) -> String {
+        let safe_log_path = Self::escape_c_string(&config.log_output_path);
         format!(
 r#"// PQCanary Microsoft Detours Runtime Cryptographic Hook (pqcanary_detour.cpp)
 // Intercepts Win32 BCrypt and CAPI key generation calls in legacy Windows binaries.
@@ -200,7 +225,7 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD dwReason, LPVOID reserved) {{
     return TRUE;
 }}
 "#,
-            config.log_output_path
+            safe_log_path
         )
     }
 

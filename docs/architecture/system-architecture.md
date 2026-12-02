@@ -121,7 +121,7 @@ PQCanary incorporates a formal WebAssembly linear memory model to evaluate memor
 - Segregated allocation tracking to identify use-after-free conditions before native execution.
 
 ### Multi-Threading and Concurrency
-- **CPU-Bound Workloads**: Directory traversal, AST parsing, and pattern evaluation utilize Rayon work-stealing thread pools scaled dynamically to available physical cores (`num_cpus::get()`).
+- **CPU-Bound Workloads**: Directory traversal, AST parsing, and pattern evaluation utilize Rayon work-stealing thread pools scaled across available logical cores.
 - **I/O-Bound Workloads**: The daemon REST API, remote Git cloning, and network probing utilize the asynchronous Tokio runtime with non-blocking TCP socket polling.
 
 ---
@@ -139,4 +139,4 @@ PQCanary's codebase is designed for multi-target compilation without functional 
 | **Desktop App** | `web/src-tauri/` | Tauri v2, Rust | Native desktop application for Windows, macOS, Linux |
 | **Web Dashboard** | `web/` | SolidStart, TypeScript | Interactive compliance and visualization interface |
 | **IDE Extensions** | `extensions/` | TypeScript, Lua | Real-time diagnostics in VS Code and Neovim |
-| **Kubernetes Node** | `pqmesh/` | Rust, Docker DaemonSet | In-cluster cryptographic pod auditing daemon |
+| **Kubernetes Node** | `k8s/`, `cli/`, `core/` | Rust, Docker DaemonSet | In-cluster cryptographic pod auditing daemon |

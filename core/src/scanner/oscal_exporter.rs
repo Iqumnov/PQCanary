@@ -36,11 +36,91 @@ pub struct OscalExporter;
 impl OscalExporter {
     /// Generates structured OSCAL assessment based on cryptographic findings
     pub fn evaluate_compliance(project_name: &str, findings: &[ComprehensiveFinding]) -> OscalComplianceReport {
-        let sc8_violations = findings.iter().filter(|f| f.vulnerability_class.contains("Transit") || f.vulnerability_class.contains("TLS") || f.vulnerability_class.contains("SSH")).count();
-        let sc12_violations = findings.iter().filter(|f| f.vulnerability_class.contains("Key") || f.vulnerability_class.contains("KMS") || f.vulnerability_class.contains("Exchange")).count();
-        let sc13_violations = findings.iter().filter(|f| f.vulnerability_class.contains("RSA") || f.vulnerability_class.contains("ECC") || f.vulnerability_class.contains("Classical")).count();
-        let dora_violations = findings.iter().filter(|f| f.severity == "CRITICAL" || f.severity == "HIGH").count();
-        let pci_violations = findings.iter().filter(|f| f.vulnerability_class.contains("Cipher") || f.vulnerability_class.contains("AES128") || f.vulnerability_class.contains("DES")).count();
+        let is_actionable = |f: &&ComprehensiveFinding| -> bool {
+            let qr = f.quantum_risk.as_deref().unwrap_or("").to_ascii_uppercase();
+            let sev = f.severity.to_ascii_uppercase();
+            matches!(sev.as_str(), "CRITICAL" | "HIGH" | "MEDIUM")
+                || (qr != "SAFE" && qr != "NONE" && sev != "INFO")
+        };
+
+        let sc8_violations = findings.iter().filter(|f| {
+            if !is_actionable(f) { return false; }
+            let vc = f.vulnerability_class.to_ascii_lowercase();
+            let rule = f.rule_id.as_deref().unwrap_or("").to_ascii_lowercase();
+            vc.contains("transit")
+                || vc.contains("tls")
+                || vc.contains("ssh")
+                || vc.contains("protocol")
+                || vc.contains("middleware")
+                || rule.contains("tls")
+                || rule.contains("ssh")
+                || rule.contains("net-")
+                || rule.contains("proxy")
+                || rule.contains("k8s")
+        }).count();
+
+        let sc12_violations = findings.iter().filter(|f| {
+            if !is_actionable(f) { return false; }
+            let vc = f.vulnerability_class.to_ascii_lowercase();
+            let rule = f.rule_id.as_deref().unwrap_or("").to_ascii_lowercase();
+            vc.contains("key")
+                || vc.contains("kms")
+                || vc.contains("exchange")
+                || vc.contains("certificate")
+                || rule.contains("kex")
+                || rule.contains("ecdh")
+                || rule.contains("dh-")
+                || rule.contains("secret")
+        }).count();
+
+        let sc13_violations = findings.iter().filter(|f| {
+            if !is_actionable(f) { return false; }
+            let vc = f.vulnerability_class.to_ascii_lowercase();
+            let desc = f.description.to_ascii_lowercase();
+            let rule = f.rule_id.as_deref().unwrap_or("").to_ascii_lowercase();
+            vc.contains("asymmetric")
+                || vc.contains("rsa")
+                || vc.contains("ecc")
+                || vc.contains("classical")
+                || vc.contains("cryptograph")
+                || vc.contains("semantic ast")
+                || vc.contains("cve")
+                || desc.contains("rsa")
+                || desc.contains("ecdsa")
+                || desc.contains("ed25519")
+                || rule.contains("rsa")
+                || rule.contains("ecdsa")
+                || rule.contains("dsa")
+                || rule.contains("ecc")
+                || rule.contains("asym")
+        }).count();
+
+        let dora_violations = findings.iter().filter(|f| {
+            if !is_actionable(f) { return false; }
+            let sev = f.severity.to_ascii_uppercase();
+            sev == "CRITICAL" || sev == "HIGH"
+        }).count();
+
+        let pci_violations = findings.iter().filter(|f| {
+            if !is_actionable(f) { return false; }
+            let vc = f.vulnerability_class.to_ascii_lowercase();
+            let desc = f.description.to_ascii_lowercase();
+            let rule = f.rule_id.as_deref().unwrap_or("").to_ascii_lowercase();
+            vc.contains("symmetric")
+                || vc.contains("cipher")
+                || vc.contains("hash")
+                || desc.contains("des")
+                || desc.contains("rc4")
+                || desc.contains("md5")
+                || desc.contains("sha-1")
+                || desc.contains("aes-128")
+                || rule.contains("aes")
+                || rule.contains("des")
+                || rule.contains("rc4")
+                || rule.contains("md5")
+                || rule.contains("sha1")
+                || rule.contains("ecb")
+        }).count();
 
         let mut controls = Vec::new();
 
@@ -105,11 +185,40 @@ impl OscalExporter {
             "FAILED".to_string()
         };
 
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let epoch_days = secs / 86400;
+        let secs_of_day = secs % 86400;
+        let hh = secs_of_day / 3600;
+        let mm = (secs_of_day % 3600) / 60;
+        let ss = secs_of_day % 60;
+        let mut y = 1970u64;
+        let mut d = epoch_days;
+        #[allow(clippy::manual_is_multiple_of)]
+        let is_leap = |yr: u64| (yr % 4 == 0 && yr % 100 != 0) || yr % 400 == 0;
+        loop {
+            let diy = if is_leap(y) { 366 } else { 365 };
+            if d < diy { break; }
+            d -= diy;
+            y += 1;
+        }
+        let month_days = [31u64, if is_leap(y) { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+        let mut month = 1u64;
+        for &mdays in &month_days {
+            if d < mdays { break; }
+            d -= mdays;
+            month += 1;
+        }
+        let day = d + 1;
+        let timestamp_utc = format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", y, month, day, hh, mm, ss);
+
         OscalComplianceReport {
             project_name: project_name.to_string(),
-            generator: "PQCanary Enterprise OSCAL Exporter v0.1.0".to_string(),
+            generator: "PQCanary Enterprise OSCAL Exporter v1.0.0".to_string(),
             schema_version: "1.0.4".to_string(),
-            timestamp_utc: "2026-10-10T00:00:00Z".to_string(),
+            timestamp_utc,
             total_controls_evaluated: controls.len(),
             compliant_controls_count: compliant,
             non_compliant_controls_count: non_compliant,
@@ -118,11 +227,29 @@ impl OscalExporter {
         }
     }
 
+    fn deterministic_uuid(tag: &str, seed: &str) -> String {
+        use sha2::{Sha256, Digest};
+        let mut h = Sha256::new();
+        h.update(tag.as_bytes());
+        h.update([0u8]);
+        h.update(seed.as_bytes());
+        let d = h.finalize();
+        let mut b = [0u8; 16];
+        b.copy_from_slice(&d[0..16]);
+        b[6] = (b[6] & 0x0f) | 0x40;
+        b[8] = (b[8] & 0x3f) | 0x80;
+        format!(
+            "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+        )
+    }
+
     /// Exports conforming NIST OSCAL assessment-results JSON string
     pub fn export_oscal_json(report: &OscalComplianceReport) -> String {
+        let root_seed = format!("{}:{}", report.project_name, report.timestamp_utc);
         let oscal_structure = serde_json::json!({
             "assessment-results": {
-                "uuid": "8b51a029-7c48-4cb2-870f-155949d21d34",
+                "uuid": Self::deterministic_uuid("oscal-root", &root_seed),
                 "metadata": {
                     "title": format!("PQCanary Cryptographic Assessment - {}", report.project_name),
                     "published": report.timestamp_utc,
@@ -131,9 +258,12 @@ impl OscalExporter {
                     "oscal-version": report.schema_version,
                     "remarks": report.generator
                 },
+                "import-ap": {
+                    "href": "#pqcanary-assessment-plan"
+                },
                 "results": [
                     {
-                        "uuid": "cf9260ee-bb8e-49b8-a15d-597e74888be1",
+                        "uuid": Self::deterministic_uuid("oscal-result", &root_seed),
                         "title": "Quantum Cryptographic Readiness Evaluation",
                         "description": format!("Audited {} controls. Overall status: {}", report.total_controls_evaluated, report.overall_audit_verdict),
                         "start": report.timestamp_utc,
@@ -142,8 +272,8 @@ impl OscalExporter {
                                 {
                                     "include-controls": report.assessed_controls.iter().map(|c| {
                                         serde_json::json!({
-                                            "control-id": c.control_id,
-                                            "statement-ids": [format!("{}_smt", c.control_id)]
+                                            "control-id": c.control_id.to_ascii_lowercase(),
+                                            "statement-ids": [format!("{}_smt", c.control_id.to_ascii_lowercase())]
                                         })
                                     }).collect::<Vec<_>>()
                                 }
@@ -151,9 +281,10 @@ impl OscalExporter {
                         },
                         "findings": report.assessed_controls.iter().map(|c| {
                             serde_json::json!({
+                                "uuid": Self::deterministic_uuid("oscal-finding", &format!("{}:{}", root_seed, c.control_id)),
                                 "target": {
                                     "type": "statement-id",
-                                    "target-id": c.control_id,
+                                    "target-id": format!("{}_smt", c.control_id.to_ascii_lowercase()),
                                     "status": { "state": if c.status == "SATISFIED" { "satisfied" } else { "not-satisfied" } }
                                 },
                                 "title": c.title,
@@ -171,10 +302,11 @@ impl OscalExporter {
 
     /// Formats an audit-ready compliance matrix in Markdown
     pub fn format_markdown(report: &OscalComplianceReport) -> String {
+        let esc = |s: &str| s.replace('|', "\\|").replace(['\r', '\n', '`'], " ");
         let mut out = String::new();
         out.push_str("# Regulatory Compliance Matrix & OSCAL Assessment\n\n");
-        out.push_str(&format!("* **Target System:** {}\n", report.project_name));
-        out.push_str(&format!("* **Overall Audit Verdict:** `{}`\n", report.overall_audit_verdict));
+        out.push_str(&format!("* **Target System:** {}\n", esc(&report.project_name)));
+        out.push_str(&format!("* **Overall Audit Verdict:** `{}`\n", esc(&report.overall_audit_verdict)));
         out.push_str(&format!("* **Controls Passed:** {} / {}\n\n", report.compliant_controls_count, report.total_controls_evaluated));
 
         out.push_str("### Evaluated Framework Controls\n\n");
@@ -182,7 +314,7 @@ impl OscalExporter {
         out.push_str("| :--- | :--- | :--- | :--- | :--- | :--- |\n");
         for c in &report.assessed_controls {
             out.push_str(&format!("| `{}` | {} | {} | `{}` | {} | {} |\n",
-                c.control_id, c.framework, c.title, c.status, c.related_findings_count, c.remediation_guidance
+                esc(&c.control_id), esc(&c.framework), esc(&c.title), esc(&c.status), c.related_findings_count, esc(&c.remediation_guidance)
             ));
         }
 

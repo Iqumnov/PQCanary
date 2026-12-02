@@ -53,6 +53,7 @@ Designed for new operators and evaluators:
 ### 2. Architecture
 In-depth technical explanations of system internals:
 - [System Architecture](architecture/system-architecture.md): Concurrency model, memory isolation, pipeline orchestration, and language runtime support.
+- [Web vs. Native Feature Boundary](architecture/web-vs-native-limitations.md): Clarifies browser WASM/HTTP mode capabilities versus native CLI/desktop inspection.
 - [PQMesh Distributed Fleet Protocol](architecture/pqmesh-protocol.md): Cross-medium communication bus connecting CLI, IDE, Browser, Kubernetes, and AI agent nodes.
 - [Security and Threat Model](architecture/security-and-threat-model.md): Memory safety invariants, strict offline air-gap controls, and SSRF prevention mechanisms.
 

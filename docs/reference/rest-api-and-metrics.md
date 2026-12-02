@@ -214,41 +214,103 @@ Calculates Halstead complexity metrics and McCabe cyclomatic complexity.
 ---
 
 ### 2.10. `GET /health` and `GET /version`
-Liveness check for Kubernetes probes and metadata.
+Liveness check for Kubernetes probes and metadata. Exempt from Bearer authentication.
 
 **Health Response:**
 ```json
 {
   "status": "ok",
   "service": "pqcanary-api",
-  "version": "0.1.0"
+  "version": "1.0.0"
 }
 ```
+
+### 2.11. Complete Endpoint Inventory
+
+In addition to the examples above, `pqcanary serve` exposes the full 37-route REST surface:
+
+| Method | Path | Purpose |
+| :--- | :--- | :--- |
+| `POST` | `/scan` | Scan a validated local path, Git URL, or domain/URL |
+| `POST` | `/scan/files` | In-memory batch scan of `{ path, content }` entries |
+| `POST` | `/sarif` | Generate an OASIS SARIF 2.1.0 report for a target |
+| `POST` | `/cbom` | Generate a CycloneDX 1.6 CBOM JSON document |
+| `POST` | `/cbom/audit` | Audit a target CBOM/repo against organizational policies |
+| `POST` | `/cbom/diff` | Diff two CycloneDX 1.6 CBOM JSON documents (`CbomDiffEngine`) |
+| `POST` | `/report` | Generate a full HTML compliance report |
+| `POST` | `/baseline/compare` | Compare findings against a saved JSON baseline |
+| `POST` | `/diff` | Compute security drift between two codebase snapshots |
+| `POST` | `/concolic` | Concolic / Z3 symbolic verification on a snippet |
+| `GET` | `/thermodynamics` | Landauer-limit thermal leakage simulation |
+| `POST` | `/hott/export` | Export a Lean 4 HoTT proof artifact for an algorithm |
+| `POST` | `/patch` | Generate AST-preserving source remediation diff |
+| `POST` | `/probe` | Active TLS 1.3 ClientHello hybrid PQC probe |
+| `POST` | `/probe/ssh` | Active SSH 2.0 KEX algorithm negotiation probe |
+| `POST` | `/qramm` | Quantum Readiness & Agility Maturity Model evaluation |
+| `GET` | `/audit/host` | Inspect host OS/OpenSSL/PKCS#11 cryptographic posture |
+| `POST` | `/binary/scan` | Static ELF/PE/Mach-O S-box & OID scanner (`validate_existing_local_path`) |
+| `POST` | `/hndl/evaluate` | Harvest-Now-Decrypt-Later risk exposure calculation |
+| `GET` | `/runtime/processes` | Live running process cryptographic library audit |
+| `GET` | `/mesh/summary` | PQMesh aggregated fleet status and recent events |
+| `GET` | `/mesh/nodes` | Alias of `/mesh/summary` for active mesh nodes |
+| `POST` | `/mesh/register` | Register/heartbeat a PQMesh medium node |
+| `POST` | `/mesh/event` | Publish a `MeshEvent` to the head node bus |
+| `POST` | `/mesh/sync` | Synchronize findings into the deduplicated mesh state |
+| `POST` | `/cloud-kms/audit` | Audit IaC/KMS manifests for classical key policies |
+| `POST` | `/classify` | Classify cryptographic algorithm quantum readiness |
+| `POST` | `/cognitive` | Halstead and cyclomatic complexity analysis |
+| `GET` | `/sandbox` | WASM linear memory safety sandbox verification |
+| `POST` | `/qpu/generate` | Generate OpenQASM 2.0 Grover search circuit |
+| `POST` | `/qpu/simulate` | Simulate Grover unitary statevector probabilities |
+| `GET` | `/bio/parts` | Biocomputing / molecular crypto storage catalog |
+| `POST` | `/decoherence/simulate` | Simulate physical qubit decoherence noise channels |
+| `GET` | `/rules` | List or filter all 193 cryptographic detection rules (`"all"` wildcard supported) |
+| `GET` | `/metrics` | OpenMetrics / Prometheus telemetry exposition (unauthenticated) |
+| `GET` | `/health` | Health probe (unauthenticated) |
+| `GET` | `/version` | Service version metadata (unauthenticated) |
 
 ---
 
 ## 3. Prometheus Metrics (`GET /metrics`)
 
-The `/metrics` endpoint exports application telemetry in OpenMetrics Prometheus text format:
+The `/metrics` endpoint exports application telemetry in OpenMetrics Prometheus text format (`TelemetryMetrics::export_prometheus_format()`):
 
 ```prometheus
-# HELP pqcanary_api_requests_total Total API requests received
-# TYPE pqcanary_api_requests_total counter
-pqcanary_api_requests_total 42
-
-# HELP pqcanary_api_errors_total Total API internal errors
-# TYPE pqcanary_api_errors_total counter
-pqcanary_api_errors_total 0
-
-# HELP pqcanary_findings_total Total security findings identified
+# HELP pqcanary_ast_nodes_total Total AST nodes parsed across all files.
+# TYPE pqcanary_ast_nodes_total counter
+pqcanary_ast_nodes_total 0
+# HELP pqcanary_files_scanned_total Total source files scanned.
+# TYPE pqcanary_files_scanned_total counter
+pqcanary_files_scanned_total 1248
+# HELP pqcanary_files_skipped_total Files skipped (binary, unsupported, etc.).
+# TYPE pqcanary_files_skipped_total counter
+pqcanary_files_skipped_total 0
+# HELP pqcanary_concolic_paths_total Symbolic execution branches explored by Z3.
+# TYPE pqcanary_concolic_paths_total counter
+pqcanary_concolic_paths_total 0
+# HELP pqcanary_concolic_timeouts_total Z3 solver queries that exceeded time budget.
+# TYPE pqcanary_concolic_timeouts_total counter
+pqcanary_concolic_timeouts_total 0
+# HELP pqcanary_findings_total Security findings by severity.
 # TYPE pqcanary_findings_total counter
 pqcanary_findings_total{severity="CRITICAL"} 3
 pqcanary_findings_total{severity="HIGH"} 12
 pqcanary_findings_total{severity="MEDIUM"} 7
 pqcanary_findings_total{severity="LOW"} 4
 pqcanary_findings_total{severity="INFO"} 19
-
-# HELP pqcanary_files_scanned_total Total files processed by orchestrator
-# TYPE pqcanary_files_scanned_total counter
-pqcanary_files_scanned_total 1248
+# HELP pqcanary_heat_dissipated_joules Cumulative Landauer-limit energy simulated.
+# TYPE pqcanary_heat_dissipated_joules counter
+pqcanary_heat_dissipated_joules 0.000000e0
+# HELP pqcanary_api_requests_total REST API requests served.
+# TYPE pqcanary_api_requests_total counter
+pqcanary_api_requests_total 42
+# HELP pqcanary_api_errors_total REST API error responses.
+# TYPE pqcanary_api_errors_total counter
+pqcanary_api_errors_total 0
+# HELP pqcanary_scans_completed_total Total complete scan sessions executed.
+# TYPE pqcanary_scans_completed_total counter
+pqcanary_scans_completed_total 1
+# HELP pqcanary_scan_duration_ms_avg Average scan duration in milliseconds.
+# TYPE pqcanary_scan_duration_ms_avg gauge
+pqcanary_scan_duration_ms_avg 15
 ```

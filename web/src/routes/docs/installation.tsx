@@ -2,6 +2,7 @@ import { Title, Meta, Link } from "@solidjs/meta";
 
 export default function InstallationDoc() {
   return (
+    <div style={{ "min-height": "100vh", width: "100%", background: "#0C0A09" }}>
     <main style={{ "max-width": "860px", margin: "0 auto", padding: "4rem 1.5rem", "font-family": "system-ui, -apple-system, sans-serif", color: "#F5F5F4", "line-height": "1.7" }}>
       <Title>Installation &amp; Standalone Binaries | PQCanary Documentation</Title>
       <Meta name="description" content="Install PQCanary across Linux (glibc & Void/Alpine musl), macOS, Windows, Cargo, and Docker. Zero external dependencies required." />
@@ -33,7 +34,7 @@ export default function InstallationDoc() {
           Platform Architecture: Single Self-Contained Binary
         </h2>
         <p style={{ color: "#D6D3D1", "margin-bottom": "0.75rem", "font-size": "0.95rem" }}>
-          PQCanary follows modern developer tool architecture: <strong>all 42 security tools and services are compiled into a single, standalone executable (<code>pqcanary</code>) with zero dynamic runtime dependencies</strong>.
+          PQCanary follows modern developer tool architecture: <strong>all 54 security commands and engines are compiled into a single, standalone executable (<code>pqcanary</code>) with zero dynamic runtime dependencies</strong>.
         </p>
         <ul style={{ color: "#A8A29E", "font-size": "0.9rem", "padding-left": "1.25rem", "line-height": "1.6" }}>
           <li><strong>No Fragmented Daemons:</strong> You do not need to install or configure separate database, scanner, or web services.</li>
@@ -60,7 +61,7 @@ curl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/instal
 PQCANARY_INSTALL_DIR="$HOME/bin" PQCANARY_NO_SUDO=1 curl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/install-bin.sh | sh
 
 # Pin a specific release version
-PQCANARY_VERSION="v0.1.0" curl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/install-bin.sh | sh
+PQCANARY_VERSION="v1.0.0" curl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/install-bin.sh | sh
         </pre>
       </section>
 
@@ -99,7 +100,7 @@ makepkg -si
         </p>
         <pre style={{ background: "#141210", padding: "1.25rem", "border-radius": "10px", border: "1px solid rgba(255,255,255,0.1)", overflow: "auto", "font-family": "'JetBrains Mono', monospace", color: "#A7F3D0", "font-size": "0.9rem" }}>
 # Direct static musl binary download
-curl -LO https://github.com/Iqumnov/PQCanary/releases/download/v0.1.0/pqcanary-linux-x86_64-musl.tar.gz
+curl -LO https://github.com/Iqumnov/PQCanary/releases/download/v1.0.0/pqcanary-linux-x86_64-musl.tar.gz
 tar -xzf pqcanary-linux-x86_64-musl.tar.gz
 sudo install -m 755 pqcanary /usr/local/bin/
         </pre>
@@ -121,13 +122,15 @@ docker run --rm -v "$(pwd):/workspace" ghcr.io/iqumnov/pqcanary:latest scan /wor
       <section style={{ "margin-bottom": "3rem" }}>
         <h2 style={{ "font-size": "1.6rem", color: "#FFFFFF", "margin-bottom": "0.75rem" }}>6. Rust Cargo Package Manager</h2>
         <p style={{ color: "#D6D3D1", "margin-bottom": "1rem" }}>
-          If you have a standard Rust toolchain (1.80.0+), install directly from source:
+          If you have a standard Rust toolchain (1.88.0+), install directly from source:
         </p>
         <pre style={{ background: "#141210", padding: "1.25rem", "border-radius": "10px", border: "1px solid rgba(255,255,255,0.1)", overflow: "auto", "font-family": "'JetBrains Mono', monospace", color: "#BAE6FD", "font-size": "0.9rem" }}>
-cargo install --git https://github.com/Iqumnov/PQCanary.git pqcanary-cli --bin pqcanary --bin pqcanary-mcp
+cargo install --git https://github.com/Iqumnov/PQCanary.git pqcanary-cli
+cargo install --git https://github.com/Iqumnov/PQCanary.git pqcanary-mcp
         </pre>
       </section>
     </main>
+    </div>
   );
 }
 

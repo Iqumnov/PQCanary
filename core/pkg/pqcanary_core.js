@@ -148,7 +148,7 @@ export class WasmScanner {
     "sev": "HIGH",
     "qRisk": "Vulnerable",
     "rem": "Migrate asymmetric operations to NIST post-quantum standards: ML-KEM (FIPS 203) or ML-DSA (FIPS 204).",
-    "pattern": "\\b(RSA_PKCS1_PADDING|RSA_NO_PADDING|RSASSA-PKCS1-v1_5|RSA_generate_key|rsa\\.GenerateKey|RSA\\.generate|RSAPublicKey|RSAPrivateKey|crypto/rsa)\\b",
+    "pattern": "(?:\\b(?:RSA_PKCS1_PADDING|RSA_NO_PADDING|RSASSA-PKCS1-v1_5|RSA-OAEP|RSA_generate_key|rsa\\.GenerateKey|RSA\\.generate|RSAPublicKey|RSAPrivateKey|crypto/rsa)\\b|\\bgenerateKeyPair(?:Sync)?\\s*\\(\\s*['\"]rsa(?:-pss)?['\"])",
     "flags": "i"
   },
   {
@@ -158,7 +158,7 @@ export class WasmScanner {
     "sev": "HIGH",
     "qRisk": "Vulnerable",
     "rem": "Transition key exchange to ML-KEM (FIPS 203) and signatures to ML-DSA (FIPS 204).",
-    "pattern": "\\b(ECDSA|ECDH|secp256k1|secp256r1|secp384r1|prime256v1|P-256|P-384|P-521|crypto/ecdsa|crypto/elliptic)\\b",
+    "pattern": "(?:\\b(?:ECDSA|ECDH|secp256k1|secp256r1|secp384r1|prime256v1|P-256|P-384|P-521|crypto/ecdsa|crypto/elliptic)\\b|\\bgenerateKeyPair(?:Sync)?\\s*\\(\\s*['\"]ec['\"])",
     "flags": "i"
   },
   {
@@ -208,7 +208,7 @@ export class WasmScanner {
     "sev": "CRITICAL",
     "qRisk": "Vulnerable",
     "rem": "Replace with AES-256-GCM immediately.",
-    "pattern": "\\b(DES_ecb_encrypt|DES_cbc_encrypt|crypto/des\\b|DESCryptoServiceProvider|\"DES\"\\b|'DES'\\b)\\b",
+    "pattern": "(?:\\b(DES_ecb_encrypt|DES_cbc_encrypt|crypto/des|DESCryptoServiceProvider)\\b|\"DES\"|'DES')",
     "flags": "i"
   },
   {
@@ -288,7 +288,7 @@ export class WasmScanner {
     "sev": "INFO",
     "qRisk": "Safe",
     "rem": "Ensure 256-bit keys are used for post-quantum resistance against Grover's algorithm, and nonces are never reused.",
-    "pattern": "\\b(aes-256-gcm|aes-128-gcm|AES_GCM|Cipher\\.getInstance\\(\"AES/GCM/NoPadding\"\\))\\b",
+    "pattern": "\\b(aes-256-gcm|AES_GCM|Cipher\\.getInstance\\(\"AES/GCM/NoPadding\"\\))\\b",
     "flags": "i"
   },
   {
@@ -298,7 +298,7 @@ export class WasmScanner {
     "sev": "INFO",
     "qRisk": "Safe",
     "rem": "Post-quantum safe symmetric cipher. Ensure 96-bit nonce uniqueness per key.",
-    "pattern": "\\b(chacha20-poly1305|ChaCha20Poly1305|crypto_aead_chacha20poly1305)\\b",
+    "pattern": "\\b(?:chacha20-poly1305(?:$|[^@a-zA-Z0-9_-])|ChaCha20Poly1305\\b|crypto_aead_chacha20poly1305\\b)",
     "flags": "i"
   },
   {
@@ -908,8 +908,8 @@ export class WasmScanner {
     "sev": "MEDIUM",
     "qRisk": "Vulnerable",
     "rem": "Use standard `cryptography` library with post-quantum extensions or liboqs-python.",
-    "pattern": "\\b(pycrypto\\b|pycryptodome\\b|rsa\\b|ecdsa\\b)\\s*([=><~]|\\n)",
-    "flags": "i"
+    "pattern": "^\\s*(?:pycrypto|pycryptodome|rsa|ecdsa)\\b(?:\\[[^\\]]+\\])?\\s*(?:[=><~!]|$)",
+    "flags": "im"
   },
   {
     "id": "DEP-GO-WEAK-001",
@@ -1028,7 +1028,7 @@ export class WasmScanner {
     "sev": "HIGH",
     "qRisk": "Vulnerable",
     "rem": "Configure `ssl-protocols: 'TLSv1.2 TLSv1.3'` and enforce forward-secret ECDHE/PQC ciphers.",
-    "pattern": "nginx\\.ingress\\.kubernetes\\.io/ssl-(?:ciphers|protocols)\\s*:\\s*['\"]?[^\\n\"]*(?:RSA|DES|3DES|RC4|TLSv1(?:\\.0|\\.1)?)\\b",
+    "pattern": "nginx\\.ingress\\.kubernetes\\.io/ssl-(?:ciphers|protocols)\\s*:\\s*['\"]?[^\\n\"]*(?:(?:^|[\\s:\"'=,])(?:RSA|DES|3DES|RC4)(?:$|[\\s:\"',])|TLSv1(?:\\.[01])?(?:[^.0-9]|$))",
     "flags": "i"
   },
   {
@@ -1048,7 +1048,7 @@ export class WasmScanner {
     "sev": "HIGH",
     "qRisk": "Vulnerable",
     "rem": "Remove static RSA and 3DES/RC4 cipher suites. Configure modern AEAD ciphers with hybrid post-quantum key exchange.",
-    "pattern": "^\\s*(?:ssl_ciphers|SSLCipherSuite)\\s+[^;]*(?:RSA|DES-CBC3-SHA|3DES|RC4|DES)\\b",
+    "pattern": "^\\s*(?:ssl_ciphers|SSLCipherSuite)\\s+[^;\\n]*(?:^|[\\s:\"':])(?:RSA|DES-CBC3-SHA|3DES|RC4|DES)(?:$|[\\s:\"':;])",
     "flags": "m"
   },
   {
@@ -1058,7 +1058,7 @@ export class WasmScanner {
     "sev": "HIGH",
     "qRisk": "Vulnerable",
     "rem": "Update configuration to allow only TLSv1.2 and TLSv1.3 (e.g. `ssl_protocols TLSv1.2 TLSv1.3;`).",
-    "pattern": "^\\s*(?:ssl_protocols|SSLProtocol|proxy_ssl_protocols)\\s+[^;]*(?:TLSv1(?:\\.0|\\.1)?(?:$|[^0-9.]))",
+    "pattern": "^\\s*(?:ssl_protocols|SSLProtocol|proxy_ssl_protocols)\\s+[^;\\n]*(?:^|[\\s:\"'+])(?:TLSv1(?:\\.[01])?)(?:$|[\\s;\"'])",
     "flags": "m"
   },
   {
@@ -1118,7 +1118,7 @@ export class WasmScanner {
     "sev": "HIGH",
     "qRisk": "Vulnerable",
     "rem": "Ensure `jdk.tls.disabledAlgorithms` disables SSLv3, TLSv1, TLSv1.1, RC4, DES, MD5withRSA, and DH keySize < 2048.",
-    "pattern": "jdk\\.(?:tls|certpath)\\.disabledAlgorithms\\s*=\\s*[^;\\n]*\\b(?:TLSv1(?:\\.0|\\.1)?|MD5|RC4)\\b",
+    "pattern": "jdk\\.(?:tls|certpath)\\.disabledAlgorithms\\s*=\\s*[^;\\n]*(?:TLSv1(?:\\.[01])?(?:[^.0-9]|$)|\\bMD5\\b|\\bRC4\\b)",
     "flags": "i"
   },
   {
@@ -1184,11 +1184,11 @@ export class WasmScanner {
   {
     "id": "PQC-KEY-PKCS8-001",
     "cat": "Certificates & Keys",
-    "desc": "PKCS#8 private key structure detected.",
-    "sev": "HIGH",
-    "qRisk": "Unknown",
+    "desc": "Encrypted PKCS#8 private key block detected.",
+    "sev": "MEDIUM",
+    "qRisk": "Partial",
     "rem": "Verify underlying algorithm is post-quantum safe or hybrid. Ensure encryption at rest.",
-    "pattern": "-----BEGIN (?:ENCRYPTED )?PRIVATE KEY-----",
+    "pattern": "-----BEGIN ENCRYPTED PRIVATE KEY-----",
     "flags": ""
   },
   {
@@ -1366,9 +1366,9 @@ export class WasmScanner {
     "cat": "Real-World Cryptographic CVEs",
     "desc": "Secret-dependent integer division in ML-KEM/Kyber reference decapsulation leaking private key bits (CVE-2024-56145/CVE-2024-56146).",
     "sev": "CRITICAL",
-    "qRisk": "Safe",
+    "qRisk": "Vulnerable",
     "rem": "Upgrade ML-KEM / Kyber implementations to patched constant-time releases (e.g. liboqs >= 0.9.2, PQClean >= Jan 2024, or FIPS 203 compliant constant-time code).",
-    "pattern": "(?:\\bkyberslash\\b|poly_frommsg\\s*\\([^)]*\\/|\\bliboqs\\s*<\\s*0\\.9\\.2|\\bpqclean_kyber.*division\\b)",
+    "pattern": "(?:\\bkyberslash\\b|poly_frommsg\\s*\\([^)]*[^*\\/]\\s*\\/(?:[^*]|$)|\\bliboqs\\s*<\\s*0\\.9\\.2|\\bpqclean_kyber.*division\\b)",
     "flags": "i"
   },
   {
@@ -1546,7 +1546,7 @@ export class WasmScanner {
     "cat": "Quantum Vulnerability Research",
     "desc": "Native hardware floating-point operations in Falcon lattice sampler leaking secret polynomial coefficients via microarchitectural timing differences.",
     "sev": "HIGH",
-    "qRisk": "Safe",
+    "qRisk": "Vulnerable",
     "rem": "Use Karney constant-time emulation or constant-time fixed-point integer arithmetic for Falcon / FN-DSA (NIST FIPS 206) signature generation.",
     "pattern": "\\b(falcon_vrfy_float|falcon_inner_fft|fpr_mul|fpr_add|fpr_norm)\\b",
     "flags": "i"
@@ -1596,7 +1596,7 @@ export class WasmScanner {
     "cat": "Bleeding-Edge Cryptographic Research",
     "desc": "Explicit rejection on invalid ciphertext during ML-KEM/Kyber decapsulation creates a 1-bit chosen-ciphertext oracle leaking secret lattice vectors.",
     "sev": "HIGH",
-    "qRisk": "Safe",
+    "qRisk": "Vulnerable",
     "rem": "Enforce implicit rejection per NIST FIPS 203 Section 7: return pseudorandom key K = SHAKE256(z || c) when re-encryption check c != c' fails.",
     "pattern": "(?:throw\\s+new\\s+.*DecapsulationException|return\\s+Err\\(.*DecapFailed|if\\s*\\(c\\s*!=\\s*c_prime\\)\\s*return\\s*false)",
     "flags": "i"
@@ -1964,6 +1964,18 @@ export class WasmScanner {
 ];
       WasmScanner._compiledPatterns = RAW_PATTERNS.map(p => {
         try {
+          let pattern = p.pattern;
+          const flagSet = new Set((p.flags || '').split('').filter(f => f === 'i' || f === 'm' || f === 's'));
+          const inlineFlagMatch = pattern.match(/^\(\?([imsx-]+)\)/);
+          if (inlineFlagMatch) {
+            const spec = inlineFlagMatch[1];
+            pattern = pattern.slice(inlineFlagMatch[0].length);
+            let enable = true;
+            for (const ch of spec) {
+              if (ch === '-') { enable = false; continue; }
+              if ((ch === 'i' || ch === 'm' || ch === 's') && enable) flagSet.add(ch);
+            }
+          }
           return {
             id: p.id,
             category: p.cat,
@@ -1971,7 +1983,7 @@ export class WasmScanner {
             sev: p.sev,
             qRisk: p.qRisk,
             rem: p.rem,
-            regex: new RegExp(p.pattern, p.flags)
+            regex: new RegExp(pattern, Array.from(flagSet).join(''))
           };
         } catch (e) {
           return null;
@@ -1980,7 +1992,7 @@ export class WasmScanner {
     }
     const patterns = WasmScanner._compiledPatterns;
 
-    const lines = sourceCode.split('\n');
+    const lines = sourceCode.split(/\r?\n/);
     const findings = [];
 
     // Parse inline suppressions: // pqcanary:ignore [ID]
@@ -1989,7 +2001,7 @@ export class WasmScanner {
       const line = lines[i];
       const match = line.match(/(?:\/\/|#|\/\*)\s*(?:pqcanary|cryptoscan):ignore(?:-next-line)?\s*([A-Za-z0-9-_]*)/i);
       if (match) {
-        const targetLine = line.includes("next-line") ? i + 2 : i + 1;
+        const targetLine = /next-line/i.test(line) ? i + 2 : i + 1;
         const ruleId = match[1] ? match[1].trim() : "*";
         if (!suppressions.has(targetLine)) suppressions.set(targetLine, []);
         suppressions.get(targetLine).push(ruleId);
@@ -2021,7 +2033,7 @@ export class WasmScanner {
             line_number: lineNum,
             remediation: pat.rem,
             rule_id: pat.id,
-            quantum_risk: pat.qRisk,
+            quantum_risk: String(pat.qRisk || "UNKNOWN").toUpperCase(),
             confidence: "HIGH",
             snippet: snippet,
             column_number: 1,
@@ -2086,8 +2098,8 @@ export class WasmScanner {
           tool: {
             driver: {
               name: "PQCanary",
-              version: "0.1.0",
-              informationUri: "https://github.com/pqcanary/pqcanary",
+              version: "1.0.0",
+              informationUri: "https://github.com/Iqumnov/PQCanary",
               rules: rules
             }
           },
@@ -2134,32 +2146,58 @@ export class WasmScanner {
           type: "application"
         }
       },
-      components: findings.map(f => ({
-        type: "cryptographic-asset",
-        name: f.vulnerability_class,
-        version: "1.0",
-        description: f.description,
-        cryptoProperties: {
-          assetType: "algorithm",
-          algorithmProperties: {
-            variant: f.rule_id || "CLASSICAL",
-            quantumSecurityLevel: f.quantum_risk === "SAFE" ? 5 : (f.quantum_risk === "HYBRID" ? 3 : 0)
+      components: findings.map(f => {
+        const qr = String(f.quantum_risk || "").toUpperCase();
+        const sev = String(f.severity || "").toUpperCase();
+        const isActionableFlaw = sev === "CRITICAL" || sev === "HIGH" || sev === "MEDIUM";
+        const qRefinement = isActionableFlaw
+          ? (qr === "VULNERABLE" ? "quantum-vulnerable" : "classically-broken")
+          : qr === "SAFE"
+            ? "post-quantum-safe"
+            : qr === "HYBRID"
+              ? "hybrid-transition"
+              : "quantum-vulnerable";
+        const qLevel = isActionableFlaw ? 0 : (qr === "SAFE" ? 5 : (qr === "HYBRID" ? 3 : 0));
+        return {
+          type: "cryptographic-asset",
+          name: f.vulnerability_class,
+          version: "1.0",
+          description: f.description,
+          evidence: {
+            occurrences: [{ location: f.file_path, line: f.line_number || 1 }]
+          },
+          cryptoProperties: {
+            assetType: "algorithm",
+            algorithmProperties: {
+              variant: f.rule_id || "CLASSICAL",
+              quantumRefinement: qRefinement,
+              nistQuantumSecurityLevel: qLevel,
+              quantumSecurityLevel: qLevel
+            }
           }
-        }
-      }))
+        };
+      })
     }, null, 2);
   }
 
   static compute_cfg(sourceCode) {
-    const lines = sourceCode.split('\n');
+    const lines = sourceCode.split(/\r?\n/);
     let decisions = 0;
-    const decisionKeywords = ['if', 'else if', 'for', 'while', 'catch', 'case', '&&', '||', '?', 'match'];
 
-    for (const line of lines) {
-      for (const kw of decisionKeywords) {
-        const regex = new RegExp(`\\b${kw.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&')}\\b`);
-        if (regex.test(line)) decisions++;
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('//') || line.startsWith('#') || line.startsWith('/*') || line.startsWith('*')) {
+        continue;
       }
+      const kwMatches = line.match(/\b(if|for|while|catch|case|match)\b/g);
+      if (kwMatches) decisions += kwMatches.length;
+
+      const logicMatches = line.match(/&&|\|\|/g);
+      if (logicMatches) decisions += logicMatches.length;
+
+      // Ternary operator '?' excluding optional chaining '?.' and nullish coalescing '??'
+      const ternaryMatches = line.match(/(?<!\?)\?(?![.?])/g);
+      if (ternaryMatches) decisions += ternaryMatches.length;
     }
 
     // Exact McCabe formula for CFG: M = E - N + 2P
@@ -2228,13 +2266,31 @@ export class WasmScanner {
 
   static classify_algorithm(algorithm) {
     const clean = algorithm.trim().toLowerCase();
-    if (clean.includes("kyber") || clean.includes("ml-kem") || clean.includes("dilithium") || clean.includes("ml-dsa") || clean.includes("sphincs") || clean.includes("slh-dsa") || clean.includes("falcon") || clean.includes("fn-dsa")) {
+    const compact = clean.replace(/[^a-z0-9]/g, "");
+    if (
+      clean.includes("kyber") || clean.includes("ml-kem") || compact.includes("mlkem") ||
+      clean.includes("dilithium") || clean.includes("ml-dsa") || compact.includes("mldsa") ||
+      clean.includes("sphincs") || clean.includes("slh-dsa") || compact.includes("slhdsa") ||
+      clean.includes("falcon") || clean.includes("fn-dsa") || compact.includes("fndsa")
+    ) {
       return JSON.stringify({
         algorithm,
         is_safe: true,
-        message: `${algorithm} is NIST Post-Quantum Standardized (FIPS 203/204/205). Resistant to Shor's and Grover's quantum algorithms.`
+        message: `${algorithm} is NIST Post-Quantum Standardized (FIPS 203/204/205/206). Resistant to Shor's and Grover's quantum algorithms.`
       });
-    } else if (clean.includes("aes-256") || clean.includes("sha-384") || clean.includes("sha-512") || clean.includes("sha3-256") || clean.includes("chacha20")) {
+    } else if (
+      clean.includes("xmss") || compact.includes("lms") || compact.includes("hsslms")
+    ) {
+      return JSON.stringify({
+        algorithm,
+        is_safe: true,
+        message: `${algorithm} is a stateful hash-based signature scheme (NIST SP 800-208). Quantum-resistant when one-time state counters are strictly synchronized.`
+      });
+    } else if (
+      compact.includes("aes256") || compact.includes("sha384") || compact.includes("sha512") ||
+      compact.includes("sha3256") || compact.includes("sha3384") || compact.includes("sha3512") ||
+      compact.includes("shake256") || clean.includes("chacha20")
+    ) {
       return JSON.stringify({
         algorithm,
         is_safe: true,

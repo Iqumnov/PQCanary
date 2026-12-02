@@ -78,7 +78,7 @@ The core engine is implemented in memory-safe Rust with strict safety guarantees
 - **Turnkey CI/CD Ecosystem Packaging**: Official GitHub Composite Action (`.github/actions/pqcanary-action/action.yml`) and GitLab CI component template with automated SARIF upload to GitHub Code Scanning.
 - **Automated Semantic Code Remediation**: Replaces deprecated and classical algorithms (MD5, SHA-1, DES, RC4, ECB mode, insecure PRNG) with post-quantum compliant alternatives and generates unified diffs.
 - **Standardized Enterprise Reporting**: Natively exports CycloneDX 1.6 Cryptographic Bill of Materials (CBOM), OASIS SARIF 2.1.0 for GitHub Code Scanning, standalone HTML dashboards, RFC 4180 CSV, and Markdown.
-- **Model Context Protocol (MCP)**: Native stdio JSON-RPC 2.0 server exposing 57 tools enabling autonomous AI coding agents (Claude, Cursor, Gemini) to invoke all security engines directly.
+- **Model Context Protocol (MCP)**: Native stdio JSON-RPC 2.0 server exposing 58 tools enabling autonomous AI coding agents (Claude, Cursor, Gemini) to invoke all security engines directly.
 
 ---
 
@@ -94,6 +94,7 @@ docs/
 |   `-- quickstart.md                 # 5-minute initial audit and report generation
 |-- architecture/
 |   |-- system-architecture.md        # Concurrency model, memory isolation, pipeline
+|   |-- web-vs-native-limitations.md  # Web (WASM/Cloudflare) vs Native CLI boundary
 |   |-- pqmesh-protocol.md            # Cross-medium fleet synchronization bus
 |   `-- security-and-threat-model.md  # Air-gap guarantees, SSRF defense, memory safety
 |-- engines/
@@ -160,7 +161,7 @@ pqcanary cbom . --output cbom.json
 pqcanary scan . --baseline baseline.json --fail-on-new
 ```
 
-### 3. Active Network Probe
+### 4. Active Network Probe
 
 ```bash
 # Probe a remote endpoint for Post-Quantum TLS 1.3 (ML-KEM-768)
@@ -170,7 +171,7 @@ pqcanary probe cloudflare.com:443
 pqcanary probe-ssh github.com:22
 ```
 
-### 4. Automated Code Patching
+### 5. Automated Code Patching
 
 ```bash
 # Preview semantic remediation diff
@@ -180,21 +181,21 @@ pqcanary patch ./src/crypto.js --dry-run
 pqcanary patch ./src/crypto.js
 ```
 
-### 5. Semantic CBOM Drift & Downgrade Prevention
+### 6. Semantic CBOM Drift & Downgrade Prevention
 
 ```bash
 # Compare consecutive CBOM releases and block CI on quantum downgrades
 pqcanary diff baseline-cbom.json current-cbom.json --fail-on-downgrade
 ```
 
-### 6. PQC Network MTU & Packet Fragmentation Analysis
+### 7. PQC Network MTU & Packet Fragmentation Analysis
 
 ```bash
 # Analyze wire overhead, middlebox drops, and packet segmentation
-pqcanary mtu --algorithm ML-DSA-87 --mtu 1500
+pqcanary mtu ML-DSA-87 --mtu 1500
 ```
 
-### 7. Cryptographic Agility & Migration Roadmap
+### 8. Cryptographic Agility & Migration Roadmap
 
 ```bash
 # Audit NIST SP 800-227 cryptographic agility score
@@ -204,7 +205,7 @@ pqcanary agility ./src
 pqcanary roadmap ./src
 ```
 
-### 8. Shift-Left Git Pre-Commit Hook
+### 9. Shift-Left Git Pre-Commit Hook
 
 ```bash
 # Install sub-15ms incremental pre-commit hook into active git repository
@@ -318,7 +319,7 @@ PQCanary — комплексная корпоративная система д
 - **Быстрый Git Pre-Commit Hook**: Локальный инкрементальный аудит подготовленных файлов (`git diff --cached`) со временем отклика менее 15 мс.
 - **Пассивный перехватчик TLS через eBPF в ядре Linux**: Фильтрация пакетов Traffic Control (TC) для валидации X25519MLKEM768 в пакетах ClientHello/ServerHello без терминации сессий.
 - **Аудит физических HSM по протоколам PKCS#11 и KMIP**: Проверка аппаратных модулей безопасности (Thales Luna, Entrust nShield, AWS CloudHSM, YubiKey 5) на поддержку механизмов FIPS 203/204.
-- **Интеграция с Model Context Protocol (MCP)**: Встроенный сервер stdio JSON-RPC 2.0 с 57 инструментами для автономных ИИ-агентов (Claude, Cursor, Gemini).
+- **Интеграция с Model Context Protocol (MCP)**: Встроенный сервер stdio JSON-RPC 2.0 с 58 инструментами для автономных ИИ-агентов (Claude, Cursor, Gemini).
 
 ---
 

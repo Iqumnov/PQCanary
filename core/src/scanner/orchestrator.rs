@@ -2,8 +2,11 @@ use std::fs;
 use serde::{Serialize, Deserialize};
 
 // Engine imports
+#[cfg(not(target_arch = "wasm32"))]
 use crate::scanner::walker::MonorepoWalker;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::scanner::tree_sitter::CoreAstEngine;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::scanner::concolic::{ConcolicOrchestrator, ConcolicConfig, FindingSeverity};
 use crate::scanner::ffi_traceability::FfiTracker;
 use crate::scanner::leakage_resiliency::LeakageResiliencyScanner;
@@ -95,7 +98,9 @@ impl Default for ComprehensiveFinding {
 /// Links the parallel AST scanner with the deep mathematical and physical engines
 /// (Concolic, FFI Taint, DPA Resiliency, Wasm Sandbox, HoTT, Thermodynamics).
 pub struct MasterOrchestrator {
+    #[cfg(not(target_arch = "wasm32"))]
     walker: MonorepoWalker,
+    #[cfg(not(target_arch = "wasm32"))]
     ast_engine: CoreAstEngine,
     ffi_tracker: FfiTracker,
     leakage_scanner: LeakageResiliencyScanner,
@@ -108,9 +113,11 @@ pub struct MasterOrchestrator {
 pub type ScanProgressCallback<'a> = &'a dyn Fn(usize, usize, &str);
 
 impl MasterOrchestrator {
-    pub fn new(target_dir: &str) -> Self {
+    pub fn new(#[cfg_attr(target_arch = "wasm32", allow(unused_variables))] target_dir: &str) -> Self {
         Self {
+            #[cfg(not(target_arch = "wasm32"))]
             walker: MonorepoWalker::new(target_dir),
+            #[cfg(not(target_arch = "wasm32"))]
             ast_engine: CoreAstEngine::new(),
             ffi_tracker: FfiTracker::new(),
             leakage_scanner: LeakageResiliencyScanner::new(),
@@ -134,7 +141,10 @@ impl MasterOrchestrator {
         metrics.begin_scan();
 
         // 1. File Traversal
+        #[cfg(not(target_arch = "wasm32"))]
         let file_paths = self.walker.collect_files();
+        #[cfg(target_arch = "wasm32")]
+        let file_paths: Vec<std::path::PathBuf> = Vec::new();
         let total_files = file_paths.len();
 
         let mut total_loaded_bytes: u64 = 0;
@@ -178,31 +188,40 @@ impl MasterOrchestrator {
             .collect();
 
         // Feed all file contents into the Merkle tree for build fingerprinting
-        for (_, content) in &file_data {
-            build_verifier.insert_source_file(content);
+        let mut sorted_files: Vec<(&std::path::Path, &str)> = file_data
+            .iter()
+            .map(|(p, c)| (AsRef::<std::path::Path>::as_ref(p), c.as_str()))
+            .collect();
+        sorted_files.sort_by_key(|(a, _)| *a);
+        for (path, content) in sorted_files {
+            build_verifier
+                .insert_named_source_file(&path.to_string_lossy().replace('\\', "/"), content);
         }
         metrics.files_scanned = file_data.len() as u64;
 
         // 2. Base AST & 193+ Pattern Scan (Parallel)
-        let ast_input: Vec<_> = file_data.iter().map(|(p, c)| (*p, c.as_str())).collect();
-        let ast_findings = self.ast_engine.scan_monorepo(ast_input);
-        all_findings.reserve(ast_findings.len());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let ast_input: Vec<_> = file_data.iter().map(|(p, c)| (*p, c.as_str())).collect();
+            let ast_findings = self.ast_engine.scan_monorepo(ast_input);
+            all_findings.reserve(ast_findings.len());
 
-        for finding in ast_findings {
-            all_findings.push(ComprehensiveFinding {
-                file_path: finding.file_path,
-                vulnerability_class: finding.category,
-                description: finding.description,
-                severity: finding.severity,
-                line_number: finding.line_number,
-                remediation: finding.remediation,
-                rule_id: Some(finding.rule_id),
-                quantum_risk: Some(finding.quantum_risk),
-                confidence: Some(finding.confidence),
-                snippet: Some(finding.snippet),
-                column_number: Some(finding.column_number),
-                fingerprint: Some(finding.fingerprint),
-            });
+            for finding in ast_findings {
+                all_findings.push(ComprehensiveFinding {
+                    file_path: finding.file_path,
+                    vulnerability_class: finding.category,
+                    description: finding.description,
+                    severity: finding.severity,
+                    line_number: finding.line_number,
+                    remediation: finding.remediation,
+                    rule_id: Some(finding.rule_id),
+                    quantum_risk: Some(finding.quantum_risk),
+                    confidence: Some(finding.confidence),
+                    snippet: Some(finding.snippet),
+                    column_number: Some(finding.column_number),
+                    fingerprint: Some(finding.fingerprint),
+                });
+            }
         }
 
         // 3. Deep Engine Execution (Parallel per file for stateful analysis)
@@ -234,7 +253,7 @@ impl MasterOrchestrator {
                 match pattern.pattern_type {
                     crate::scanner::ffi_traceability::NApiPatternType::MissingZeroizeBeforeFree => {
                         let desc = format!("Missing zeroize for '{}' before deallocation across FFI boundary.", pattern.variable_name);
-                        let fp = compute_finding_fingerprint(&path_str, "PQC-FFI-ZEROIZE", &desc);
+                        let fp = compute_finding_fingerprint(&path_str, "PQC-FFI-ZEROIZE-001", &desc);
                         local_findings.push(ComprehensiveFinding {
                             file_path: path_str.clone(),
                             vulnerability_class: "Memory Safety (FFI)".to_string(),
@@ -252,7 +271,7 @@ impl MasterOrchestrator {
                     }
                     crate::scanner::ffi_traceability::NApiPatternType::UnsecureOpenSslContext => {
                         let desc = format!("OpenSSL key context '{}' freed without secure memory wipe.", pattern.variable_name);
-                        let fp = compute_finding_fingerprint(&path_str, "PQC-FFI-OPENSSL", &desc);
+                        let fp = compute_finding_fingerprint(&path_str, "PQC-FFI-OPENSSL-002", &desc);
                         local_findings.push(ComprehensiveFinding {
                             file_path: path_str.clone(),
                             vulnerability_class: "Memory Safety (FFI)".to_string(),
@@ -272,55 +291,63 @@ impl MasterOrchestrator {
                 }
             }
 
-            // B. DPA Leakage Resiliency Scan
-            let leakage_findings = self.leakage_scanner.scan_source(content, &path_str);
-            for leak in leakage_findings {
-                let desc = format!("Leakage found in '{}': {:?}", leak.variable, leak.finding_type);
-                let fp = compute_finding_fingerprint(&path_str, "PQC-DPA-LEAK", &desc);
-                local_findings.push(ComprehensiveFinding {
-                    file_path: path_str.clone(),
-                    vulnerability_class: "Physical Side-Channel (DPA)".to_string(),
-                    description: desc,
-                    severity: format!("{:?}", leak.severity).to_uppercase(),
-                    line_number: leak.line_number,
-                    remediation: leak.recommendation,
-                    rule_id: Some("PQC-DPA-SCA-001".to_string()),
-                    quantum_risk: Some("PARTIAL".to_string()),
-                    confidence: Some("HIGH".to_string()),
-                    snippet: None,
-                    column_number: Some(1),
-                    fingerprint: Some(fp),
-                });
-            }
+            let file_ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+            let is_source_code = matches!(
+                file_ext.as_str(),
+                "rs" | "c" | "cc" | "cpp" | "h" | "hpp" | "py" | "js" | "jsx" | "ts" | "tsx" | "go" | "java" | "cs" | "php" | "rb" | "swift"
+            );
 
-            // C. Cognitive Security Metrics (CFG Cyclomatic & Halstead)
-            let metrics = self.cognitive_analyzer.analyze_halstead(content);
-            let cyclomatic = self.cognitive_analyzer.compute_cyclomatic_complexity(content);
+            // B. DPA Leakage Resiliency Scan (source code only)
+            if is_source_code {
+                let leakage_findings = self.leakage_scanner.scan_source(content, &path_str);
+                for leak in leakage_findings {
+                    let desc = format!("Leakage found in '{}': {:?}", leak.variable, leak.finding_type);
+                    let fp = compute_finding_fingerprint(&path_str, "PQC-DPA-SCA-001", &desc);
+                    local_findings.push(ComprehensiveFinding {
+                        file_path: path_str.clone(),
+                        vulnerability_class: "Physical Side-Channel (DPA)".to_string(),
+                        description: desc,
+                        severity: format!("{:?}", leak.severity).to_uppercase(),
+                        line_number: leak.line_number,
+                        remediation: leak.recommendation,
+                        rule_id: Some("PQC-DPA-SCA-001".to_string()),
+                        quantum_risk: Some("PARTIAL".to_string()),
+                        confidence: Some("HIGH".to_string()),
+                        snippet: None,
+                        column_number: Some(1),
+                        fingerprint: Some(fp),
+                    });
+                }
 
-            // Feed into Neuromorphic Engine (SNN)
-            let mut snn = crate::omega::neuromorphic::SnnCompiler::new(0.1);
-            let _neuron_idx = snn.add_neuron();
+                // C. Cognitive Security Metrics (CFG Cyclomatic & Halstead)
+                let metrics = self.cognitive_analyzer.analyze_halstead(content);
+                let cyclomatic = self.cognitive_analyzer.compute_cyclomatic_complexity(content);
 
-            let injection_current = (metrics.difficulty() * 0.02) + (cyclomatic as f64 * 0.1);
-            let (_, stats) = snn.simulate(100, &[injection_current]);
+                // Feed into Neuromorphic Engine (SNN)
+                let mut snn = crate::omega::neuromorphic::SnnCompiler::new(0.1);
+                let _neuron_idx = snn.add_neuron();
 
-            if stats.total_spikes > 0 {
-                let desc = format!("SNN simulation spiked due to extreme unmaintainability (Halstead={:.1}, Cyclomatic={}, Spikes={})", metrics.difficulty(), cyclomatic, stats.total_spikes);
-                let fp = compute_finding_fingerprint(&path_str, "PQC-SNN-COMPLEXITY", &desc);
-                local_findings.push(ComprehensiveFinding {
-                    file_path: path_str.clone(),
-                    vulnerability_class: "Neuromorphic Cognitive Load".to_string(),
-                    description: desc,
-                    severity: "HIGH".to_string(),
-                    line_number: 1,
-                    remediation: "Refactor logic to reduce branch complexity and decouple responsibilities.".to_string(),
-                    rule_id: Some("PQC-SNN-COMPLEXITY-001".to_string()),
-                    quantum_risk: Some("SAFE".to_string()),
-                    confidence: Some("HIGH".to_string()),
-                    snippet: None,
-                    column_number: Some(1),
-                    fingerprint: Some(fp),
-                });
+                let injection_current = (metrics.difficulty() * 0.02) + (cyclomatic as f64 * 0.1);
+                let (_, stats) = snn.simulate(100, &[injection_current]);
+
+                if stats.total_spikes > 0 {
+                    let desc = format!("SNN simulation spiked due to extreme unmaintainability (Halstead={:.1}, Cyclomatic={}, Spikes={})", metrics.difficulty(), cyclomatic, stats.total_spikes);
+                    let fp = compute_finding_fingerprint(&path_str, "PQC-SNN-COMPLEXITY-001", &desc);
+                    local_findings.push(ComprehensiveFinding {
+                        file_path: path_str.clone(),
+                        vulnerability_class: "Neuromorphic Cognitive Load".to_string(),
+                        description: desc,
+                        severity: "HIGH".to_string(),
+                        line_number: 1,
+                        remediation: "Refactor logic to reduce branch complexity and decouple responsibilities.".to_string(),
+                        rule_id: Some("PQC-SNN-COMPLEXITY-001".to_string()),
+                        quantum_risk: Some("SAFE".to_string()),
+                        confidence: Some("HIGH".to_string()),
+                        snippet: None,
+                        column_number: Some(1),
+                        fingerprint: Some(fp),
+                    });
+                }
             }
 
             // D. Auto-Remediation Check (Semantic Patcher)
@@ -328,7 +355,7 @@ impl MasterOrchestrator {
             let patch_result = patcher.patch_file(&path_str, content);
             if patch_result.is_changed() {
                 let desc = format!("Auto-patch available: {}", patch_result.rules_applied.join(", "));
-                let fp = compute_finding_fingerprint(&path_str, "PQC-AUTO-PATCH", &desc);
+                let fp = compute_finding_fingerprint(&path_str, "PQC-AUTO-PATCH-001", &desc);
                 local_findings.push(ComprehensiveFinding {
                     file_path: path_str.clone(),
                     vulnerability_class: "Remediation Available".to_string(),
@@ -353,32 +380,34 @@ impl MasterOrchestrator {
             let cert_findings = crate::scanner::certificate_scanner::CertificateScanner::scan_certificate_file(path, content, None);
             local_findings.extend(cert_findings);
 
-            // G. Thermodynamic Side-Channel Risk (Landauer's Limit analysis)
-            let line_count = content.lines().count();
-            let estimated_gates = (line_count * 10).max(100);
-            let estimated_irreversible = estimated_gates * 4 / 10;
-            let thermo_report = self.thermo_analyzer.simulate_landauer_limit(estimated_gates, estimated_irreversible);
-            if thermo_report.thermal_side_channel_risk {
-                let desc = format!(
-                    "Landauer thermal analysis: {:.3} fJ dissipation ({:.0}% irreversible ops). Heat exceeds 1 fJ threshold — detectable by IR cameras or Peltier sensors.",
-                    thermo_report.total_dissipation_femtojoules,
-                    thermo_report.irreversible_fraction * 100.0
-                );
-                let fp = compute_finding_fingerprint(&path_str, "PQC-THERMO-SCA", &desc);
-                local_findings.push(ComprehensiveFinding {
-                    file_path: path_str.clone(),
-                    vulnerability_class: "Thermal Side-Channel (SCA)".to_string(),
-                    description: desc,
-                    severity: "MEDIUM".to_string(),
-                    line_number: 1,
-                    remediation: "Migrate critical crypto operations to reversible logic gates (Toffoli/Fredkin/CNOT) to eliminate thermal emanations.".to_string(),
-                    rule_id: Some("PQC-THERMO-SCA-001".to_string()),
-                    quantum_risk: Some("PARTIAL".to_string()),
-                    confidence: Some("HIGH".to_string()),
-                    snippet: None,
-                    column_number: Some(1),
-                    fingerprint: Some(fp),
-                });
+            // G. Thermodynamic Side-Channel Risk (Landauer's Limit analysis on source code)
+            if is_source_code {
+                let line_count = content.lines().count();
+                let estimated_gates = (line_count * 10).max(100);
+                let estimated_irreversible = estimated_gates * 4 / 10;
+                let thermo_report = self.thermo_analyzer.simulate_landauer_limit(estimated_gates, estimated_irreversible);
+                if thermo_report.thermal_side_channel_risk {
+                    let desc = format!(
+                        "Landauer thermal analysis: {:.3} fJ dissipation ({:.0}% irreversible ops). Heat exceeds 1 fJ threshold — detectable by IR cameras or Peltier sensors.",
+                        thermo_report.total_dissipation_femtojoules,
+                        thermo_report.irreversible_fraction * 100.0
+                    );
+                    let fp = compute_finding_fingerprint(&path_str, "PQC-THERMO-SCA-001", &desc);
+                    local_findings.push(ComprehensiveFinding {
+                        file_path: path_str.clone(),
+                        vulnerability_class: "Thermal Side-Channel (SCA)".to_string(),
+                        description: desc,
+                        severity: "MEDIUM".to_string(),
+                        line_number: 1,
+                        remediation: "Migrate critical crypto operations to reversible logic gates (Toffoli/Fredkin/CNOT) to eliminate thermal emanations.".to_string(),
+                        rule_id: Some("PQC-THERMO-SCA-001".to_string()),
+                        quantum_risk: Some("PARTIAL".to_string()),
+                        confidence: Some("HIGH".to_string()),
+                        snippet: None,
+                        column_number: Some(1),
+                        fingerprint: Some(fp),
+                    });
+                }
             }
 
             // H. Cloud Cryptographic Infrastructure & KMS Auditor (.tf, .json, CloudFormation, Vault)
@@ -387,7 +416,7 @@ impl MasterOrchestrator {
                 let kms_keys = crate::scanner::cloud_kms::CloudKmsAuditor::audit_content_matching(content);
                 for key in kms_keys {
                     let desc = format!("{} (Spec: {}, Usage: {}): {}", key.key_id, key.key_spec, key.key_usage, key.description);
-                    let fp = compute_finding_fingerprint(&path_str, "PQC-CLOUD-KMS", &desc);
+                    let fp = compute_finding_fingerprint(&path_str, "PQC-CLOUD-KMS-001", &desc);
                     let severity = if key.quantum_risk == "VULNERABLE" { "HIGH" } else if key.quantum_risk == "HYBRID" { "MEDIUM" } else { "INFO" };
                     local_findings.push(ComprehensiveFinding {
                         file_path: path_str.clone(),
@@ -414,12 +443,17 @@ impl MasterOrchestrator {
         // 4. Binary Inspection: Certificates (.der, .crt, .cer) and Machine-Code Binaries (.exe, .dll, .so, .dylib, .wasm, .node, .bin)
         let text_scanned_set: std::collections::HashSet<&std::path::Path> = file_data.iter().map(|(p, _)| *p).collect();
         for path in &file_paths {
+            if total_loaded_bytes >= MAX_AGGREGATE_BYTES {
+                break;
+            }
             let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
             if (ext == "der" || ext == "crt" || ext == "cer") && !text_scanned_set.contains(path.as_path()) {
                 if let Ok(meta) = fs::metadata(path) {
-                    if meta.len() > 20 * 1024 * 1024 {
+                    let len = meta.len();
+                    if len > MAX_FILE_BYTES || total_loaded_bytes + len > MAX_AGGREGATE_BYTES {
                         continue;
                     }
+                    total_loaded_bytes += len;
                 }
                 if let Ok(bytes) = fs::read(path) {
                     let cert_findings = crate::scanner::certificate_scanner::CertificateScanner::scan_certificate_file(path, "", Some(&bytes));
@@ -427,9 +461,11 @@ impl MasterOrchestrator {
                 }
             } else if matches!(ext.as_str(), "exe" | "dll" | "so" | "dylib" | "wasm" | "node" | "bin") {
                 if let Ok(meta) = fs::metadata(path) {
-                    if meta.len() > 20 * 1024 * 1024 {
+                    let len = meta.len();
+                    if len > MAX_FILE_BYTES || total_loaded_bytes + len > MAX_AGGREGATE_BYTES {
                         continue;
                     }
+                    total_loaded_bytes += len;
                 }
                 if let Ok(bytes) = fs::read(path) {
                     let report = crate::scanner::binary_scanner::BinaryScanner::scan_buffer(
@@ -441,12 +477,13 @@ impl MasterOrchestrator {
             }
         }
 
-        // Deduplicate findings by fingerprint to eliminate exact duplicates across multi-stage scans
+        // Deduplicate findings per line+fingerprint so distinct occurrences on separate lines are preserved
         let mut seen_keys = std::collections::HashSet::with_capacity(all_findings.len());
         all_findings.retain(|f| {
-            let key = f.fingerprint.clone().unwrap_or_else(|| {
-                format!("{}:{}:{}", f.file_path, f.rule_id.as_deref().unwrap_or(&f.vulnerability_class), f.line_number)
+            let fp_or_rule = f.fingerprint.as_deref().unwrap_or_else(|| {
+                f.rule_id.as_deref().unwrap_or(&f.vulnerability_class)
             });
+            let key = format!("{}:{}:{}", f.file_path, f.line_number, fp_or_rule);
             seen_keys.insert(key)
         });
 
@@ -481,6 +518,7 @@ impl MasterOrchestrator {
     }
 
     /// Explicitly tests the concolic execution engine on a specific target function snippet.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn execute_concolic_target(&self, source_snippet: &str) -> Option<String> {
         let mut engine = ConcolicOrchestrator::new(ConcolicConfig::default());
         match engine.analyze_source(source_snippet, "<concolic_target>") {

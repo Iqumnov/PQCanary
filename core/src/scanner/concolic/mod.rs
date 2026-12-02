@@ -120,6 +120,7 @@ impl ConcolicOrchestrator {
 
         // Phase 2: Seed the initial state with symbolic input buffers
         let mut initial_state = ExecutionState::initial(0);
+        initial_state.set_concrete("0_const", 0);
 
         // Declare symbolic inputs: model the first 64 bytes of any user-controlled buffer
         // as independently symbolic bytes that Z3 can assign arbitrary values to.
@@ -139,10 +140,13 @@ impl ConcolicOrchestrator {
         z3 = z3.with_timeout(std::time::Duration::from_secs(self.config.z3_timeout_secs));
 
         let mut findings: Vec<ConcolicFinding> = Vec::new();
+        const MAX_CONCOLIC_STEPS: usize = 4096;
+        let mut total_steps: usize = 0;
 
         // Phase 4: The main symbolic execution worklist loop
         while let Some(state) = self.forker.next_state() {
-            if self.forker.should_prune(&state) {
+            total_steps += 1;
+            if total_steps > MAX_CONCOLIC_STEPS || self.forker.should_prune(&state) {
                 self.forker.complete_state(state);
                 continue;
             }
@@ -192,6 +196,11 @@ impl ConcolicOrchestrator {
                     state.set_concrete(target, concrete);
                 } else if let Some(sym) = state.symbolic_regs.get(source).cloned() {
                     state.set_symbolic(target, &sym);
+                } else {
+                    state.constraints.declare_symbolic_ptr(source);
+                    state.constraints.taint.taint(source);
+                    state.set_symbolic(source, source);
+                    state.set_symbolic(target, source);
                 }
                 if state.constraints.taint.is_tainted(source) {
                     state.constraints.taint.taint(target);
@@ -217,11 +226,8 @@ impl ConcolicOrchestrator {
                         state.set_concrete(target, result.unwrap_or(i64::MAX));
                     }
                     _ => {
-                        // Symbolic result: propagate taint
-                        state.constraints.taint.propagate_binary(
-                            lhs, rhs, target
-                        );
-                        state.set_symbolic(target, &format!("sym_add_{}", target));
+                        // Symbolic arithmetic: encode exact 64-bit bitvector constraint in SMT tree
+                        Self::bind_symbolic_bv64(&mut state, target, &format!("sym_add_{}", target), lhs, rhs, |a, b| SmtExpr::BvAdd(Box::new(a), Box::new(b)));
                     }
                 }
                 state.instruction_pointer += 1;
@@ -244,8 +250,7 @@ impl ConcolicOrchestrator {
                         state.set_concrete(target, result.unwrap_or(i64::MIN));
                     }
                     _ => {
-                        state.constraints.taint.propagate_binary(lhs, rhs, target);
-                        state.set_symbolic(target, &format!("sym_sub_{}", target));
+                        Self::bind_symbolic_bv64(&mut state, target, &format!("sym_sub_{}", target), lhs, rhs, |a, b| SmtExpr::BvSub(Box::new(a), Box::new(b)));
                     }
                 }
                 state.instruction_pointer += 1;
@@ -268,8 +273,7 @@ impl ConcolicOrchestrator {
                         state.set_concrete(target, result.unwrap_or(i64::MAX));
                     }
                     _ => {
-                        state.constraints.taint.propagate_binary(lhs, rhs, target);
-                        state.set_symbolic(target, &format!("sym_mul_{}", target));
+                        Self::bind_symbolic_bv64(&mut state, target, &format!("sym_mul_{}", target), lhs, rhs, |a, b| SmtExpr::BvMul(Box::new(a), Box::new(b)));
                     }
                 }
                 state.instruction_pointer += 1;
@@ -293,8 +297,7 @@ impl ConcolicOrchestrator {
                         state.set_concrete(target, result.unwrap_or(0));
                     }
                     _ => {
-                        state.constraints.taint.propagate_binary(lhs, rhs, target);
-                        state.set_symbolic(target, &format!("sym_div_{}", target));
+                        Self::bind_symbolic_bv64(&mut state, target, &format!("sym_div_{}", target), lhs, rhs, |a, b| SmtExpr::BvUDiv(Box::new(a), Box::new(b)));
                     }
                 }
                 state.instruction_pointer += 1;
@@ -318,8 +321,7 @@ impl ConcolicOrchestrator {
                         state.set_concrete(target, result.unwrap_or(0));
                     }
                     _ => {
-                        state.constraints.taint.propagate_binary(lhs, rhs, target);
-                        state.set_symbolic(target, &format!("sym_mod_{}", target));
+                        Self::bind_symbolic_bv64(&mut state, target, &format!("sym_mod_{}", target), lhs, rhs, |a, b| SmtExpr::BvURem(Box::new(a), Box::new(b)));
                     }
                 }
                 state.instruction_pointer += 1;
@@ -332,8 +334,7 @@ impl ConcolicOrchestrator {
                         state.set_concrete(target, l & r);
                     }
                     _ => {
-                        state.constraints.taint.propagate_binary(lhs, rhs, target);
-                        state.set_symbolic(target, &format!("sym_and_{}", target));
+                        Self::bind_symbolic_bv64(&mut state, target, &format!("sym_and_{}", target), lhs, rhs, |a, b| SmtExpr::BvAnd(Box::new(a), Box::new(b)));
                     }
                 }
                 state.instruction_pointer += 1;
@@ -346,8 +347,7 @@ impl ConcolicOrchestrator {
                         state.set_concrete(target, l | r);
                     }
                     _ => {
-                        state.constraints.taint.propagate_binary(lhs, rhs, target);
-                        state.set_symbolic(target, &format!("sym_or_{}", target));
+                        Self::bind_symbolic_bv64(&mut state, target, &format!("sym_or_{}", target), lhs, rhs, |a, b| SmtExpr::BvOr(Box::new(a), Box::new(b)));
                     }
                 }
                 state.instruction_pointer += 1;
@@ -360,8 +360,7 @@ impl ConcolicOrchestrator {
                         state.set_concrete(target, l ^ r);
                     }
                     _ => {
-                        state.constraints.taint.propagate_binary(lhs, rhs, target);
-                        state.set_symbolic(target, &format!("sym_xor_{}", target));
+                        Self::bind_symbolic_bv64(&mut state, target, &format!("sym_xor_{}", target), lhs, rhs, |a, b| SmtExpr::BvXor(Box::new(a), Box::new(b)));
                     }
                 }
                 state.instruction_pointer += 1;
@@ -378,8 +377,7 @@ impl ConcolicOrchestrator {
                         state.set_concrete(target, 0);
                     }
                     _ => {
-                        state.constraints.taint.propagate_binary(lhs, rhs, target);
-                        state.set_symbolic(target, &format!("sym_shl_{}", target));
+                        Self::bind_symbolic_bv64(&mut state, target, &format!("sym_shl_{}", target), lhs, rhs, |a, b| SmtExpr::BvShl(Box::new(a), Box::new(b)));
                     }
                 }
                 state.instruction_pointer += 1;
@@ -396,8 +394,7 @@ impl ConcolicOrchestrator {
                         state.set_concrete(target, 0);
                     }
                     _ => {
-                        state.constraints.taint.propagate_binary(lhs, rhs, target);
-                        state.set_symbolic(target, &format!("sym_shr_{}", target));
+                        Self::bind_symbolic_bv64(&mut state, target, &format!("sym_shr_{}", target), lhs, rhs, |a, b| SmtExpr::BvLShr(Box::new(a), Box::new(b)));
                     }
                 }
                 state.instruction_pointer += 1;
@@ -410,8 +407,7 @@ impl ConcolicOrchestrator {
                         state.set_concrete(target, if l < r { 1 } else { 0 });
                     }
                     _ => {
-                        state.constraints.taint.propagate_binary(lhs, rhs, target);
-                        state.set_symbolic(target, &format!("sym_lt_{}", target));
+                        Self::bind_symbolic_pred(&mut state, target, &format!("sym_lt_{}", target), lhs, rhs, |a, b| SmtExpr::BvSLt(Box::new(a), Box::new(b)));
                     }
                 }
                 state.instruction_pointer += 1;
@@ -424,8 +420,7 @@ impl ConcolicOrchestrator {
                         state.set_concrete(target, if l <= r { 1 } else { 0 });
                     }
                     _ => {
-                        state.constraints.taint.propagate_binary(lhs, rhs, target);
-                        state.set_symbolic(target, &format!("sym_le_{}", target));
+                        Self::bind_symbolic_pred(&mut state, target, &format!("sym_le_{}", target), lhs, rhs, |a, b| SmtExpr::Not(Box::new(SmtExpr::BvSLt(Box::new(b), Box::new(a)))));
                     }
                 }
                 state.instruction_pointer += 1;
@@ -438,8 +433,7 @@ impl ConcolicOrchestrator {
                         state.set_concrete(target, if l > r { 1 } else { 0 });
                     }
                     _ => {
-                        state.constraints.taint.propagate_binary(lhs, rhs, target);
-                        state.set_symbolic(target, &format!("sym_gt_{}", target));
+                        Self::bind_symbolic_pred(&mut state, target, &format!("sym_gt_{}", target), lhs, rhs, |a, b| SmtExpr::BvSLt(Box::new(b), Box::new(a)));
                     }
                 }
                 state.instruction_pointer += 1;
@@ -452,8 +446,7 @@ impl ConcolicOrchestrator {
                         state.set_concrete(target, if l >= r { 1 } else { 0 });
                     }
                     _ => {
-                        state.constraints.taint.propagate_binary(lhs, rhs, target);
-                        state.set_symbolic(target, &format!("sym_ge_{}", target));
+                        Self::bind_symbolic_pred(&mut state, target, &format!("sym_ge_{}", target), lhs, rhs, |a, b| SmtExpr::BvSGe(Box::new(a), Box::new(b)));
                     }
                 }
                 state.instruction_pointer += 1;
@@ -466,8 +459,7 @@ impl ConcolicOrchestrator {
                         state.set_concrete(target, if l == r { 1 } else { 0 });
                     }
                     _ => {
-                        state.constraints.taint.propagate_binary(lhs, rhs, target);
-                        state.set_symbolic(target, &format!("sym_eq_{}", target));
+                        Self::bind_symbolic_pred(&mut state, target, &format!("sym_eq_{}", target), lhs, rhs, |a, b| SmtExpr::Eq(Box::new(a), Box::new(b)));
                     }
                 }
                 state.instruction_pointer += 1;
@@ -480,8 +472,7 @@ impl ConcolicOrchestrator {
                         state.set_concrete(target, if l != r { 1 } else { 0 });
                     }
                     _ => {
-                        state.constraints.taint.propagate_binary(lhs, rhs, target);
-                        state.set_symbolic(target, &format!("sym_ne_{}", target));
+                        Self::bind_symbolic_pred(&mut state, target, &format!("sym_ne_{}", target), lhs, rhs, |a, b| SmtExpr::Neq(Box::new(a), Box::new(b)));
                     }
                 }
                 state.instruction_pointer += 1;
@@ -494,8 +485,13 @@ impl ConcolicOrchestrator {
                         state.set_concrete(target, if l != 0 && r != 0 { 1 } else { 0 });
                     }
                     _ => {
-                        state.constraints.taint.propagate_binary(lhs, rhs, target);
-                        state.set_symbolic(target, &format!("sym_land_{}", target));
+                        Self::bind_symbolic_pred(&mut state, target, &format!("sym_land_{}", target), lhs, rhs, |a, b| {
+                            let zero = SmtExpr::BitVecLit(0, 64);
+                            SmtExpr::And(
+                                Box::new(SmtExpr::Neq(Box::new(a), Box::new(zero.clone()))),
+                                Box::new(SmtExpr::Neq(Box::new(b), Box::new(zero))),
+                            )
+                        });
                     }
                 }
                 state.instruction_pointer += 1;
@@ -508,8 +504,13 @@ impl ConcolicOrchestrator {
                         state.set_concrete(target, if l != 0 || r != 0 { 1 } else { 0 });
                     }
                     _ => {
-                        state.constraints.taint.propagate_binary(lhs, rhs, target);
-                        state.set_symbolic(target, &format!("sym_lor_{}", target));
+                        Self::bind_symbolic_pred(&mut state, target, &format!("sym_lor_{}", target), lhs, rhs, |a, b| {
+                            let zero = SmtExpr::BitVecLit(0, 64);
+                            SmtExpr::Or(
+                                Box::new(SmtExpr::Neq(Box::new(a), Box::new(zero.clone()))),
+                                Box::new(SmtExpr::Neq(Box::new(b), Box::new(zero))),
+                            )
+                        });
                     }
                 }
                 state.instruction_pointer += 1;
@@ -521,6 +522,11 @@ impl ConcolicOrchestrator {
                     state.set_concrete(target, concrete);
                 } else if let Some(sym) = state.symbolic_regs.get(src).cloned() {
                     state.set_symbolic(target, &sym);
+                } else {
+                    state.constraints.declare_symbolic_ptr(src);
+                    state.constraints.taint.taint(src);
+                    state.set_symbolic(src, src);
+                    state.set_symbolic(target, src);
                 }
                 if state.constraints.taint.is_tainted(src) {
                     state.constraints.taint.taint(target);
@@ -551,29 +557,35 @@ impl ConcolicOrchestrator {
             }
 
             SsaInstruction::Phi(target, sources) => {
-                let mut any_tainted = false;
-                let mut first_concrete: Option<i64> = None;
-                let mut all_same = true;
-                for src in sources {
-                    if state.constraints.taint.is_tainted(src) {
-                        any_tainted = true;
-                    }
-                    if let Some(c) = state.get_concrete(src) {
-                        match first_concrete {
-                            None => first_concrete = Some(c),
-                            Some(prev) if prev != c => all_same = false,
-                            _ => {}
-                        }
-                    } else {
-                        all_same = false;
-                    }
-                }
-                if any_tainted {
-                    state.constraints.taint.taint(target);
-                    state.set_symbolic(target, &format!("sym_phi_{}", target));
-                } else if all_same {
-                    if let Some(concrete_val) = first_concrete {
+                // Prefer the register most recently written along this execution path; break ties by static SSA version
+                let best_source = sources
+                    .iter()
+                    .filter(|s| {
+                        state.get_concrete(s).is_some()
+                            || state.symbolic_regs.contains_key(*s)
+                            || state.constraints.taint.is_tainted(s)
+                    })
+                    .max_by_key(|s| {
+                        let tick = state.reg_write_tick.get(*s).copied().unwrap_or(0);
+                        let ver = s.rsplit('_')
+                            .next()
+                            .and_then(|n| n.parse::<u32>().ok())
+                            .unwrap_or(0);
+                        (tick, ver)
+                    })
+                    .or_else(|| sources.first());
+
+                if let Some(active_src) = best_source {
+                    if let Some(concrete_val) = state.get_concrete(active_src) {
                         state.set_concrete(target, concrete_val);
+                    } else if let Some(sym) = state.symbolic_regs.get(active_src).cloned() {
+                        state.set_symbolic(target, &sym);
+                    } else {
+                        state.constraints.declare_symbolic_ptr(target);
+                        state.set_symbolic(target, target);
+                    }
+                    if state.constraints.taint.is_tainted(active_src) {
+                        state.constraints.taint.taint(target);
                     }
                 }
                 state.instruction_pointer += 1;
@@ -583,19 +595,17 @@ impl ConcolicOrchestrator {
             SsaInstruction::AssertLess(index_var, bound_var) => {
                 // This is the critical bounds check instruction from the SSA lifter.
                 // We query Z3: is it possible that index >= bound? If SAT → buffer overflow proven.
-                let is_symbolic_index = state.constraints.taint.is_tainted(index_var);
+                let is_symbolic_index = state.constraints.taint.is_tainted(index_var)
+                    || state.symbolic_regs.contains_key(index_var)
+                    || state.get_concrete(index_var).is_none();
 
                 if is_symbolic_index {
                     let mut query_constraints = state.constraints.clone();
 
-                    // Assert the NEGATION of the bounds check (i.e., assert the overflow occurs)
-                    let sym_idx = SmtExpr::Var(
-                        state.symbolic_regs.get(index_var)
-                            .cloned()
-                            .unwrap_or_else(|| index_var.clone())
-                    );
+                    // Assert the NEGATION of the bounds check at full 64-bit precision (avoids mod-256 truncation)
+                    let sym_idx = Self::resolve_bv64(&mut query_constraints, &state, index_var);
                     let bound_val = state.get_concrete(bound_var).unwrap_or(128);
-                    let bound_expr = SmtExpr::BitVecLit(bound_val, 8);
+                    let bound_expr = SmtExpr::BitVecLit(bound_val, 64);
 
                     // index >= bound means out-of-bounds access
                     query_constraints.add_raw_assertion(SmtExpr::BvUGe(
@@ -664,16 +674,14 @@ impl ConcolicOrchestrator {
             }
 
             SsaInstruction::AssertGreaterEq(index_var, bound_var) => {
-                let is_symbolic_index = state.constraints.taint.is_tainted(index_var);
+                let is_symbolic_index = state.constraints.taint.is_tainted(index_var)
+                    || state.symbolic_regs.contains_key(index_var)
+                    || state.get_concrete(index_var).is_none();
                 if is_symbolic_index {
                     let mut query_constraints = state.constraints.clone();
-                    let sym_idx = SmtExpr::Var(
-                        state.symbolic_regs.get(index_var)
-                            .cloned()
-                            .unwrap_or_else(|| index_var.clone())
-                    );
+                    let sym_idx = Self::resolve_bv64(&mut query_constraints, &state, index_var);
                     let bound_val = state.get_concrete(bound_var).unwrap_or(0);
-                    let bound_expr = SmtExpr::BitVecLit(bound_val, 8);
+                    let bound_expr = SmtExpr::BitVecLit(bound_val, 64);
 
                     // Negation: index < bound (signed buffer underflow)
                     query_constraints.add_raw_assertion(SmtExpr::BvSLt(
@@ -682,17 +690,41 @@ impl ConcolicOrchestrator {
                     ));
 
                     let script = query_constraints.compile_to_smtlib2();
-                    if let Ok(Z3Result::Sat(witness)) = z3.query(&script) {
-                        findings.push(ConcolicFinding {
-                            location: file_path.to_string(),
-                            description: format!(
-                                "CRITICAL: Symbolic buffer underflow proven. Index '{}' can be less than bound '{}'. Z3 witness: {:?}",
-                                index_var, bound_var, witness
-                            ),
-                            witness,
-                            path_condition: state.path_summary.clone(),
-                            severity: FindingSeverity::Critical,
-                        });
+                    match z3.query(&script)? {
+                        Z3Result::Sat(witness) => {
+                            findings.push(ConcolicFinding {
+                                location: file_path.to_string(),
+                                description: format!(
+                                    "CRITICAL: Symbolic buffer underflow proven. Index '{}' can be less than bound '{}'. Z3 witness: {:?}",
+                                    index_var, bound_var, witness
+                                ),
+                                witness,
+                                path_condition: state.path_summary.clone(),
+                                severity: FindingSeverity::Critical,
+                            });
+                        }
+                        Z3Result::Unsat => {}
+                        Z3Result::Timeout => {
+                            findings.push(ConcolicFinding {
+                                location: file_path.to_string(),
+                                description: format!(
+                                    "Z3 timeout on lower-bound check for '{}'. Could not prove safety.",
+                                    index_var
+                                ),
+                                witness: HashMap::new(),
+                                path_condition: state.path_summary.clone(),
+                                severity: FindingSeverity::Info,
+                            });
+                        }
+                        Z3Result::Unknown(msg) => {
+                            findings.push(ConcolicFinding {
+                                location: file_path.to_string(),
+                                description: format!("Z3 unknown result on lower-bound check: {}", msg),
+                                witness: HashMap::new(),
+                                path_condition: state.path_summary.clone(),
+                                severity: FindingSeverity::Info,
+                            });
+                        }
                     }
                 } else if let Some(idx_val) = state.get_concrete(index_var) {
                     let bound_val = state.get_concrete(bound_var).unwrap_or(0);
@@ -737,16 +769,41 @@ impl ConcolicOrchestrator {
                     }
                 }
 
-                let cond_smt = state.symbolic_regs.get(cond_var)
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        // Concrete condition: only take the determined branch
-                        if state.get_concrete(cond_var).unwrap_or(0) != 0 {
-                            "true".to_string()
+                let cond_smt = match state.symbolic_regs.get(cond_var).cloned() {
+                    Some(sym) => {
+                        if let Some(w) = state.constraints.bitvec_width(&sym) {
+                            let bool_name = format!("cond_bool_{}_{}", ip, state.path_depth);
+                            state.constraints.bind_bool(
+                                &bool_name,
+                                SmtExpr::Neq(
+                                    Box::new(SmtExpr::Var(sym)),
+                                    Box::new(SmtExpr::BitVecLit(0, w)),
+                                ),
+                            );
+                            bool_name
                         } else {
-                            "false".to_string()
+                            state.constraints.ensure_bool_declared(&sym);
+                            sym
                         }
-                    });
+                    }
+                    None => {
+                        if let Some(c) = state.get_concrete(cond_var) {
+                            if c != 0 { "true".to_string() } else { "false".to_string() }
+                        } else {
+                            // Uninitialized / external identifier in condition: promote to symbolic 64-bit BitVec != 0
+                            state.constraints.declare_symbolic_ptr(cond_var);
+                            let bool_name = format!("cond_bool_{}_{}", ip, state.path_depth);
+                            state.constraints.bind_bool(
+                                &bool_name,
+                                SmtExpr::Neq(
+                                    Box::new(SmtExpr::Var(cond_var.to_string())),
+                                    Box::new(SmtExpr::BitVecLit(0, 64)),
+                                ),
+                            );
+                            bool_name
+                        }
+                    }
+                };
 
                 let (true_state, false_state) = self.forker.fork(
                     &state,
@@ -786,5 +843,61 @@ impl ConcolicOrchestrator {
             }
         }
         instructions.len()
+    }
+
+    fn resolve_bv64(constraints: &mut smt_builder::SmtConstraintTree, state: &ExecutionState, operand: &str) -> SmtExpr {
+        let concrete = state.get_concrete(operand);
+        let sym_reg = state.symbolic_regs.get(operand).cloned();
+        Self::resolve_bv64_parts(constraints, concrete, sym_reg, operand)
+    }
+
+    fn resolve_bv64_parts(
+        constraints: &mut smt_builder::SmtConstraintTree,
+        concrete: Option<i64>,
+        sym_reg: Option<String>,
+        operand: &str,
+    ) -> SmtExpr {
+        if let Some(c) = concrete {
+            return SmtExpr::BitVecLit(c, 64);
+        }
+        let sym_name = sym_reg.unwrap_or_else(|| operand.to_string());
+        match constraints.bitvec_width(&sym_name) {
+            Some(64) => SmtExpr::Var(sym_name),
+            Some(w) if w < 64 => SmtExpr::ZeroExtend(64 - w, Box::new(SmtExpr::Var(sym_name))),
+            Some(_) => SmtExpr::Extract(63, 0, Box::new(SmtExpr::Var(sym_name))),
+            None => constraints.declare_symbolic_ptr(&sym_name),
+        }
+    }
+
+    fn bind_symbolic_bv64<F>(state: &mut ExecutionState, target: &str, sym_name: &str, lhs: &str, rhs: &str, op: F)
+    where
+        F: FnOnce(SmtExpr, SmtExpr) -> SmtExpr,
+    {
+        let l_concrete = state.get_concrete(lhs);
+        let r_concrete = state.get_concrete(rhs);
+        let l_sym = state.symbolic_regs.get(lhs).cloned();
+        let r_sym = state.symbolic_regs.get(rhs).cloned();
+        state.constraints.taint.propagate_binary(lhs, rhs, target);
+        let l_expr = Self::resolve_bv64_parts(&mut state.constraints, l_concrete, l_sym, lhs);
+        let r_expr = Self::resolve_bv64_parts(&mut state.constraints, r_concrete, r_sym, rhs);
+        let combined = op(l_expr, r_expr);
+        state.constraints.bind_bv64(sym_name, combined);
+        state.set_symbolic(target, sym_name);
+    }
+
+    fn bind_symbolic_pred<F>(state: &mut ExecutionState, target: &str, sym_name: &str, lhs: &str, rhs: &str, op: F)
+    where
+        F: FnOnce(SmtExpr, SmtExpr) -> SmtExpr,
+    {
+        let l_concrete = state.get_concrete(lhs);
+        let r_concrete = state.get_concrete(rhs);
+        let l_sym = state.symbolic_regs.get(lhs).cloned();
+        let r_sym = state.symbolic_regs.get(rhs).cloned();
+        state.constraints.taint.propagate_binary(lhs, rhs, target);
+        let l_expr = Self::resolve_bv64_parts(&mut state.constraints, l_concrete, l_sym, lhs);
+        let r_expr = Self::resolve_bv64_parts(&mut state.constraints, r_concrete, r_sym, rhs);
+        let pred = op(l_expr, r_expr);
+        state.constraints.bind_bool(sym_name, pred);
+        state.set_symbolic(target, sym_name);
     }
 }

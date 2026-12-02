@@ -19,16 +19,17 @@ local TYPE_MAP = {
 --- @param auto_open boolean Whether to run :copen automatically
 function M.populate_quickfix(diagnostics, title, auto_open)
   local qf_list = {}
-  local bufnr = vim.api.nvim_get_current_buf()
-  local fname = vim.api.nvim_buf_get_name(bufnr)
+  local cur_buf = vim.api.nvim_get_current_buf()
 
   for _, d in ipairs(diagnostics) do
+    local diag_buf = d.bufnr or cur_buf
+    local diag_fname = vim.api.nvim_buf_is_valid(diag_buf) and vim.api.nvim_buf_get_name(diag_buf) or ""
     local qtype = TYPE_MAP[d.severity] or "W"
     local first_line = vim.split(d.message, "\n")[1] or d.message
 
     table.insert(qf_list, {
-      bufnr = d.bufnr or bufnr,
-      filename = fname,
+      bufnr = diag_buf,
+      filename = diag_fname,
       lnum = (d.lnum or 0) + 1,
       col = (d.col or 0) + 1,
       text = string.format("[%s] %s", d.code or "PQCanary", first_line),
@@ -50,16 +51,17 @@ end
 --- @param auto_open boolean Whether to open :lopen
 function M.populate_loclist(diagnostics, auto_open)
   local qf_list = {}
-  local bufnr = vim.api.nvim_get_current_buf()
-  local fname = vim.api.nvim_buf_get_name(bufnr)
+  local cur_buf = vim.api.nvim_get_current_buf()
 
   for _, d in ipairs(diagnostics) do
+    local diag_buf = d.bufnr or cur_buf
+    local diag_fname = vim.api.nvim_buf_is_valid(diag_buf) and vim.api.nvim_buf_get_name(diag_buf) or ""
     local qtype = TYPE_MAP[d.severity] or "W"
     local first_line = vim.split(d.message, "\n")[1] or d.message
 
     table.insert(qf_list, {
-      bufnr = d.bufnr or bufnr,
-      filename = fname,
+      bufnr = diag_buf,
+      filename = diag_fname,
       lnum = (d.lnum or 0) + 1,
       col = (d.col or 0) + 1,
       text = string.format("[%s] %s", d.code or "PQCanary", first_line),

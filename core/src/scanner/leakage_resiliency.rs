@@ -149,6 +149,9 @@ impl ArithmeticMaskedVariable {
         if arith_shares.len() != self.shares.len() {
             return Err("B2A share count mismatch");
         }
+        if self.modulus == 0 {
+            return Err("Modulus q must be non-zero");
+        }
         let q = self.modulus as u64;
         let arith_sum = arith_shares.iter().fold(0u64, |acc, &s| (acc + s as u64) % q) as u32;
         if (bool_val as u32 % self.modulus) == arith_sum {
@@ -173,55 +176,61 @@ pub fn hamming_weight(x: u8) -> u32 { x.count_ones() }
 #[inline(always)]
 pub fn hamming_distance(x: u8, y: u8) -> u32 { (x ^ y).count_ones() }
 
-/// Compute the Signal-to-Noise Ratio (SNR) of a power trace column.
-/// SNR = Var(signal) / Var(noise)
-/// Signal variance is computed from hypothetical Hamming weight model.
-/// Noise variance is the residual after subtracting the model.
+/// Compute the peak Signal-to-Noise Ratio (SNR) across power trace sample columns (Mangard et al., ANOVA):
+///     SNR = max_t ( Var_model(E[T_t | HW]) / E_model(Var[T_t | HW]) )
+/// Evaluates signal-to-noise ratio at every time index t so transient single-cycle S-Box/NTT spikes
+/// are preserved rather than diluted by averaging entire traces into a single scalar.
 pub fn compute_snr(traces: &[Vec<f64>], plaintexts: &[u8], key_byte: u8) -> f64 {
     if traces.is_empty() || plaintexts.is_empty() { return 0.0; }
 
-    // Group traces by HW(SBOX[pt ^ k])
-    let hw_groups: Vec<u32> = plaintexts.iter().map(|&pt| {
-        hamming_weight(pt ^ key_byte) // Simplified: model without SBOX
+    let pair_count = traces.len().min(plaintexts.len());
+    let hw_groups: Vec<u32> = plaintexts[..pair_count].iter().map(|&pt| {
+        hamming_weight(pt ^ key_byte)
     }).collect();
-
-    // Compute group means for each HW value (0..=8)
-    let mut group_sums: HashMap<u32, (f64, usize)> = HashMap::new();
-    for (t, &hw) in traces.iter().zip(hw_groups.iter()) {
-        if t.is_empty() { continue; }
-        let entry = group_sums.entry(hw).or_insert((0.0, 0));
-        entry.0 += t.iter().sum::<f64>() / t.len() as f64;
-        entry.1 += 1;
-    }
-    let group_means: HashMap<u32, f64> = group_sums.iter()
-        .map(|(&hw, &(sum, count))| (hw, sum / count as f64))
-        .collect();
-
-    if group_means.len() <= 1 {
+    let max_len = traces[..pair_count].iter().map(|t| t.len()).max().unwrap_or(0);
+    if max_len == 0 {
         return 0.0;
     }
 
-    // Signal variance = variance of group means weighted by group sizes
-    let grand_mean = group_means.values().sum::<f64>() / group_means.len() as f64;
-    let signal_var: f64 = group_means.values()
-        .map(|&m| (m - grand_mean).powi(2))
-        .sum::<f64>() / group_means.len() as f64;
+    let mut max_snr = 0.0f64;
+    for t_idx in 0..max_len {
+        let mut group_values: HashMap<u32, Vec<f64>> = HashMap::new();
+        let mut total_count = 0usize;
+        let mut total_sum = 0.0f64;
 
-    // Noise variance = mean within-group variance
-    let mut noise_var_sum = 0.0f64;
-    let mut noise_count = 0usize;
-    for (t, &hw) in traces.iter().zip(hw_groups.iter()) {
-        if t.is_empty() { continue; }
-        if let Some(&group_mean) = group_means.get(&hw) {
-            let trace_mean = t.iter().sum::<f64>() / t.len() as f64;
-            noise_var_sum += (trace_mean - group_mean).powi(2);
-            noise_count += 1;
+        for (trace, &hw) in traces[..pair_count].iter().zip(hw_groups.iter()) {
+            if let Some(&val) = trace.get(t_idx) {
+                if val.is_finite() {
+                    group_values.entry(hw).or_default().push(val);
+                    total_sum += val;
+                    total_count += 1;
+                }
+            }
+        }
+
+        if group_values.len() <= 1 || total_count == 0 {
+            continue;
+        }
+
+        let grand_mean = total_sum / total_count as f64;
+        let mut signal_var = 0.0f64;
+        let mut noise_var_sum = 0.0f64;
+        for vals in group_values.values() {
+            let ng = vals.len() as f64;
+            let g_mean = vals.iter().sum::<f64>() / ng;
+            signal_var += (ng / total_count as f64) * (g_mean - grand_mean).powi(2);
+            for &v in vals {
+                noise_var_sum += (v - g_mean).powi(2);
+            }
+        }
+        let noise_var = noise_var_sum / total_count as f64;
+        let snr = signal_var / noise_var.max(1e-15);
+        if snr.is_finite() && snr > max_snr {
+            max_snr = snr;
         }
     }
-    let noise_var = if noise_count > 0 { noise_var_sum / noise_count as f64 } else { 1.0 };
 
-    let snr = signal_var / noise_var.max(1e-15);
-    if snr.is_finite() { snr } else { 0.0 }
+    max_snr
 }
 
 // ============================================================
@@ -352,27 +361,31 @@ impl LeakageResiliencyScanner {
         }
     }
 
-    /// Scan source code for leakage vulnerabilities.
+    /// Scan source code for leakage vulnerabilities with local scope masking verification (±12 lines).
     pub fn scan_source(&self, source: &str, file_path: &str) -> Vec<LeakageFinding> {
         let mut findings = Vec::new();
+        let lines: Vec<&str> = source.lines().collect();
 
-        // Check for strong PRNG usage and masking keywords once for the entire source file
-        let has_strong_prng = STRONG_PRNG_PATTERNS.iter().any(|p| source.contains(p));
-        let has_masking_keywords = source.contains("xor") || source.contains('^') || source.contains("mask") || source.contains("share");
-        let is_masked = has_strong_prng && has_masking_keywords;
-
-        for (line_num, line) in source.lines().enumerate() {
+        for (idx, line) in lines.iter().enumerate() {
             let trimmed = line.trim();
             // Ignore comments to prevent false positives in documentation
             if trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') || trimmed.starts_with('#') {
                 continue;
             }
 
-            let line_num = line_num as u32 + 1;
+            let line_num = idx as u32 + 1;
+            let win_start = idx.saturating_sub(12);
+            let win_end = (idx + 13).min(lines.len());
+            let local_window = &lines[win_start..win_end];
+            let has_local_strong_prng = local_window.iter().any(|l| STRONG_PRNG_PATTERNS.iter().any(|p| l.contains(p)));
+            let has_local_mask = local_window.iter().any(|l| {
+                l.contains("xor") || l.contains('^') || l.contains("mask") || l.contains("share")
+            });
+            let is_locally_masked = has_local_strong_prng && has_local_mask;
 
             // Check for unmasked non-linear operations
             for (pattern, description) in UNMASKED_NONLINEAR_PATTERNS {
-                if line.contains(pattern) && !is_masked {
+                if line.contains(pattern) && !is_locally_masked {
                     findings.push(LeakageFinding {
                         variable: pattern.to_string(),
                         finding_type: LeakageFindingType::UnmaskedNonLinear,

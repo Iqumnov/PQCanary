@@ -10,8 +10,8 @@ spec:
       default: '.'
       description: 'Directory path to scan for cryptographic assets.'
     fail_on:
-      default: 'new'
-      description: 'Quality gate threshold: critical, high, new, or none.'
+      default: 'high'
+      description: 'Quality gate threshold: critical, high, medium, low, findings, new (with baseline), or none.'
 
 ---
 

@@ -23,23 +23,13 @@ pqcanary cbom ./my-project --output cbom.json
   "version": 1,
   "metadata": {
     "timestamp": "2026-10-09T03:34:00Z",
-    "tools": {
-      "components": [
-        {
-          "type": "application",
-          "name": "PQCanary",
-          "version": "0.1.0",
-          "supplier": {
-            "name": "Matvei Igumnov"
-          }
-        }
-      ]
-    },
-    "component": {
-      "type": "application",
-      "name": "my-project",
-      "version": "1.0.0"
-    }
+    "tools": [
+      {
+        "vendor": "PQCanary",
+        "name": "PQCanary",
+        "version": "1.0.0"
+      }
+    ]
   },
   "components": [
     {
@@ -48,25 +38,15 @@ pqcanary cbom ./my-project --output cbom.json
       "bom-ref": "crypto:rsa-2048:auth-ts:line-42",
       "cryptoProperties": {
         "assetType": "algorithm",
+        "oid": "1.2.840.113549.1.1.1",
+        "standards": ["NIST SP 800-53 Rev 5 SC-13", "CNSA 2.0"],
         "algorithmProperties": {
           "primitive": "asymmetric-encryption",
-          "parameterSetIdentifier": "2048",
-          "curve": null,
-          "executionEnvironment": "software-plain",
-          "implementationPlatform": "x86_64",
           "classicalSecurityLevel": 112,
-          "nistQuantumSecurityLevel": 0
-        },
-        "oid": "1.2.840.113549.1.1.1"
-      },
-      "evidence": {
-        "occurrences": [
-          {
-            "location": "src/auth.ts",
-            "line": 42,
-            "offset": 1
-          }
-        ]
+          "nistQuantumSecurityLevel": 0,
+          "quantumRefinement": "quantum-vulnerable",
+          "executionLocation": "src/auth.ts:42"
+        }
       }
     },
     {
@@ -75,22 +55,15 @@ pqcanary cbom ./my-project --output cbom.json
       "bom-ref": "crypto:ml-kem-768:session-rs:line-18",
       "cryptoProperties": {
         "assetType": "algorithm",
+        "oid": "2.16.840.1.101.3.4.4.2",
+        "standards": ["NIST FIPS 203", "CNSA 2.0"],
         "algorithmProperties": {
           "primitive": "key-encapsulation",
-          "parameterSetIdentifier": "768",
-          "executionEnvironment": "software-plain",
           "classicalSecurityLevel": 192,
-          "nistQuantumSecurityLevel": 3
+          "nistQuantumSecurityLevel": 3,
+          "quantumRefinement": "post-quantum-safe",
+          "executionLocation": "src/session.rs:18"
         }
-      },
-      "evidence": {
-        "occurrences": [
-          {
-            "location": "src/session.rs",
-            "line": 18,
-            "offset": 5
-          }
-        ]
       }
     }
   ]
@@ -126,8 +99,9 @@ pqcanary sarif ./my-project --output pqcanary.sarif
       "tool": {
         "driver": {
           "name": "PQCanary",
-          "version": "0.1.0",
+          "version": "1.0.0",
           "informationUri": "https://github.com/Iqumnov/PQCanary",
+          "semanticVersion": "1.0.0",
           "rules": [
             {
               "id": "PQC-ASYM-RSA-001",
@@ -138,16 +112,19 @@ pqcanary sarif ./my-project --output pqcanary.sarif
               "fullDescription": {
                 "text": "RSA reliance can be broken by polynomial-time quantum computers running Shor's factoring algorithm. Encrypted traffic is immediately subject to Harvest-Now-Decrypt-Later harvesting."
               },
-              "defaultConfiguration": {
-                "level": "error"
-              },
               "help": {
                 "text": "Migrate to NIST FIPS 204 ML-DSA or FIPS 203 ML-KEM.",
                 "markdown": "### Remediation\nReplace RSA with **ML-KEM-768** for key encapsulation or **ML-DSA-65** for signatures."
               },
+              "helpUri": "https://csrc.nist.gov/projects/post-quantum-cryptography",
+              "defaultConfiguration": {
+                "level": "error"
+              },
               "properties": {
                 "tags": ["cryptography", "quantum-vulnerable", "pqc", "rsa"],
-                "security-severity": "8.5"
+                "quantumRisk": "VULNERABLE",
+                "category": "Asymmetric Cryptography",
+                "precision": "high"
               }
             }
           ]
@@ -156,7 +133,6 @@ pqcanary sarif ./my-project --output pqcanary.sarif
       "results": [
         {
           "ruleId": "PQC-ASYM-RSA-001",
-          "ruleIndex": 0,
           "level": "error",
           "message": {
             "text": "RSA asymmetric key algorithm detected at src/crypto.ts:42. Vulnerable to quantum cryptanalysis."
@@ -171,8 +147,6 @@ pqcanary sarif ./my-project --output pqcanary.sarif
                 "region": {
                   "startLine": 42,
                   "startColumn": 1,
-                  "endLine": 42,
-                  "endColumn": 35,
                   "snippet": {
                     "text": "const rsa = crypto.generateKeyPairSync('rsa');"
                   }
@@ -180,8 +154,13 @@ pqcanary sarif ./my-project --output pqcanary.sarif
               }
             }
           ],
-          "partialFingerprints": {
-            "primaryLocationLineHash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          "properties": {
+            "severity": "HIGH",
+            "category": "Asymmetric Cryptography",
+            "quantumRisk": "VULNERABLE",
+            "confidence": "HIGH",
+            "remediation": "Migrate to NIST FIPS 204 ML-DSA or FIPS 203 ML-KEM.",
+            "fingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           }
         }
       ]
@@ -194,7 +173,7 @@ pqcanary sarif ./my-project --output pqcanary.sarif
 - SARIF `level: "error"` maps to GitHub **Critical/High alert**.
 - SARIF `level: "warning"` maps to GitHub **Medium alert**.
 - SARIF `level: "note"` maps to GitHub **Low/Info alert**.
-- `security-severity` scores (0.0 to 10.0) populate the CVSS severity badge in the GitHub Security tab.
+- `properties.severity` and `properties.category` preserve exact PQCanary severity (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`, `INFO`) and category metadata across SARIF round-trips alongside OASIS SARIF levels.
 
 ---
 
@@ -207,12 +186,13 @@ PQCanary includes a native CBOM comparison engine (`CbomDiffEngine`) that evalua
 pqcanary diff baseline-cbom.json current-cbom.json --fail-on-downgrade
 ```
 
-### Semantic Drift Metrics
+### Semantic Drift Metrics (`CbomDriftReport`)
 
 | Metric | Field | Description |
 | :--- | :--- | :--- |
-| **New Assets** | `added_assets` | Newly introduced cryptographic components and algorithms. |
-| **Retired Assets** | `removed_assets` | Components removed from the active software bill of materials. |
-| **Algorithmic Changes** | `algorithm_changes` | In-place modifications to primitives, curves, or parameter sizes. |
-| **Quantum Downgrade Regressions** | `quantum_downgrade_regressions` | **Critical CI/CD Quality Gate**: Triggers when an asset was migrated to PQC (e.g. ML-KEM-768) but rolled back to a classical algorithm (e.g. RSA-2048). |
+| **New Assets** | `added_count` | Count of newly introduced cryptographic components. |
+| **Retired Assets** | `removed_count` | Count of components removed from the active software bill of materials. |
+| **Modified Assets** | `modified_count` | Count of in-place changes to primitives, security levels, or refinement state. |
+| **Quantum Downgrades** | `downgraded_count` | **Critical CI/CD Quality Gate**: Count of assets whose NIST quantum security level regressed (e.g. ML-KEM-768 replaced by RSA-2048). |
+| **Drift Score & Status** | `drift_score_percent`, `status`, `diffs` | Overall drift percentage, report status (`COMPLIANT`, `DRIFT_DETECTED`, `REGRESSION_CRITICAL`), and detailed `ComponentDiff` entries. |
 

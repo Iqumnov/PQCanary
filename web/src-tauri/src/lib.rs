@@ -4,157 +4,221 @@ use pqcanary_core::scanner::orchestrator::{MasterOrchestrator, ComprehensiveFind
 
 /// Execute the full multi-engine scan on the given directory.
 /// Returns a serialized list of ComprehensiveFinding (JSON-compatible via Serde).
+struct TauriTempRepoGuard(std::path::PathBuf);
+
+impl Drop for TauriTempRepoGuard {
+    fn drop(&mut self) {
+        pqcanary_core::scanner::git_cloner::GitRepositoryFetcher::cleanup_temp_dir(&self.0);
+    }
+}
+
 /// Execute the full multi-engine scan on a local directory OR a remote GitHub/Git repository.
 /// Returns a serialized list of ComprehensiveFinding (JSON-compatible via Serde).
 #[tauri::command]
 async fn execute_scan(target_dir: String) -> Result<Vec<ComprehensiveFinding>, String> {
-    let target = target_dir.trim();
-    if pqcanary_core::scanner::git_cloner::GitRepositoryFetcher::is_git_repository_url(target) {
+    let target = target_dir.trim().to_string();
+    if pqcanary_core::scanner::git_cloner::GitRepositoryFetcher::is_git_repository_url(&target) {
         let fetcher = pqcanary_core::scanner::git_cloner::GitRepositoryFetcher::new();
-        let cloned_path = fetcher.fetch_repository(target).await
+        let cloned_path = fetcher.fetch_repository(&target).await
             .map_err(|e| format!("Remote Git fetch failed for '{}': {}", target, e))?;
-        
-        let orchestrator = MasterOrchestrator::new(cloned_path.to_str().unwrap_or("."));
-        let mut results = orchestrator.execute_full_scan();
-        for f in &mut results {
-            if let Ok(rel) = std::path::Path::new(&f.file_path).strip_prefix(&cloned_path) {
-                f.file_path = rel.to_string_lossy().to_string();
+
+        tauri::async_runtime::spawn_blocking(move || {
+            let _cleanup_guard = TauriTempRepoGuard(cloned_path.clone());
+            let path_str = cloned_path.to_string_lossy().into_owned();
+            let orchestrator = MasterOrchestrator::new(&path_str);
+            let mut results = orchestrator.execute_full_scan();
+            for f in &mut results {
+                if let Ok(rel) = std::path::Path::new(&f.file_path).strip_prefix(&cloned_path) {
+                    f.file_path = rel.to_string_lossy().to_string();
+                }
             }
-        }
-        
-        pqcanary_core::scanner::git_cloner::GitRepositoryFetcher::cleanup_temp_dir(&cloned_path);
-        Ok(results)
-    } else if std::path::Path::new(target).exists() {
-        let safe_dir = pqcanary_core::api::validate_local_path(target)
-            .map_err(|e| e.description)?;
-        let orchestrator = MasterOrchestrator::new(&safe_dir);
-        let results = orchestrator.execute_full_scan();
-        Ok(results)
-    } else if target.starts_with("http://") || target.starts_with("https://") || (target.contains('.') && !target.contains('/') && !target.contains('\\')) {
-        Ok(pqcanary_core::api::audit_remote_url(target).await)
+            results
+        })
+        .await
+        .map_err(|e| format!("Scan task panicked: {}", e))
+    } else if pqcanary_core::api::is_likely_web_url_or_domain(&target) && !std::path::Path::new(&target).exists() {
+        Ok(pqcanary_core::api::audit_remote_url(&target).await)
     } else {
-        let safe_dir = pqcanary_core::api::validate_local_path(target)
-            .map_err(|e| e.description)?;
-        let orchestrator = MasterOrchestrator::new(&safe_dir);
-        let results = orchestrator.execute_full_scan();
-        Ok(results)
+        let safe_dir = if std::path::Path::new(&target).exists() {
+            pqcanary_core::api::validate_local_path(&target)
+        } else {
+            pqcanary_core::api::validate_existing_local_path(&target)
+        }
+        .map_err(|e| e.description)?;
+        tauri::async_runtime::spawn_blocking(move || MasterOrchestrator::new(&safe_dir).execute_full_scan())
+            .await
+            .map_err(|e| format!("Scan task panicked: {}", e))
     }
 }
 
 /// Export scan findings as an OASIS SARIF 2.1.0 JSON document for GitHub Code Scanning
 #[tauri::command]
-fn export_sarif(findings: Vec<ComprehensiveFinding>, repository: Option<String>) -> Result<String, String> {
-    use pqcanary_core::scanner::sarif::SarifGenerator;
-    let sarif = SarifGenerator::generate_sarif(&findings, repository.as_deref());
-    serde_json::to_string_pretty(&sarif).map_err(|e| e.to_string())
+async fn export_sarif(findings: Vec<ComprehensiveFinding>, repository: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use pqcanary_core::scanner::sarif::SarifGenerator;
+        let sarif = SarifGenerator::generate_sarif(&findings, repository.as_deref());
+        serde_json::to_string_pretty(&sarif).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("SARIF export task panicked: {}", e))?
 }
 
 /// Compare current findings against a baseline report (JSON or SARIF 2.1.0)
 #[tauri::command]
-fn compare_baseline(
+async fn compare_baseline(
     findings: Vec<ComprehensiveFinding>,
     baseline_content: String,
 ) -> Result<pqcanary_core::scanner::baseline::BaselineComparisonReport, String> {
-    use pqcanary_core::scanner::baseline::BaselineEngine;
-    let baseline_findings = BaselineEngine::parse_baseline_content(&baseline_content)?;
-    Ok(BaselineEngine::compare(&findings, &baseline_findings))
+    tauri::async_runtime::spawn_blocking(move || {
+        use pqcanary_core::scanner::baseline::BaselineEngine;
+        let baseline_findings = BaselineEngine::parse_baseline_content(&baseline_content)?;
+        Ok(BaselineEngine::compare(&findings, &baseline_findings))
+    })
+    .await
+    .map_err(|e| format!("Baseline compare task panicked: {}", e))?
 }
 
 /// Export CycloneDX 1.6 Cryptographic Bill of Materials (CBOM)
 #[tauri::command]
-fn export_cbom(findings: Vec<ComprehensiveFinding>) -> Result<String, String> {
-    use pqcanary_core::scanner::cbom::CbomGenerator;
-    let cbom = CbomGenerator::generate_cbom(&findings, "workspace");
-    serde_json::to_string_pretty(&cbom).map_err(|e| e.to_string())
+async fn export_cbom(findings: Vec<ComprehensiveFinding>, target: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use pqcanary_core::scanner::cbom::CbomGenerator;
+        let cbom = CbomGenerator::generate_cbom(&findings, target.as_deref().unwrap_or("workspace"));
+        serde_json::to_string_pretty(&cbom).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("CBOM export task panicked: {}", e))?
+}
+
+/// Diff two CycloneDX 1.6 CBOM JSON strings for semantic cryptographic drift/downgrade regressions
+#[tauri::command]
+async fn diff_cbom(
+    base_json: String,
+    target_json: String,
+) -> Result<pqcanary_core::scanner::cbom_diff::CbomDriftReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        pqcanary_core::scanner::cbom_diff::CbomDiffEngine::diff_json_strings(&base_json, &target_json)
+    })
+    .await
+    .map_err(|e| format!("CBOM diff task panicked: {}", e))?
 }
 
 /// Execute exact unitary statevector quantum circuit simulation
 #[tauri::command]
-fn simulate_quantum_circuit(
+async fn simulate_quantum_circuit(
     num_qubits: u32,
     target_state: Option<String>,
     shots: Option<u32>,
 ) -> Result<pqcanary_core::omega::qpu_offload::QuantumSimulationReport, String> {
-    use pqcanary_core::omega::qpu_offload::QpuOffloadEngine;
-    let engine = QpuOffloadEngine::new(None);
-    let target = target_state.unwrap_or_else(|| "101".to_string());
-    let report = engine.simulate_statevector(num_qubits, &target, shots.unwrap_or(1024));
-    Ok(report)
+    tauri::async_runtime::spawn_blocking(move || {
+        use pqcanary_core::omega::qpu_offload::QpuOffloadEngine;
+        let engine = QpuOffloadEngine::new(None);
+        let target = target_state.unwrap_or_else(|| "101".to_string());
+        engine.simulate_statevector(num_qubits, &target, shots.unwrap_or(1024))
+    })
+    .await
+    .map_err(|e| format!("Simulation task panicked: {}", e))
 }
 
 /// Analyze explicit Control Flow Graph (CFG) and compute McCabe complexity
 #[tauri::command]
-fn analyze_cfg_graph(source_code: String) -> Result<pqcanary_core::refactor::cognitive_security::ControlFlowGraph, String> {
-    use pqcanary_core::refactor::cognitive_security::CognitiveSecurityAnalyzer;
-    let analyzer = CognitiveSecurityAnalyzer::new();
-    Ok(analyzer.build_cfg(&source_code))
+async fn analyze_cfg_graph(source_code: String) -> Result<pqcanary_core::refactor::cognitive_security::ControlFlowGraph, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use pqcanary_core::refactor::cognitive_security::CognitiveSecurityAnalyzer;
+        let analyzer = CognitiveSecurityAnalyzer::new();
+        analyzer.build_cfg(&source_code)
+    })
+    .await
+    .map_err(|e| format!("CFG analysis task panicked: {}", e))
 }
 
 /// Runs the concolic symbolic execution engine on a specific source code snippet.
 /// Returns the first provable vulnerability as a string, or None if safe.
 /// Note: Requires `z3` to be installed and on PATH. Returns an error string gracefully if absent.
 #[tauri::command]
-fn test_concolic(snippet: String) -> Result<Option<String>, String> {
-    let orchestrator = MasterOrchestrator::new(".");
-    Ok(orchestrator.execute_concolic_target(&snippet))
+async fn test_concolic(snippet: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let orchestrator = MasterOrchestrator::new(".");
+        match orchestrator.execute_concolic_target(&snippet) {
+            Some(msg) if msg.contains("No exploitable") => Ok(None),
+            Some(msg) if msg.starts_with("Concolic engine error:") => Err(msg),
+            other => Ok(other),
+        }
+    })
+    .await
+    .map_err(|e| format!("Concolic task panicked: {}", e))?
 }
 
 /// Runs the formal WebAssembly linear memory sandbox test, demonstrating
 /// detection of heap overflows and use-after-free bugs.
 #[tauri::command]
-fn run_memory_sandbox() -> Result<String, String> {
-    let orchestrator = MasterOrchestrator::new(".");
-    Ok(orchestrator.run_memory_sandbox_test())
+async fn run_memory_sandbox() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let orchestrator = MasterOrchestrator::new(".");
+        orchestrator.run_memory_sandbox_test()
+    })
+    .await
+    .map_err(|e| format!("Memory sandbox task panicked: {}", e))
 }
 
 /// Computes Halstead software metrics and McCabe cyclomatic complexity for a code snippet.
 /// These metrics mathematically quantify how difficult code is to understand and audit.
 #[tauri::command]
-fn test_cognitive_security(snippet: String) -> Result<String, String> {
-    use pqcanary_core::refactor::cognitive_security::CognitiveSecurityAnalyzer;
-    let analyzer = CognitiveSecurityAnalyzer::new();
-    let metrics = analyzer.analyze_halstead(&snippet);
-    let cyclo = analyzer.compute_cyclomatic_complexity(&snippet);
-    let cfg = analyzer.build_cfg(&snippet);
-    
-    Ok(format!(
-        "Control Flow Graph & Cognitive Security:\n\
-         ─────────────────────────────────────────\n\
-         CFG Basic Blocks (N):    {}\n\
-         CFG Edges (E):           {}\n\
-         Connected Components (P):{}\n\
-         McCabe Complexity (M):   {} (M = E - N + 2P)\n\
-         \n\
-         Halstead Complexity Metrics:\n\
-         ─────────────────────────────\n\
-         Vocabulary (n):    {}\n\
-         Length (N):        {}\n\
-         Volume (V):        {:.2}\n\
-         Difficulty (D):    {:.2}\n\
-         Effort (E):        {:.2}\n\
-         Time to program:   {:.1} seconds\n\
-         Estimated bugs (B):{:.4}\n\
-         \n\
-         Security Evaluation:\n\
-         {}",
-        cfg.blocks.len(), cfg.edges.len(), cfg.count_connected_components(), cyclo,
-        metrics.vocabulary(), metrics.length(),
-        metrics.volume(), metrics.difficulty(), metrics.effort(),
-        metrics.time_required(), metrics.delivered_bugs(),
-        if cyclo > 20 { "RISK: Cyclomatic complexity > 20. High audit burden." }
-        else if cyclo > 10 { "WARNING: Cyclomatic complexity > 10. Consider refactoring." }
-        else { "ACCEPTABLE: Cyclomatic complexity within safe bounds." }
-    ))
+async fn test_cognitive_security(snippet: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use pqcanary_core::refactor::cognitive_security::CognitiveSecurityAnalyzer;
+        let analyzer = CognitiveSecurityAnalyzer::new();
+        let metrics = analyzer.analyze_halstead(&snippet);
+        let cyclo = analyzer.compute_cyclomatic_complexity(&snippet);
+        let cfg = analyzer.build_cfg(&snippet);
+
+        format!(
+            "Control Flow Graph & Cognitive Security:\n\
+             ─────────────────────────────────────────\n\
+             CFG Basic Blocks (N):    {}\n\
+             CFG Edges (E):           {}\n\
+             Connected Components (P):{}\n\
+             McCabe Complexity (M):   {} (M = E - N + 2P)\n\
+             \n\
+             Halstead Complexity Metrics:\n\
+             ─────────────────────────────\n\
+             Vocabulary (n):    {}\n\
+             Length (N):        {}\n\
+             Volume (V):        {:.2}\n\
+             Difficulty (D):    {:.2}\n\
+             Effort (E):        {:.2}\n\
+             Time to program:   {:.1} seconds\n\
+             Estimated bugs (B):{:.4}\n\
+             \n\
+             Security Evaluation:\n\
+             {}",
+            cfg.blocks.len(), cfg.edges.len(), cfg.count_connected_components(), cyclo,
+            metrics.vocabulary(), metrics.length(),
+            metrics.volume(), metrics.difficulty(), metrics.effort(),
+            metrics.time_required(), metrics.delivered_bugs(),
+            if cyclo > 20 { "RISK: Cyclomatic complexity > 20. High audit burden." }
+            else if cyclo > 10 { "WARNING: Cyclomatic complexity > 10. Consider refactoring." }
+            else { "ACCEPTABLE: Cyclomatic complexity within safe bounds." }
+        )
+    })
+    .await
+    .map_err(|e| format!("Cognitive security task panicked: {}", e))
 }
 
-/// Simulates the Landauer thermodynamic limit for a model AES-128 circuit.
+/// Simulates the Landauer thermodynamic limit for configured or default circuit parameters.
 /// Determines whether the thermal dissipation is detectable via IR side-channel attacks.
 #[tauri::command]
-fn test_thermodynamics() -> Result<String, String> {
+fn test_thermodynamics(
+    temperature_kelvin: Option<f64>,
+    gates: Option<usize>,
+    erased: Option<usize>,
+) -> Result<String, String> {
     use pqcanary_core::omega::thermodynamics::ThermodynamicsAnalyzer;
-    let analyzer = ThermodynamicsAnalyzer::at_room_temperature();
-    // Model a typical AES-128 circuit: ~10,000 logic gates, ~4,000 irreversible
-    let report = analyzer.simulate_landauer_limit(10_000, 4_000);
+    let temp = temperature_kelvin.unwrap_or(300.0);
+    let total_gates = gates.unwrap_or(10_000);
+    let erased_bits = erased.unwrap_or(4_000);
+    let analyzer = ThermodynamicsAnalyzer::new(temp);
+    let report = analyzer.simulate_landauer_limit(total_gates, erased_bits);
     Ok(format!(
         "Thermodynamic Security Profile (Landauer Limit):\n\
          ─────────────────────────────────────────────────\n\
@@ -197,19 +261,23 @@ fn export_hott_proof(algorithm: String) -> Result<String, String> {
 /// Generate a unified diff patch applying automated cryptographic remediation rules
 /// to a provided source file.
 #[tauri::command]
-fn generate_patch(file_path: String, source: String) -> Result<String, String> {
-    use pqcanary_core::refactor::autonomous_pr::SemanticPatcher;
-    let patcher = SemanticPatcher::new();
-    let result = patcher.patch_file(&file_path, &source);
-    if result.is_changed() {
-        Ok(format!(
-            "Rules applied:\n{}\n\nDiff:\n{}",
-            result.rules_applied.join("\n"),
-            result.unified_diff
-        ))
-    } else {
-        Ok("No vulnerable patterns detected. Source is already compliant.".to_string())
-    }
+async fn generate_patch(file_path: String, source: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use pqcanary_core::refactor::autonomous_pr::SemanticPatcher;
+        let patcher = SemanticPatcher::new();
+        let result = patcher.patch_file(&file_path, &source);
+        if result.is_changed() {
+            format!(
+                "Rules applied:\n{}\n\nDiff:\n{}",
+                result.rules_applied.join("\n"),
+                result.unified_diff
+            )
+        } else {
+            "No vulnerable patterns detected. Source is already compliant.".to_string()
+        }
+    })
+    .await
+    .map_err(|e| format!("Patch generation task panicked: {}", e))
 }
 
 /// Probe a live network endpoint over TCP/TLS 1.3 for Post-Quantum key exchange.
@@ -246,54 +314,100 @@ async fn probe_ssh(target: String, port: Option<u16>) -> Result<pqcanary_core::s
 
 /// Export scan findings as standalone HTML dashboard.
 #[tauri::command]
-fn export_html_report(findings: Vec<ComprehensiveFinding>, target: Option<String>) -> Result<String, String> {
-    use pqcanary_core::scanner::reporters::HtmlReporter;
-    Ok(HtmlReporter::generate(&findings, target.as_deref().unwrap_or("Workspace")))
+async fn export_html_report(findings: Vec<ComprehensiveFinding>, target: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use pqcanary_core::scanner::reporters::HtmlReporter;
+        HtmlReporter::generate(&findings, target.as_deref().unwrap_or("Workspace"))
+    })
+    .await
+    .map_err(|e| format!("HTML export task panicked: {}", e))
 }
 
 /// Export scan findings as GitHub PR Markdown comment table.
 #[tauri::command]
-fn export_markdown_report(findings: Vec<ComprehensiveFinding>, target: Option<String>) -> Result<String, String> {
-    use pqcanary_core::scanner::reporters::MarkdownReporter;
-    Ok(MarkdownReporter::generate(&findings, target.as_deref().unwrap_or("Workspace")))
+async fn export_markdown_report(findings: Vec<ComprehensiveFinding>, target: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use pqcanary_core::scanner::reporters::MarkdownReporter;
+        MarkdownReporter::generate(&findings, target.as_deref().unwrap_or("Workspace"))
+    })
+    .await
+    .map_err(|e| format!("Markdown export task panicked: {}", e))
 }
 
 /// Export scan findings as RFC 4180 CSV spreadsheet.
 #[tauri::command]
-fn export_csv_report(findings: Vec<ComprehensiveFinding>) -> Result<String, String> {
-    use pqcanary_core::scanner::reporters::CsvReporter;
-    Ok(CsvReporter::generate(&findings))
+async fn export_csv_report(findings: Vec<ComprehensiveFinding>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use pqcanary_core::scanner::reporters::CsvReporter;
+        CsvReporter::generate(&findings)
+    })
+    .await
+    .map_err(|e| format!("CSV export task panicked: {}", e))
 }
 
 /// Evaluate CycloneDX 1.6 CBOM against OPA / NIST SP 800-53 SC-13 policies.
 #[tauri::command]
-fn audit_cbom_policy(findings: Vec<ComprehensiveFinding>, target: Option<String>) -> Result<pqcanary_core::scanner::cbom::PolicyEvaluationReport, String> {
-    use pqcanary_core::scanner::cbom::CbomGenerator;
-    let cbom = CbomGenerator::generate_cbom(&findings, target.as_deref().unwrap_or("Workspace"));
-    Ok(CbomGenerator::evaluate_quantum_policy(&cbom))
+async fn audit_cbom_policy(findings: Vec<ComprehensiveFinding>, target: Option<String>) -> Result<pqcanary_core::scanner::cbom::PolicyEvaluationReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use pqcanary_core::scanner::cbom::CbomGenerator;
+        let cbom = CbomGenerator::generate_cbom(&findings, target.as_deref().unwrap_or("Workspace"));
+        CbomGenerator::evaluate_quantum_policy(&cbom)
+    })
+    .await
+    .map_err(|e| format!("CBOM audit task panicked: {}", e))
 }
 
 /// Compute QRAMM post-quantum readiness scorecard and practice distribution.
 #[tauri::command]
-fn calculate_qramm(findings: Vec<ComprehensiveFinding>) -> Result<pqcanary_core::scanner::qramm::QrammScore, String> {
-    Ok(pqcanary_core::scanner::qramm::QrammEngine::calculate_score(&findings))
+async fn calculate_qramm(findings: Vec<ComprehensiveFinding>) -> Result<pqcanary_core::scanner::qramm::QrammScore, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        pqcanary_core::scanner::qramm::QrammEngine::calculate_score(&findings)
+    })
+    .await
+    .map_err(|e| format!("QRAMM task panicked: {}", e))
 }
 
 #[tauri::command]
-fn audit_host_cryptography() -> Result<pqcanary_core::scanner::os_crypto::HostCryptoAuditReport, String> {
-    Ok(pqcanary_core::scanner::os_crypto::OsCryptoAuditor::audit_host())
+async fn audit_host_cryptography() -> Result<pqcanary_core::scanner::os_crypto::HostCryptoAuditReport, String> {
+    tauri::async_runtime::spawn_blocking(pqcanary_core::scanner::os_crypto::OsCryptoAuditor::audit_host)
+        .await
+        .map_err(|e| format!("Host audit task panicked: {}", e))
 }
 
 /// Disassemble compiled native binary (.exe, .dll, ELF) and scan machine-code crypto constants
 #[tauri::command]
-fn scan_binary_file(file_name: String, file_path: Option<String>) -> Result<pqcanary_core::scanner::binary_scanner::BinaryInspectionReport, String> {
-    if let Some(ref p) = file_path {
-        if let Ok(bytes) = std::fs::read(p) {
+async fn scan_binary_file(
+    file_name: String,
+    file_path: Option<String>,
+    base64_content: Option<String>,
+) -> Result<pqcanary_core::scanner::binary_scanner::BinaryInspectionReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(ref b64) = base64_content {
+            let bytes = pqcanary_core::api::decode_strict_base64(b64)?;
             return Ok(pqcanary_core::scanner::binary_scanner::BinaryScanner::scan_buffer(&file_name, &bytes));
         }
-    }
-    let sample = b"MZ\x90\0\x03\0\0\0\x04\0\0\0\xff\xff\0\0bcrypt.dll\0BCryptGenerateSymmetricKey\0BCryptEncrypt\0";
-    Ok(pqcanary_core::scanner::binary_scanner::BinaryScanner::scan_buffer(&file_name, sample))
+        if let Some(ref p) = file_path {
+            let safe_path = pqcanary_core::api::validate_existing_local_path(p)
+                .map_err(|e| e.description)?;
+            let path_obj = std::path::Path::new(&safe_path);
+            let meta = std::fs::metadata(&safe_path)
+                .map_err(|e| format!("Failed to stat binary '{}': {}", safe_path, e))?;
+            if meta.len() > 50 * 1024 * 1024 {
+                return Err("Binary exceeds 50 MiB desktop inspection limit.".to_string());
+            }
+            let bytes = std::fs::read(&safe_path)
+                .map_err(|e| format!("Failed to read binary '{}': {}", safe_path, e))?;
+            let resolved_name = path_obj
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .filter(|n| !n.is_empty())
+                .unwrap_or(file_name);
+            return Ok(pqcanary_core::scanner::binary_scanner::BinaryScanner::scan_buffer(&resolved_name, &bytes));
+        }
+        Err("No valid binary path or base64 payload provided for disassembly.".to_string())
+    })
+    .await
+    .map_err(|e| format!("Binary scan task panicked: {}", e))?
 }
 
 /// Evaluate Mosca's Theorem (X + Y > Z) HNDL risk and generate migration playbooks
@@ -304,43 +418,61 @@ fn evaluate_hndl_risk(migration_years: Option<f32>, shelf_life_years: Option<f32
 
 /// Audit live running OS processes for active cryptographic library handles
 #[tauri::command]
-fn audit_runtime_processes() -> Result<pqcanary_core::scanner::runtime_tracer::RuntimeProcessAuditReport, String> {
-    Ok(pqcanary_core::scanner::runtime_tracer::RuntimeProcessAuditor::audit_system_processes())
+async fn audit_runtime_processes() -> Result<pqcanary_core::scanner::runtime_tracer::RuntimeProcessAuditReport, String> {
+    tauri::async_runtime::spawn_blocking(pqcanary_core::scanner::runtime_tracer::RuntimeProcessAuditor::audit_system_processes)
+        .await
+        .map_err(|e| format!("Runtime audit task panicked: {}", e))
 }
 
 /// Query the 193+ built-in cryptographic rule catalog with optional filters.
 #[tauri::command]
-fn get_rules(
+async fn get_rules(
     category: Option<String>,
     severity: Option<String>,
     quantum_risk: Option<String>,
 ) -> Result<Vec<pqcanary_core::scanner::patterns::PatternDefinition>, String> {
-    let defs = pqcanary_core::scanner::patterns::get_all_pattern_definitions();
-    let filtered = defs.into_iter().filter(|d| {
-        if let Some(ref cat) = category {
-            if !d.category.to_lowercase().contains(&cat.to_lowercase()) {
-                return false;
+    tauri::async_runtime::spawn_blocking(move || {
+        let defs = pqcanary_core::scanner::patterns::get_all_pattern_definitions();
+        defs.into_iter().filter(|d| {
+            if let Some(ref cat) = category {
+                let trimmed = cat.trim();
+                if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("all")
+                    && !d.category.to_lowercase().contains(&trimmed.to_lowercase())
+                {
+                    return false;
+                }
             }
-        }
-        if let Some(ref sev) = severity {
-            if !d.severity.eq_ignore_ascii_case(sev) {
-                return false;
+            if let Some(ref sev) = severity {
+                let trimmed = sev.trim();
+                if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("all")
+                    && !d.severity.eq_ignore_ascii_case(trimmed)
+                {
+                    return false;
+                }
             }
-        }
-        if let Some(ref qr) = quantum_risk {
-            if !d.quantum_risk.as_str().eq_ignore_ascii_case(qr) {
-                return false;
+            if let Some(ref qr) = quantum_risk {
+                let trimmed = qr.trim();
+                if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("all")
+                    && !d.quantum_risk.as_str().eq_ignore_ascii_case(trimmed)
+                {
+                    return false;
+                }
             }
-        }
-        true
-    }).collect();
-    Ok(filtered)
+            true
+        }).collect()
+    })
+    .await
+    .map_err(|e| format!("Rule lookup task panicked: {}", e))
 }
 
 /// Audit cloud KMS key specifications and Terraform infrastructure
 #[tauri::command]
-fn audit_cloud_kms(content: String) -> Result<pqcanary_core::scanner::cloud_kms::CloudKmsAuditReport, String> {
-    Ok(pqcanary_core::scanner::cloud_kms::CloudKmsAuditor::audit_raw_content(&content))
+async fn audit_cloud_kms(content: String) -> Result<pqcanary_core::scanner::cloud_kms::CloudKmsAuditReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        pqcanary_core::scanner::cloud_kms::CloudKmsAuditor::audit_raw_content(&content)
+    })
+    .await
+    .map_err(|e| format!("Cloud KMS audit task panicked: {}", e))
 }
 
 /// Retrieve distributed PQMesh fleet summary
@@ -354,7 +486,7 @@ async fn get_mesh_summary() -> Result<pqcanary_core::scanner::mesh::FleetMeshSum
 async fn broadcast_mesh_event(title: String, details: String, severity: Option<String>) -> Result<(), String> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
     let evt = pqcanary_core::scanner::mesh::MeshEvent {
-        event_id: format!("evt-desktop-{}", now),
+        event_id: pqcanary_core::scanner::mesh::FleetMeshBus::next_event_id("desktop"),
         timestamp_epoch: now,
         source_node_id: "tauri-desktop-local".to_string(),
         source_medium: pqcanary_core::scanner::mesh::OperationalMedium::TauriDesktop,
@@ -376,6 +508,7 @@ pub fn run() {
             export_sarif,
             compare_baseline,
             export_cbom,
+            diff_cbom,
             simulate_quantum_circuit,
             analyze_cfg_graph,
             test_concolic,

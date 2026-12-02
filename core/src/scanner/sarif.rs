@@ -94,6 +94,10 @@ pub struct SarifResult {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SarifResultProperties {
+    #[serde(rename = "severity", skip_serializing_if = "Option::is_none")]
+    pub severity: Option<String>,
+    #[serde(rename = "category", skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
     #[serde(rename = "quantumRisk", skip_serializing_if = "Option::is_none")]
     pub quantum_risk: Option<String>,
     #[serde(rename = "confidence", skip_serializing_if = "Option::is_none")]
@@ -178,7 +182,10 @@ impl SarifGenerator {
                         pat.def.description, pat.def.remediation
                     ),
                 },
-                help_uri: format!("https://github.com/Iqumnov/PQCanary/tree/main/docs/rules/{}.md", pat.def.id),
+                help_uri: format!(
+                    "https://github.com/Iqumnov/PQCanary/blob/main/docs/engines/ast-and-pattern-matching.md#{}",
+                    pat.def.id.to_lowercase()
+                ),
                 default_configuration: SarifDefaultConfig {
                     level: Self::severity_to_sarif_level(pat.def.severity).to_string(),
                 },
@@ -229,25 +236,60 @@ impl SarifGenerator {
                 }
             });
 
-            // Normalize path to relative URI for GitHub Code Scanning
+            // Normalize path to SARIF-valid relative or file:// URI for GitHub Code Scanning
             let normalized_path = finding.file_path.replace('\\', "/");
-            let (relative_uri, uri_base_id) = if let Some(base) = base_dir {
+            let encode_uri = |raw: &str| -> String {
+                let mut out = String::with_capacity(raw.len());
+                for ch in raw.chars() {
+                    match ch {
+                        ' ' => out.push_str("%20"),
+                        '#' => out.push_str("%23"),
+                        '?' => out.push_str("%3F"),
+                        '%' => out.push_str("%25"),
+                        _ => out.push(ch),
+                    }
+                }
+                out
+            };
+
+            let (raw_uri, uri_base_id) = if let Some(base) = base_dir {
                 let base_path = Path::new(base);
                 let find_path = Path::new(&finding.file_path);
                 if let Ok(rel) = find_path.strip_prefix(base_path) {
                     let rel_str = rel.to_string_lossy().replace('\\', "/");
                     let clean_rel = rel_str.trim_start_matches('/').to_string();
-                    (clean_rel, Some("%SRCROOT%".to_string()))
+                    let final_rel = if clean_rel.is_empty() {
+                        find_path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| normalized_path.clone())
+                    } else {
+                        clean_rel
+                    };
+                    (final_rel, Some("%SRCROOT%".to_string()))
                 } else {
-                    let is_rel = !normalized_path.starts_with('/') && !normalized_path.contains(':');
-                    let base_id = if is_rel { Some("%SRCROOT%".to_string()) } else { None };
-                    (normalized_path, base_id)
+                    let is_windows_abs = normalized_path.as_bytes().get(1) == Some(&b':')
+                        && normalized_path.as_bytes().first().is_some_and(|c| c.is_ascii_alphabetic());
+                    if is_windows_abs {
+                        (format!("file:///{}", normalized_path), None)
+                    } else if normalized_path.starts_with('/') {
+                        (normalized_path, None)
+                    } else {
+                        (normalized_path, Some("%SRCROOT%".to_string()))
+                    }
                 }
             } else {
-                let is_rel = !normalized_path.starts_with('/') && !normalized_path.contains(':');
-                let base_id = if is_rel { Some("%SRCROOT%".to_string()) } else { None };
-                (normalized_path, base_id)
+                let is_windows_abs = normalized_path.as_bytes().get(1) == Some(&b':')
+                    && normalized_path.as_bytes().first().is_some_and(|c| c.is_ascii_alphabetic());
+                if is_windows_abs {
+                    (format!("file:///{}", normalized_path), None)
+                } else if normalized_path.starts_with('/') {
+                    (normalized_path, None)
+                } else {
+                    (normalized_path, Some("%SRCROOT%".to_string()))
+                }
             };
+            let relative_uri = encode_uri(&raw_uri);
 
             let level = Self::severity_to_sarif_level(&finding.severity).to_string();
 
@@ -269,12 +311,14 @@ impl SarifGenerator {
                         },
                         region: SarifRegion {
                             start_line: finding.line_number.max(1),
-                            start_column: finding.column_number,
+                            start_column: finding.column_number.map(|c| c.max(1)),
                             snippet: snippet_opt,
                         },
                     },
                 }],
                 properties: Some(SarifResultProperties {
+                    severity: Some(finding.severity.clone()),
+                    category: Some(finding.vulnerability_class.clone()),
                     quantum_risk: finding.quantum_risk.clone(),
                     confidence: finding.confidence.clone(),
                     remediation: Some(finding.remediation.clone()),

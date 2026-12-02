@@ -88,7 +88,28 @@ impl OsCryptoAuditor {
             Ok(out) if out.status.success() => {
                 let ver_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
                 let lower = ver_str.to_lowercase();
-                let is_pqc = lower.contains("oqs") || lower.contains("mlkem") || lower.contains("kyber") || lower.contains("pqc");
+                let mut is_pqc = lower.contains("oqs") || lower.contains("mlkem") || lower.contains("kyber") || lower.contains("pqc");
+
+                if !is_pqc {
+                    if let Ok(prov) = Command::new("openssl").args(["list", "-providers"]).output() {
+                        if prov.status.success() {
+                            let prov_txt = String::from_utf8_lossy(&prov.stdout).to_lowercase();
+                            if prov_txt.contains("oqsprovider") || prov_txt.contains("oqs provider") {
+                                is_pqc = true;
+                            }
+                        }
+                    }
+                }
+                if !is_pqc {
+                    if let Ok(kems) = Command::new("openssl").args(["list", "-kem-algorithms"]).output() {
+                        if kems.status.success() {
+                            let kem_txt = String::from_utf8_lossy(&kems.stdout).to_lowercase();
+                            if kem_txt.contains("ml-kem") || kem_txt.contains("mlkem") || kem_txt.contains("kyber") {
+                                is_pqc = true;
+                            }
+                        }
+                    }
+                }
 
                 libraries.push(SystemCryptoLibrary {
                     name: "OpenSSL CLI Runtime".to_string(),
@@ -150,8 +171,12 @@ impl OsCryptoAuditor {
 
             for (name, path) in candidates {
                 let exists = std::path::Path::new(path).exists()
+                    || std::path::Path::new(&format!("{}.3", path)).exists()
                     || std::path::Path::new(&format!("/usr/lib/x86_64-linux-gnu/{}", name)).exists()
-                    || std::path::Path::new(&format!("/usr/lib64/{}", name)).exists();
+                    || std::path::Path::new(&format!("/lib/x86_64-linux-gnu/{}", name)).exists()
+                    || std::path::Path::new(&format!("/usr/lib/aarch64-linux-gnu/{}", name)).exists()
+                    || std::path::Path::new(&format!("/usr/lib64/{}", name)).exists()
+                    || std::path::Path::new(&format!("/lib64/{}", name)).exists();
 
                 libraries.push(SystemCryptoLibrary {
                     name: name.to_string(),

@@ -152,21 +152,39 @@ impl RuntimeProcessAuditor {
                             let mut modules = Vec::new();
                             if maps.contains("libcrypto.so") { modules.push("libcrypto.so".to_string()); }
                             if maps.contains("libssl.so") { modules.push("libssl.so".to_string()); }
+                            if maps.contains("libgnutls.so") { modules.push("libgnutls.so".to_string()); }
+                            if maps.contains("libsodium.so") { modules.push("libsodium.so".to_string()); }
+                            if maps.contains("libgcrypt.so") { modules.push("libgcrypt.so".to_string()); }
+                            if maps.contains("libnss3.so") { modules.push("libnss3.so".to_string()); }
+                            if maps.contains("oqsprovider") { modules.push("oqsprovider.so (PQC)".to_string()); }
                             if maps.contains("liboqs.so") { modules.push("liboqs.so (PQC)".to_string()); }
 
                             if !modules.is_empty() {
                                 let comm_path = format!("/proc/{}/comm", pid);
                                 let name = std::fs::read_to_string(&comm_path).unwrap_or_else(|_| "process".to_string()).trim().to_string();
-                                let has_pqc = modules.iter().any(|m| m.contains("liboqs"));
+                                let exe_path = std::fs::read_link(format!("/proc/{}/exe", pid))
+                                    .map(|p| p.to_string_lossy().to_string())
+                                    .unwrap_or_else(|_| format!("/proc/{}/exe", pid));
+                                let rss_mb = std::fs::read_to_string(format!("/proc/{}/status", pid))
+                                    .ok()
+                                    .and_then(|st| {
+                                        st.lines().find_map(|line| {
+                                            line.strip_prefix("VmRSS:").and_then(|rest| {
+                                                rest.split_whitespace().next()?.parse::<f32>().ok().map(|kb| kb / 1024.0)
+                                            })
+                                        })
+                                    })
+                                    .unwrap_or(0.0);
+                                let has_pqc = modules.iter().any(|m| m.contains("liboqs") || m.contains("oqsprovider"));
                                 results.push(RunningCryptoProcess {
                                     pid,
                                     name,
-                                    executable_path: format!("/proc/{}/exe", pid),
+                                    executable_path: exe_path,
                                     loaded_crypto_modules: modules,
                                     runtime_posture: if has_pqc { "QUANTUM_RESILIENT".to_string() } else { "CLASSICAL_VULNERABLE".to_string() },
-                                    memory_rss_mb: 32.0,
+                                    memory_rss_mb: (rss_mb * 10.0).round() / 10.0,
                                     risk_score: if has_pqc { 15 } else { 75 },
-                                    recommendation: "Deploy OpenSSL 3.3 with oqs-provider module enabled.".to_string(),
+                                    recommendation: "Deploy OpenSSL 3.3+ with oqs-provider or OpenSSL 3.5+ native ML-KEM enabled.".to_string(),
                                 });
                             }
                         }

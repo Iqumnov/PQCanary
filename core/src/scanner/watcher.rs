@@ -5,14 +5,16 @@
 //! parsing on dirty files only, and computes real-time regression delta reports.
 
 use serde::{Serialize, Deserialize};
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use crate::scanner::orchestrator::ComprehensiveFinding;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileWatchState {
     pub path: String,
     pub mtime_secs: u64,
+    #[serde(default)]
+    pub mtime_nanos: u32,
     pub file_size_bytes: u64,
     pub last_findings_count: usize,
 }
@@ -44,7 +46,8 @@ impl WorkspaceWatcher {
         let path = Path::new(root);
 
         if path.exists() {
-            Self::traverse_directory(path, &mut files);
+            let mut visited = HashSet::new();
+            Self::traverse_directory(path, 0, &mut visited, &mut files);
         }
 
         WorkspaceWatchSnapshot {
@@ -63,16 +66,20 @@ impl WorkspaceWatcher {
         let path = Path::new(&snapshot.root_path);
 
         if path.exists() {
-            Self::traverse_directory(path, &mut current_files);
+            let mut visited = HashSet::new();
+            Self::traverse_directory(path, 0, &mut visited, &mut current_files);
         }
 
         let mut dirty = Vec::new();
 
-        // Detect modified or added files
+        // Detect modified or added files (sub-second nanosecond precision)
         for (f_path, state) in &current_files {
             match snapshot.files.get(f_path) {
                 Some(prev) => {
-                    if prev.mtime_secs != state.mtime_secs || prev.file_size_bytes != state.file_size_bytes {
+                    if prev.mtime_secs != state.mtime_secs
+                        || prev.mtime_nanos != state.mtime_nanos
+                        || prev.file_size_bytes != state.file_size_bytes
+                    {
                         dirty.push(f_path.clone());
                     }
                 }
@@ -81,30 +88,52 @@ impl WorkspaceWatcher {
                 }
             }
         }
+        // Detect deleted files
+        for prev_path in snapshot.files.keys() {
+            if !current_files.contains_key(prev_path) {
+                dirty.push(prev_path.clone());
+            }
+        }
+        dirty.sort();
 
-        // Compare findings delta
-        let prev_ids: Vec<String> = snapshot.active_findings.iter()
-            .map(|f| format!("{}:{}:{}", f.file_path, f.line_number, f.vulnerability_class))
-            .collect();
-        let curr_ids: Vec<String> = current_findings.iter()
-            .map(|f| format!("{}:{}:{}", f.file_path, f.line_number, f.vulnerability_class))
-            .collect();
+        // Compare findings delta using exact multiset keys
+        let make_key = |f: &ComprehensiveFinding| -> String {
+            format!(
+                "{}:{}:{}:{}:{}",
+                f.file_path,
+                f.line_number,
+                f.rule_id.as_deref().unwrap_or(&f.vulnerability_class),
+                f.severity,
+                f.fingerprint.as_deref().unwrap_or("")
+            )
+        };
 
-        let new_findings: Vec<ComprehensiveFinding> = current_findings.iter()
-            .filter(|f| !prev_ids.contains(&format!("{}:{}:{}", f.file_path, f.line_number, f.vulnerability_class)))
-            .cloned()
-            .collect();
-
-        let resolved_count = prev_ids.iter().filter(|id| !curr_ids.contains(id)).count();
+        let mut prev_counts: HashMap<String, usize> = HashMap::new();
+        for f in &snapshot.active_findings {
+            *prev_counts.entry(make_key(f)).or_insert(0) += 1;
+        }
+        let mut remaining_prev = prev_counts.clone();
+        let mut new_findings = Vec::new();
+        for f in current_findings {
+            let k = make_key(f);
+            if let Some(cnt) = remaining_prev.get_mut(&k) {
+                if *cnt > 0 {
+                    *cnt -= 1;
+                    continue;
+                }
+            }
+            new_findings.push(f.clone());
+        }
+        let resolved_count: usize = remaining_prev.values().sum();
 
         // Update snapshot
         snapshot.files = current_files;
         snapshot.active_findings = current_findings.to_vec();
 
-        let summary = if dirty.is_empty() {
+        let summary = if dirty.is_empty() && new_findings.is_empty() && resolved_count == 0 {
             "Workspace unchanged. Zero dirty files detected.".to_string()
         } else {
-            format!("Audited {} modified file(s). Found {} new finding(s), resolved {}.",
+            format!("Audited {} changed file(s). Found {} new finding(s), resolved {}.",
                 dirty.len(), new_findings.len(), resolved_count)
         };
 
@@ -150,9 +179,34 @@ impl WorkspaceWatcher {
         }
     }
 
-    fn traverse_directory(dir: &Path, files: &mut HashMap<String, FileWatchState>) {
+    fn traverse_directory(
+        dir: &Path,
+        depth: usize,
+        visited: &mut HashSet<PathBuf>,
+        files: &mut HashMap<String, FileWatchState>,
+    ) {
+        const MAX_WATCH_DEPTH: usize = 32;
+        const MAX_WATCH_FILES: usize = 100_000;
+        if depth > MAX_WATCH_DEPTH || files.len() >= MAX_WATCH_FILES {
+            return;
+        }
+        if let Ok(canon) = std::fs::canonicalize(dir) {
+            if !visited.insert(canon) {
+                return;
+            }
+        }
         if let Ok(entries) = std::fs::read_dir(dir) {
             for entry in entries.flatten() {
+                if files.len() >= MAX_WATCH_FILES {
+                    break;
+                }
+                let ftype = match entry.file_type() {
+                    Ok(t) => t,
+                    Err(_) => continue,
+                };
+                if ftype.is_symlink() {
+                    continue;
+                }
                 let p = entry.path();
                 let name = entry.file_name().to_string_lossy().to_string();
 
@@ -160,19 +214,19 @@ impl WorkspaceWatcher {
                     continue;
                 }
 
-                if p.is_dir() {
-                    Self::traverse_directory(&p, files);
-                } else if p.is_file() {
+                if ftype.is_dir() {
+                    Self::traverse_directory(&p, depth + 1, visited, files);
+                } else if ftype.is_file() {
                     if let Ok(meta) = entry.metadata() {
-                        let mtime = meta.modified().ok()
+                        let dur = meta.modified().ok()
                             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                            .map(|d| d.as_secs())
-                            .unwrap_or(0);
+                            .unwrap_or_default();
 
                         let p_str = p.to_string_lossy().to_string();
                         files.insert(p_str.clone(), FileWatchState {
                             path: p_str,
-                            mtime_secs: mtime,
+                            mtime_secs: dur.as_secs(),
+                            mtime_nanos: dur.subsec_nanos(),
                             file_size_bytes: meta.len(),
                             last_findings_count: 0,
                         });
@@ -180,6 +234,10 @@ impl WorkspaceWatcher {
                 }
             }
         }
+    }
+
+    fn esc_md(s: &str) -> String {
+        s.replace('|', "\\|").replace(['\r', '\n', '`'], " ")
     }
 
     /// Formats the watch delta report as readable Markdown
@@ -195,7 +253,7 @@ impl WorkspaceWatcher {
         if !report.dirty_files_detected.is_empty() {
             md.push_str("### Modified Files in Cycle\n\n");
             for f in &report.dirty_files_detected {
-                md.push_str(&format!("* `{}`\n", f));
+                md.push_str(&format!("* `{}`\n", Self::esc_md(f)));
             }
             md.push('\n');
         }
@@ -206,7 +264,11 @@ impl WorkspaceWatcher {
             md.push_str("| :--- | :--- | :--- | :--- | :--- |\n");
             for f in &report.delta_findings {
                 md.push_str(&format!("| `{}` | {} | {} | `{}` | {} |\n",
-                    f.file_path, f.line_number, f.vulnerability_class, f.severity, f.remediation
+                    Self::esc_md(&f.file_path),
+                    f.line_number,
+                    Self::esc_md(&f.vulnerability_class),
+                    Self::esc_md(&f.severity),
+                    Self::esc_md(&f.remediation)
                 ));
             }
         }

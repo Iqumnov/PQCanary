@@ -48,8 +48,10 @@ impl CmvpFirmwareRegistry {
         let mut matched: Option<CmvpCertificateRecord> = None;
 
         if !query_lower.trim().is_empty() {
+            let normalized_query = query_lower.replace("safenet ", "");
             for record in &registry {
                 if record.module_name.to_lowercase().contains(&query_lower)
+                    || record.module_name.to_lowercase().contains(&normalized_query)
                     || record.vendor_name.to_lowercase().contains(&query_lower)
                     || record.certificate_number.to_string() == module_query.trim()
                 {
@@ -62,11 +64,17 @@ impl CmvpFirmwareRegistry {
         let mut notes = Vec::new();
 
         if let Some(ref cert) = matched {
-            let fw_matches = cert.validated_firmware_versions.iter().any(|v| v.to_lowercase() == fw_clean || fw_clean.is_empty());
+            let fw_matches = !fw_clean.is_empty()
+                && cert.validated_firmware_versions.iter().any(|v| v.to_lowercase() == fw_clean);
             let is_fips140_3 = cert.fips_standard.contains("140-3");
             let has_pqc = !cert.approved_pqc_algorithms.is_empty();
 
-            if fw_matches {
+            if fw_clean.is_empty() {
+                notes.push(format!(
+                    "WARNING: No firmware version supplied to verify against NIST CMVP Cert #{}.",
+                    cert.certificate_number
+                ));
+            } else if fw_matches {
                 notes.push(format!("Firmware '{}' is officially listed in NIST CMVP Cert #{}.", firmware_version, cert.certificate_number));
             } else {
                 notes.push(format!("WARNING: Firmware '{}' is NOT in the official CMVP Cert #{} validation list. Uncertified build.", firmware_version, cert.certificate_number));

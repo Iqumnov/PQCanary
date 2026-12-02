@@ -53,6 +53,9 @@ impl LifNeuron {
 
     /// Step using the Euler method (first-order, fast but less accurate)
     pub fn step_euler(&mut self, i_ext: f64, dt: f64) -> bool {
+        if !dt.is_finite() || dt <= 0.0 || !i_ext.is_finite() {
+            return false;
+        }
         if self.current_refractory > 0 {
             self.current_refractory -= 1;
             self.v_mem = self.v_reset; // Clamp during refractory
@@ -75,6 +78,9 @@ impl LifNeuron {
     /// Dramatically more accurate for stiff membrane dynamics.
     /// dV/dt = f(t, V) = [-(V - V_rest) + R_m * I] / τ_m
     pub fn step_rk4(&mut self, i_ext: f64, dt: f64) -> bool {
+        if !dt.is_finite() || dt <= 0.0 || !i_ext.is_finite() {
+            return false;
+        }
         if self.current_refractory > 0 {
             self.current_refractory -= 1;
             self.v_mem = self.v_reset;
@@ -218,11 +224,12 @@ impl StdpRule {
         }
     }
 
-    /// Compute the STDP weight update given the time difference Δt = t_pre - t_post (ms).
-    /// Δt > 0: pre fires before post → LTP (potentiation)
-    /// Δt < 0: post fires before pre → LTD (depression)
+    /// Compute the STDP weight update given the spike timing difference Δt = t_post - t_pre (ms).
+    /// Δt > 0: pre fires before post (causal) → LTP (potentiation)
+    /// Δt < 0: post fires before pre (anti-causal) → LTD (depression)
+    /// Δt = 0: simultaneous firing yields zero net shift
     pub fn delta_weight(&self, delta_t_ms: f64) -> f64 {
-        if delta_t_ms.is_nan() || self.tau_plus <= 0.0 || self.tau_minus <= 0.0 {
+        if delta_t_ms.is_nan() || !delta_t_ms.is_finite() || delta_t_ms == 0.0 || self.tau_plus <= 0.0 || self.tau_minus <= 0.0 {
             return 0.0;
         }
         if delta_t_ms > 0.0 {
@@ -261,7 +268,8 @@ pub fn poisson_spike_train(rate_hz: f64, duration_ms: f64, dt_ms: f64) -> Vec<bo
 
     for _ in 0..n_steps {
         rng_state = rng_state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        let rand_01 = (rng_state >> 33) as f64 / (u32::MAX as f64);
+        // Upper 53 bits normalized to [0.0, 1.0) so Poisson probabilities across (0.5, 1.0) sample accurately
+        let rand_01 = ((rng_state >> 11) as f64) / ((1u64 << 53) as f64);
         train.push(rand_01 < prob_per_step);
     }
     train
@@ -307,6 +315,9 @@ pub struct SnnCompiler {
     time_step: f64,  // ms
     stdp: Option<StdpRule>,
     tick: usize,
+    input_size: usize,
+    hidden_size: usize,
+    output_size: usize,
 }
 
 impl SnnCompiler {
@@ -317,6 +328,9 @@ impl SnnCompiler {
             time_step,
             stdp: None,
             tick: 0,
+            input_size: 0,
+            hidden_size: 0,
+            output_size: 0,
         }
     }
 
@@ -341,8 +355,8 @@ impl SnnCompiler {
     /// Simulate the full network for `ticks` steps.
     /// Uses RK4 ODE integration for accuracy.
     ///
-    /// `input_currents`: external current per neuron per tick (nA).
-    ///   Dimension: [tick][neuron_idx]. If None, zero external input is used.
+    /// `input_currents`: external current per neuron (nA), held constant across ticks.
+    ///   Dimension: [neuron_idx]. Missing indices default to zero external input.
     #[allow(clippy::needless_range_loop)]
     pub fn simulate(
         &mut self,
@@ -357,11 +371,11 @@ impl SnnCompiler {
         for t in 0..ticks {
             self.tick = t;
 
-            // Phase 1: deliver all queued synaptic currents via synapse tick()
+            // Phase 1: deliver all queued excitatory and inhibitory synaptic currents via synapse tick()
             let mut incoming_current = vec![0.0f64; num_neurons];
             for syn in self.synapses.iter_mut() {
                 let delivered = syn.tick();
-                if delivered > 0.0 {
+                if delivered != 0.0 && syn.post_index < num_neurons {
                     incoming_current[syn.post_index] += delivered;
                 }
             }
@@ -383,11 +397,11 @@ impl SnnCompiler {
 
             // Phase 4: enqueue new spikes into downstream synapses
             for syn in self.synapses.iter_mut() {
-                if current_spikes[syn.pre_index] {
+                if syn.pre_index < num_neurons && current_spikes[syn.pre_index] {
                     syn.enqueue_spike();
                     syn.last_pre_spike = Some(t);
                 }
-                if current_spikes[syn.post_index] {
+                if syn.post_index < num_neurons && current_spikes[syn.post_index] {
                     syn.last_post_spike = Some(t);
                 }
             }
@@ -395,6 +409,9 @@ impl SnnCompiler {
             // Phase 5: STDP weight update if enabled (only when a spike occurred this tick)
             if let Some(ref stdp_rule) = self.stdp {
                 for syn in self.synapses.iter_mut() {
+                    if syn.pre_index >= num_neurons || syn.post_index >= num_neurons {
+                        continue;
+                    }
                     let pre_spiked_now = current_spikes[syn.pre_index];
                     let post_spiked_now = current_spikes[syn.post_index];
                     if pre_spiked_now || post_spiked_now {
@@ -446,6 +463,9 @@ impl SnnCompiler {
     pub fn build_triage_network(&mut self, input_size: usize, hidden_size: usize, output_size: usize) {
         self.neurons.clear();
         self.synapses.clear();
+        self.input_size = input_size;
+        self.hidden_size = hidden_size;
+        self.output_size = output_size;
 
         // Add input neurons
         for _ in 0..input_size { self.add_neuron(); }
@@ -463,24 +483,28 @@ impl SnnCompiler {
         let xavier_hidden = (2.0 / ((fan_in_hidden + hidden_size).max(1)) as f64).sqrt();
         let xavier_output = (2.0 / ((fan_in_output + output_size).max(1)) as f64).sqrt();
 
-        // Connect input → hidden (fully connected)
+        let next_u01 = |rng: &mut u64| -> f64 {
+            *rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (((*rng >> 11) as f64) / ((1u64 << 53) as f64)).max(1e-15)
+        };
+
+        // Connect input → hidden (fully connected) using two independent uniform draws for Box-Muller
         let mut rng: u64 = 0xDEADBEEF_CAFEBABE;
         for i in 0..input_size {
             for h in 0..hidden_size {
-                rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                let u = (((rng >> 11) as f64) / ((1u64 << 53) as f64)).max(1e-15);
-                // Box-Muller transform for Gaussian weight
-                let w = xavier_hidden * ((-2.0 * u.ln()).sqrt() * (2.0 * std::f64::consts::PI * u).cos());
+                let u1 = next_u01(&mut rng);
+                let u2 = next_u01(&mut rng);
+                let w = xavier_hidden * ((-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos());
                 self.add_synapse(i, input_size + h, w.max(0.0), 1);
             }
         }
 
-        // Connect hidden → output (fully connected)
+        // Connect hidden → output (fully connected) using two independent uniform draws for Box-Muller
         for h in 0..hidden_size {
             for o in 0..output_size {
-                rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                let u = (((rng >> 11) as f64) / ((1u64 << 53) as f64)).max(1e-15);
-                let w = xavier_output * ((-2.0 * u.ln()).sqrt() * (2.0 * std::f64::consts::PI * u).cos());
+                let u1 = next_u01(&mut rng);
+                let u2 = next_u01(&mut rng);
+                let w = xavier_output * ((-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos());
                 self.add_synapse(input_size + h, input_size + hidden_size + o, w.max(0.0), 1);
             }
         }
@@ -493,22 +517,20 @@ impl SnnCompiler {
     pub fn classify(&mut self, features: &[f64], duration_ms: f64) -> usize {
         let dt = if self.time_step > 0.0 && self.time_step.is_finite() { self.time_step } else { 1.0 };
         let ticks = if duration_ms > 0.0 && duration_ms.is_finite() { (duration_ms / dt) as usize } else { 0 };
-        let input_size = features.len();
         let total_neurons = self.neurons.len();
         if total_neurons == 0 || ticks == 0 {
             return 0;
         }
-        let output_size = total_neurons.saturating_sub(input_size).saturating_sub(
-            // Infer hidden size from synapse structure — simplified: use half of total minus input
-            input_size
-        );
+        let output_start = if self.output_size > 0 && self.input_size + self.hidden_size < total_neurons {
+            self.input_size + self.hidden_size
+        } else {
+            total_neurons.saturating_sub(total_neurons.saturating_sub(features.len()).max(1))
+        };
 
-        // Generate Poisson spike trains for each input feature
+        // Generate rate-coded drive currents for each input feature
         let mut input_currents = vec![0.0f64; total_neurons];
         for (i, &feature) in features.iter().enumerate() {
             if i >= total_neurons { break; }
-            // Rate coding: feature → current proportional to desired rate
-            // Max rate = 100Hz → at dt=0.1ms, rate threshold = 10nA driving 100Hz output
             input_currents[i] = feature * 5.0; // Scale to nA
         }
 
@@ -519,8 +541,7 @@ impl SnnCompiler {
 
         let (_, _stats) = self.simulate(ticks, &input_currents);
 
-        // Find the output neuron (last output_size neurons) with highest firing rate
-        let output_start = total_neurons.saturating_sub(output_size.max(1));
+        // Find the output neuron with highest firing rate
         let rates: Vec<f64> = self.neurons[output_start..]
             .iter()
             .map(|n| n.firing_rate_hz(duration_ms))

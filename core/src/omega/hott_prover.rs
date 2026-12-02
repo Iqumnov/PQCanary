@@ -121,10 +121,14 @@ impl Term {
             Term::NatLit(n) => n.to_string(),
             Term::Succ(t) => format!("Nat.succ ({})", t.to_lean4()),
             Term::BitVecLit(v, w) => format!("({}#{} : BitVec {})", v, w, w),
-            Term::Sorry(msg) => format!("(by sorry -- {})", msg),
+            Term::Sorry(msg) => format!("(by /- {} -/ sorry)", msg.replace("-/", "- /")),
             Term::Apply(name, args) => {
-                let arg_strs: Vec<String> = args.iter().map(|a| a.to_lean4()).collect();
-                format!("({} {})", name, arg_strs.join(" "))
+                if args.is_empty() {
+                    name.clone()
+                } else {
+                    let arg_strs: Vec<String> = args.iter().map(|a| a.to_lean4()).collect();
+                    format!("({} {})", name, arg_strs.join(" "))
+                }
             }
         }
     }
@@ -229,7 +233,12 @@ impl HottProver {
     /// Generate the type alias section.
     fn type_alias_section(&self, algorithm_name: &str, key_bits: u32, block_bits: u32) -> String {
         format!(
-"-- Type aliases for {alg}\ndef {alg}.Key := BitVec {key}\ndef {alg}.Block := BitVec {block}\ndef {alg}.Encrypt : {alg}.Key → {alg}.Block → {alg}.Block := fun _ b => b  -- axiomatized\ndef {alg}.Decrypt : {alg}.Key → {alg}.Block → {alg}.Block := fun _ b => b  -- axiomatized\n",
+"-- Type aliases & uninterpreted cipher oracle signatures for {alg}
+def {alg}.Key := BitVec {key}
+def {alg}.Block := BitVec {block}
+opaque {alg}.Encrypt : {alg}.Key → {alg}.Block → {alg}.Block
+opaque {alg}.Decrypt : {alg}.Key → {alg}.Block → {alg}.Block
+",
             alg = algorithm_name, key = key_bits, block = block_bits
         )
     }
@@ -390,15 +399,24 @@ impl HottProver {
             _ => (256u32, 256u32),
         };
 
+        // Ensure Lean 4 identifiers stay valid when callers pass hyphenated/spaced names (e.g. "ML-KEM-768")
+        let mut safe_alg: String = algorithm_name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+            .collect();
+        if safe_alg.is_empty() || safe_alg.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            safe_alg.insert(0, 'A');
+        }
+
         let mut output = self.preamble();
-        output.push_str(&self.type_alias_section(algorithm_name, key_bits, block_bits));
+        output.push_str(&self.type_alias_section(&safe_alg, key_bits, block_bits));
         output.push('\n');
 
         // Emit all security invariants
         let invariants = vec![
-            self.injectivity_invariant(algorithm_name),
-            self.round_trip_invariant(algorithm_name),
-            self.semantic_security_invariant(algorithm_name),
+            self.injectivity_invariant(&safe_alg),
+            self.round_trip_invariant(&safe_alg),
+            self.semantic_security_invariant(&safe_alg),
         ];
 
         for invariant in &invariants {

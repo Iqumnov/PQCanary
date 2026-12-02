@@ -3,18 +3,24 @@
  * Provides offline capabilities, asset caching, and PWA installation support.
  */
 
-const CACHE_NAME = 'pqcanary-pwa-v1.2';
+const CACHE_NAME = 'pqcanary-pwa-v1.4';
 
 const STATIC_PRECACHE = [
   '/',
   '/manifest.webmanifest',
-  '/manifest.json',
   '/PQCanary.svg',
   '/favicon.png',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
   '/icons/icon-maskable-512.png',
-  '/icons/apple-touch-icon.png'
+  '/icons/apple-touch-icon.png',
+  '/wasm/pqcanary_core.js',
+  '/wasm/pqcanary_core.d.ts',
+  '/docs',
+  '/docs/installation',
+  '/docs/fips-203',
+  '/docs/cbom-attestation',
+  '/docs/cli-reference'
 ];
 
 self.addEventListener('install', (event) => {
@@ -43,25 +49,34 @@ self.addEventListener('fetch', (event) => {
   const request = event.request;
   const url = new URL(request.url);
 
-  // Skip non-GET requests and non-http protocols
-  if (request.method !== 'GET' || !url.protocol.startsWith('http')) {
-    return;
-  }
-
-  // Pass through Vite & Vinxi dev server internals, HMR, and build pipelines directly
+  // Skip non-GET requests, non-http protocols, and third-party origins
   if (
-    url.pathname.startsWith('/_build') ||
-    url.pathname.startsWith('/@vite') ||
-    url.pathname.startsWith('/@fs') ||
-    url.pathname.includes('node_modules') ||
-    url.pathname.includes('.vinxi') ||
-    url.search.includes('v=')
+    request.method !== 'GET' ||
+    !url.protocol.startsWith('http') ||
+    url.origin !== self.location.origin
   ) {
     return;
   }
 
-  // Network-only for dynamic API endpoints and concolic backend execution
-  if (url.pathname.startsWith('/api') || url.pathname.startsWith('/scan') || url.pathname.startsWith('/concolic')) {
+  // Pass through Vite & Vinxi dev server internals and HMR directly (keep /_build/assets cached for production PWA)
+  if (
+    url.pathname.startsWith('/@vite') ||
+    url.pathname.startsWith('/@fs') ||
+    url.pathname.includes('node_modules') ||
+    url.pathname.includes('.vinxi') ||
+    url.searchParams.has('v')
+  ) {
+    return;
+  }
+
+  // Network-only for all dynamic REST API & health/metrics endpoints
+  const apiPrefixes = [
+    '/api', '/scan', '/concolic', '/thermodynamics', '/hott', '/patch', '/cbom', '/sarif',
+    '/probe', '/report', '/qramm', '/audit', '/binary', '/hndl', '/runtime', '/mesh',
+    '/cloud-kms', '/baseline', '/diff', '/classify', '/cognitive', '/sandbox', '/qpu',
+    '/bio', '/decoherence', '/metrics', '/rules', '/health', '/version'
+  ];
+  if (apiPrefixes.some((p) => url.pathname === p || url.pathname.startsWith(p + '/'))) {
     return;
   }
 
@@ -94,22 +109,39 @@ self.addEventListener('fetch', (event) => {
   // Static Assets (JS chunks, CSS, SVG, PNG, fonts, wasm): Cache-First with stale-while-revalidate
   event.respondWith(
     caches.match(request).then((cachedResponse) => {
+      const canCache = (resp) => {
+        if (!resp || resp.status !== 200) return false;
+        const cc = (resp.headers.get('cache-control') || '').toLowerCase();
+        return !cc.includes('no-store');
+      };
+
       if (cachedResponse) {
-        fetch(request).then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, networkResponse));
-          }
-        }).catch(() => {});
+        fetch(request)
+          .then((networkResponse) => {
+            if (canCache(networkResponse)) {
+              const clone = networkResponse.clone();
+              caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+            }
+          })
+          .catch(() => {});
         return cachedResponse;
       }
 
-      return fetch(request).then((networkResponse) => {
-        if (networkResponse && networkResponse.status === 200) {
-          const responseToCache = networkResponse.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, responseToCache));
-        }
-        return networkResponse;
-      });
+      return fetch(request)
+        .then((networkResponse) => {
+          if (canCache(networkResponse)) {
+            const responseToCache = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, responseToCache));
+          }
+          return networkResponse;
+        })
+        .catch(() => {
+          return new Response('PQCanary asset unavailable offline.', {
+            status: 503,
+            statusText: 'Service Unavailable',
+            headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+          });
+        });
     })
   );
 });

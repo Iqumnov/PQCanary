@@ -25,6 +25,11 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
+      - name: Setup Rust Toolchain (wasm32 check fallback)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
 
@@ -91,6 +96,11 @@ jobs:
         with:
           targets: x86_64-unknown-linux-gnu, x86_64-unknown-linux-musl
 
+      - name: Setup Rust Toolchain (wasm32 check fallback)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
 
@@ -112,7 +122,7 @@ jobs:
           mkdir -p linux-dist
           tar -czvf linux-dist/pqcanary-linux-x86_64.tar.gz -C target/x86_64-unknown-linux-gnu/release pqcanary pqcanary-mcp
           tar -czvf linux-dist/pqcanary-linux-x86_64-musl.tar.gz -C target/x86_64-unknown-linux-musl/release pqcanary pqcanary-mcp
-          cp linux-dist/pqcanary-linux-x86_64-musl.tar.gz linux-dist/pqcanary-v0.1.0-x86_64-unknown-linux-musl.tar.gz
+          cp linux-dist/pqcanary-linux-x86_64-musl.tar.gz linux-dist/pqcanary-v1.0.0-x86_64-unknown-linux-musl.tar.gz
           cp target/x86_64-unknown-linux-gnu/release/pqcanary linux-dist/pqcanary-linux-x64-cli
 
       - name: Build Web UI
@@ -143,6 +153,38 @@ jobs:
             web/src-tauri/target/release/bundle/*/*
           if-no-files-found: ignore
 
+  # ─── 2b. Linux ARM64 Release (Static Musl CLI & MCP) ────────────────────────
+  build-linux-arm64:
+    name: Build Linux ARM64 (Musl Static)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install System Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential musl-tools pkg-config
+
+      - name: Setup Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+
+      - name: Build Native CLI & MCP (aarch64-unknown-linux-musl)
+        env:
+          CC_aarch64_unknown_linux_musl: musl-gcc
+        run: |
+          cargo build --release --target aarch64-unknown-linux-musl --bin pqcanary --bin pqcanary-mcp
+          mkdir -p linux-arm64-dist
+          tar -czvf linux-arm64-dist/pqcanary-linux-aarch64.tar.gz -C target/aarch64-unknown-linux-musl/release pqcanary pqcanary-mcp
+          cp linux-arm64-dist/pqcanary-linux-aarch64.tar.gz linux-arm64-dist/pqcanary-v1.0.0-aarch64-unknown-linux-musl.tar.gz
+
+      - name: Upload Linux ARM64 CLI Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pqcanary-linux-arm64-cli
+          path: linux-arm64-dist/*
+
   # ─── 3. macOS Release Matrix (Universal Apple Silicon & Intel) ─────────────
   build-macos:
     name: Build macOS (Apple Silicon arm64 & Intel x86_64)
@@ -162,8 +204,8 @@ jobs:
           mkdir -p macos-dist
           tar -czvf macos-dist/pqcanary-darwin-arm64.tar.gz -C target/aarch64-apple-darwin/release pqcanary pqcanary-mcp
           tar -czvf macos-dist/pqcanary-darwin-x86_64.tar.gz -C target/x86_64-apple-darwin/release pqcanary pqcanary-mcp
-          cp macos-dist/pqcanary-darwin-arm64.tar.gz macos-dist/pqcanary-v0.1.0-aarch64-apple-darwin.tar.gz
-          cp macos-dist/pqcanary-darwin-x86_64.tar.gz macos-dist/pqcanary-v0.1.0-x86_64-apple-darwin.tar.gz
+          cp macos-dist/pqcanary-darwin-arm64.tar.gz macos-dist/pqcanary-v1.0.0-aarch64-apple-darwin.tar.gz
+          cp macos-dist/pqcanary-darwin-x86_64.tar.gz macos-dist/pqcanary-v1.0.0-x86_64-apple-darwin.tar.gz
 
       - name: Upload macOS CLI Artifacts
         uses: actions/upload-artifact@v4
@@ -195,6 +237,11 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+
+      - name: Setup Rust Toolchain (wasm32 check fallback)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -232,6 +279,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Setup Rust Toolchain (wasm32 check fallback)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -304,13 +356,13 @@ jobs:
           context: .
           file: ./Dockerfile
           push: ${{ startsWith(github.ref, 'refs/tags/v') }}
-          tags: ${{ steps.meta.outputs.tags || 'pqcanary/pqcanary:latest' }}
+          tags: ${{ steps.meta.outputs.tags || 'ghcr.io/iqumnov/pqcanary:latest' }}
           labels: ${{ steps.meta.outputs.labels }}
 
   # ─── 7. GitHub Release Publisher ──────────────────────────────────────────
   publish-release:
     name: Publish Official GitHub Release
-    needs: [build-windows, build-linux, build-macos, build-android-apk, build-wasm-web]
+    needs: [build-windows, build-linux, build-linux-arm64, build-macos, build-android-apk, build-wasm-web]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -332,7 +384,7 @@ jobs:
             tar -czvf dist/pqcanary-web-static.tar.gz -C release-assets/pqcanary-web-dist . 2>/dev/null || true
           fi
           # Copy only distribution packages, archives, installers, and standalone binaries
-          find release-assets/ -type f \( -name "*.tar.gz" -o -name "*.zip" -o -name "*.deb" -o -name "*.AppImage" -o -name "*.msi" -o -name "*.apk" -o -name "*setup*.exe" -o -name "*Setup*.exe" \) -exec cp {} dist/ \;
+          find release-assets/ -type f \( -name "*.tar.gz" -o -name "*.zip" -o -name "*.deb" -o -name "*.AppImage" -o -name "*.msi" -o -name "*.dmg" -o -name "*.apk" -o -name "*setup*.exe" -o -name "*Setup*.exe" -o -name "pqcanary-linux-x64-cli" \) -exec cp {} dist/ \;
           cd dist
           sha256sum * > SHA256SUMS.txt 2>/dev/null || true
           echo "=== Prepared Release Assets ($(ls -1 | wc -l) files) ==="

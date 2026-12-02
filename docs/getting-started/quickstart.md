@@ -31,7 +31,7 @@ pqcanary scan /path/to/project
 
 ### Example Terminal Output
 ```
-INFO: PQCanary 0.1.0 starting multi-engine scan on: ./src
+INFO: PQCanary 1.0.0 starting multi-engine scan on: ./src
 INFO: Discovered 42 source files. Executing parallel AST analysis...
 WARNING: PQC-ASYM-001: Classical RSA Key Generation Detected
   File: src/auth/token.ts:45
@@ -140,13 +140,13 @@ Verify whether remote network endpoints have deployed post-quantum hybrid key ex
 ### Probe a TLS Endpoint (HTTPS)
 Tests whether the remote web server supports `X25519MLKEM768` (0x11ec):
 ```bash
-pqcanary probe tls cloudflare.com:443
+pqcanary probe cloudflare.com:443
 ```
 
 ### Probe an SSH Endpoint
 Tests whether the remote SSH daemon negotiates `sntrup761x25519-sha512@openssh.com` or `mlkem768x25519-sha256`:
 ```bash
-pqcanary probe ssh github.com:22
+pqcanary probe-ssh github.com:22
 ```
 
 ---

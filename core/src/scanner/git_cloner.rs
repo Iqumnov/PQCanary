@@ -71,12 +71,22 @@ impl GitRepositoryFetcher {
     /// Check if a target path string is a Git, GitHub, GitLab, or Bitbucket repository URL.
     pub fn is_git_repository_url(target: &str) -> bool {
         let raw = target.trim();
+        if raw.starts_with("git@") && !raw.contains(char::is_whitespace) {
+            return true;
+        }
         let t = Self::normalize_git_url(raw);
-
-        t.contains("github.com")
-            || t.contains("gitlab.com")
-            || t.contains("bitbucket.org")
-            || t.ends_with(".git")
+        if let Ok(parsed) = reqwest::Url::parse(&t) {
+            if let Some(host) = parsed.host_str() {
+                let h = host.to_ascii_lowercase();
+                if h == "github.com" || h == "www.github.com" || h == "gitlab.com" || h == "www.gitlab.com" || h == "bitbucket.org" || h == "www.bitbucket.org" {
+                    return true;
+                }
+            }
+            if parsed.path().ends_with(".git") {
+                return true;
+            }
+        }
+        t.ends_with(".git") && !t.contains(char::is_whitespace)
     }
 
     /// Convert a Git repository URL (GitHub, GitLab, Bitbucket) into a zip download URL.
@@ -170,6 +180,10 @@ impl GitRepositoryFetcher {
 
         for i in 0..archive.len() {
             if let Ok(mut file) = archive.by_index(i) {
+                // Skip symlink entries to prevent symlink-based filesystem escape
+                if file.unix_mode().is_some_and(|m| (m & 0o170000) == 0o120000) {
+                    continue;
+                }
                 let outpath = match file.enclosed_name() {
                     Some(path) => dest.join(path),
                     None => continue,
@@ -227,8 +241,8 @@ impl GitRepositoryFetcher {
             return Err("Prohibited git protocol helper rejected.".to_string());
         }
 
-        // Validate network target for SSRF protection
-        if let Err(e) = crate::api::validate_network_target(clean_target) {
+        // Validate network target for SSRF protection without blocking Tokio runtime threads
+        if let Err(e) = crate::api::validate_network_target_async(clean_target).await {
             return Err(format!("Network target validation failed: {}", e));
         }
 
@@ -239,7 +253,7 @@ impl GitRepositoryFetcher {
         let mut cmd = Command::new("git");
         cmd.kill_on_drop(true)
             .env("GIT_ALLOW_PROTOCOL", "https:http:git:ssh")
-            .args(["-c", "protocol.ext.allow=never", "clone", "--depth", "1", "--single-branch", "--", clean_target,
+            .args(["-c", "protocol.ext.allow=never", "-c", "protocol.file.allow=never", "-c", "core.symlinks=false", "clone", "--depth", "1", "--single-branch", "--", clean_target,
                     temp_path.to_str().unwrap_or(".")]);
 
         let git_result = tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output()).await;
@@ -255,7 +269,7 @@ impl GitRepositoryFetcher {
         // Strategy 2: GitHub zip archive download (main branch)
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(60))
-            .user_agent("PQCanary-Security-Scanner/0.1.0")
+            .user_agent("PQCanary-Security-Scanner/1.0.0")
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
                 if attempt.previous().len() >= 5 {
                     attempt.error("Too many redirects (max 5)")

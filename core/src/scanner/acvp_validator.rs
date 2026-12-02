@@ -81,6 +81,9 @@ impl AcvpValidator {
 
         for group in &package.test_groups {
             let algo = &group.algorithm;
+            if !algorithms.contains(algo) {
+                algorithms.push(algo.clone());
+            }
             for test in &group.tests {
                 total += 1;
                 match Self::verify_test_case(algo, &group.mode, test) {
@@ -103,6 +106,17 @@ impl AcvpValidator {
         })
     }
 
+    fn verify_hex_field_required(field_name: &str, val: &Option<String>, expected_hex_len: usize) -> Result<(), String> {
+        let s = val.as_ref().ok_or_else(|| format!("Missing required ACVP field: {}", field_name))?;
+        if !s.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(format!("Invalid {}: non-hexadecimal characters present", field_name));
+        }
+        if s.len() != expected_hex_len {
+            return Err(format!("Invalid {} hex length: expected {}, got {}", field_name, expected_hex_len, s.len()));
+        }
+        Ok(())
+    }
+
     fn verify_test_case(algo: &str, mode: &str, tc: &AcvpTestCase) -> Result<(), String> {
         let algo_upper = algo.to_uppercase();
 
@@ -117,22 +131,11 @@ impl AcvpValidator {
                 (1184 * 2, 1088 * 2, 32 * 2)
             };
 
-            if mode == "encapsulation" || mode == "AFT" {
-                if let Some(ref pk) = tc.pk {
-                    if pk.len() != expected_pk_len {
-                        return Err(format!("Invalid ML-KEM public key hex length: expected {}, got {}", expected_pk_len, pk.len()));
-                    }
-                }
-                if let Some(ref ct) = tc.ct {
-                    if ct.len() != expected_ct_len {
-                        return Err(format!("Invalid ML-KEM ciphertext hex length: expected {}, got {}", expected_ct_len, ct.len()));
-                    }
-                }
-                if let Some(ref ss) = tc.ss {
-                    if ss.len() != expected_ss_len {
-                        return Err(format!("Invalid ML-KEM shared secret hex length: expected {}, got {}", expected_ss_len, ss.len()));
-                    }
-                }
+            let mode_lower = mode.to_lowercase();
+            if mode_lower.contains("encap") || mode == "AFT" || mode == "VAL" || mode.is_empty() {
+                Self::verify_hex_field_required("ML-KEM public key", &tc.pk, expected_pk_len)?;
+                Self::verify_hex_field_required("ML-KEM ciphertext", &tc.ct, expected_ct_len)?;
+                Self::verify_hex_field_required("ML-KEM shared secret", &tc.ss, expected_ss_len)?;
             }
             return Ok(());
         }
@@ -148,21 +151,33 @@ impl AcvpValidator {
                 (1952 * 2, 3309 * 2)
             };
 
-            if let Some(ref pk) = tc.pk {
-                if pk.len() != expected_pk_len {
-                    return Err(format!("Invalid ML-DSA public key hex length: expected {}, got {}", expected_pk_len, pk.len()));
-                }
-            }
-            if let Some(ref sig) = tc.sig {
-                if sig.len() != expected_sig_len {
-                    return Err(format!("Invalid ML-DSA signature hex length: expected {}, got {}", expected_sig_len, sig.len()));
-                }
-            }
+            Self::verify_hex_field_required("ML-DSA public key", &tc.pk, expected_pk_len)?;
+            Self::verify_hex_field_required("ML-DSA signature", &tc.sig, expected_sig_len)?;
             return Ok(());
         }
 
-        // Unknown algorithm passed without error if syntax is sound
-        Ok(())
+        // NIST FIPS 205 (SLH-DSA) Validation Rules (Table 2: both -s and -f parameter sets)
+        if algo_upper.contains("SLH-DSA") || algo_upper.contains("SPHINCS") {
+            let is_fast = algo_upper.ends_with('F')
+                || algo_upper.contains("128F")
+                || algo_upper.contains("192F")
+                || algo_upper.contains("256F")
+                || algo_upper.contains("-F");
+            let (expected_pk_len, expected_sig_len) = if algo_upper.contains("256") {
+                (64 * 2, if is_fast { 49856 * 2 } else { 29792 * 2 })
+            } else if algo_upper.contains("192") {
+                (48 * 2, if is_fast { 35664 * 2 } else { 16224 * 2 })
+            } else {
+                // SLH-DSA-128s / SLH-DSA-128f
+                (32 * 2, if is_fast { 17088 * 2 } else { 7856 * 2 })
+            };
+
+            Self::verify_hex_field_required("SLH-DSA public key", &tc.pk, expected_pk_len)?;
+            Self::verify_hex_field_required("SLH-DSA signature", &tc.sig, expected_sig_len)?;
+            return Ok(());
+        }
+
+        Err(format!("Unsupported ACVP algorithm '{}': expected NIST FIPS 203/204/205", algo))
     }
 
     /// Formats an ACVP validation report as Markdown

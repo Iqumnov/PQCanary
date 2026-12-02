@@ -39,11 +39,12 @@ export function LandingPage(props: LandingPageProps) {
 
   const copyToClipboard = (text: string, id: string) => {
     if (typeof navigator !== "undefined" && navigator.clipboard) {
-      navigator.clipboard.writeText(text);
-      setCopiedSnippet(id);
-      setTimeout(() => {
-        setCopiedSnippet(null);
-      }, 2000);
+      navigator.clipboard.writeText(text).then(() => {
+        setCopiedSnippet(id);
+        setTimeout(() => {
+          setCopiedSnippet(null);
+        }, 2000);
+      }).catch(() => {});
     }
   };
 
@@ -60,7 +61,7 @@ export function LandingPage(props: LandingPageProps) {
       {
         id: "installation",
         title: "Installation, Binaries & Installers",
-        badge: "v0.1.0",
+        badge: "v1.0.0",
         summary: "Pre-compiled desktop installers (MSI, EXE, DEB, AppImage, APK), Cargo package manager, and container deployments.",
         content: [
           {
@@ -69,14 +70,14 @@ export function LandingPage(props: LandingPageProps) {
             tableData: {
               headers: ["Operating System", "Package / Installer Type", "Filename", "Installation Method"],
               rows: [
-                ["Windows 10/11 x64", "Windows Installer (MSI)", "pqcanary-setup.msi", "Standard Windows MSI Installer wizard"],
-                ["Windows 10/11 x64", "NSIS Setup Executable", "pqcanary-setup.exe", "Standalone NSIS installer with PATH auto-configuration"],
-                ["Windows 10/11 x64", "Standalone CLI Executable", "pqcanary.exe", "Extract and run directly from PowerShell / CMD"],
-                ["Linux (Debian / Ubuntu)", "Debian Package (.deb)", "pqcanary_amd64.deb", "sudo dpkg -i pqcanary_amd64.deb"],
-                ["Linux (All Distributions)", "Standalone AppImage", "pqcanary.AppImage", "chmod +x pqcanary.AppImage && ./pqcanary.AppImage"],
-                ["Linux (All Distributions)", "Standalone CLI Binary", "pqcanary (ELF)", "Extract and move to /usr/local/bin/pqcanary"],
-                ["macOS (Apple Silicon & Intel)", "Apple Disk Image (.dmg)", "PQCanary.dmg", "Drag and drop to /Applications"],
-                ["Android (Mobile / Tablet)", "Release APK", "pqcanary-release.apk", "Install via adb install or standard Android package installer"]
+                ["Windows 10/11 x64", "CLI & MCP Archive (.zip)", "pqcanary-windows-x86_64.zip", "Extract pqcanary.exe and pqcanary-mcp.exe to PATH"],
+                ["Windows 10/11 x64", "Windows Installer / NSIS", "pqcanary-setup.msi / .exe", "Built in CI release matrix when Tauri bundles succeed"],
+                ["Linux (Debian / Ubuntu)", "Debian / AppImage Bundles", "*.deb / *.AppImage", "Built in CI release matrix for desktop Linux"],
+                ["Linux (glibc x86_64)", "Standalone CLI & MCP Archive", "pqcanary-linux-x86_64.tar.gz", "Extract pqcanary and pqcanary-mcp to /usr/local/bin"],
+                ["Linux (musl x86_64 / aarch64)", "Static Musl CLI Archive", "pqcanary-v1.0.0-<arch>-unknown-linux-musl.tar.gz", "Zero-dependency static binary (Alpine, Void, Distroless)"],
+                ["macOS (Apple Silicon arm64)", "Standalone CLI & MCP Archive", "pqcanary-darwin-arm64.tar.gz", "Extract or install via Homebrew formula"],
+                ["macOS (Intel x86_64)", "Standalone CLI & MCP Archive", "pqcanary-darwin-x86_64.tar.gz", "Extract or install via Homebrew formula"],
+                ["Android (Mobile / Tablet)", "Release APK", "*.apk", "Install via adb install or standard Android package installer"]
               ]
             }
           },
@@ -94,11 +95,12 @@ pqcanary --version`
           },
           {
             heading: "Rust Toolchain & Cargo Installation",
-            description: "If you have a Rust development environment (1.80.0+), install the CLI and MCP server directly via Cargo:",
+            description: "If you have a Rust development environment (1.88.0+), install the CLI and MCP server directly via Cargo:",
             codeSnippet: {
               lang: "bash",
               code: `# Install CLI scanner and Model Context Protocol daemon
-cargo install pqcanary-cli --bin pqcanary --bin pqcanary-mcp
+cargo install --path cli --bin pqcanary
+cargo install --path mcp --bin pqcanary-mcp
 
 # Verify installation
 pqcanary --version
@@ -129,7 +131,7 @@ pqcanary --version`
             codeSnippet: {
               lang: "bash",
               code: `# Install via VS Code command-line interface
-code --install-extension pqcanary.pqcanary-vscode
+code --install-extension igumnov-matvei.pqcanary-vscode
 
 # Or install from local .vsix package
 code --install-extension extensions/vscode/pqcanary-1.0.0.vsix`
@@ -144,7 +146,7 @@ code --install-extension extensions/vscode/pqcanary-1.0.0.vsix`
   "mcpServers": {
     "pqcanary": {
       "command": "pqcanary-mcp",
-      "args": ["--strict-nist"]
+      "args": []
     }
   }
 }`
@@ -161,7 +163,7 @@ cargo install wasm-pack
 
 # Build the WebAssembly package for web targets
 cd core
-wasm-pack build --target web --out-dir ../web/public/wasm`
+wasm-pack build --target web --out-dir pkg`
             }
           },
           {
@@ -192,8 +194,8 @@ docker run --rm -v $(pwd):/workspace pqcanary/scanner scan /workspace`
               code: `# Scan current directory with automated engine selection
 pqcanary scan .
 
-# Run strict NIST FIPS 203/204 compliance check
-pqcanary scan . --strict-nist --min-severity MEDIUM
+# Enforce minimum severity gate and exit with non-zero code on failure
+pqcanary scan . --severity MEDIUM --fail-on medium
 
 # Generate standardized CycloneDX 1.6 Cryptographic Bill of Materials (CBOM)
 pqcanary cbom . --output ./cbom.json
@@ -267,8 +269,8 @@ pqcanary scan . --baseline baseline.json --fail-on-new`
               code: `# Recursive repository scan with SARIF output
 pqcanary scan /path/to/project --format sarif -o report.sarif
 
-# Enforce strict NIST compliance and exit with non-zero code on failure
-pqcanary scan . --strict-nist --fail-on-new`
+# Fail CI gate on any high-severity finding or newly introduced regression
+pqcanary scan . --baseline baseline.json --fail-on-new --fail-on high`
             }
           },
           {
@@ -310,7 +312,7 @@ pqcanary scan . --strict-nist --fail-on-new`
   "mcpServers": {
     "pqcanary": {
       "command": "pqcanary-mcp",
-      "args": ["--strict-nist"]
+      "args": []
     }
   }
 }`
@@ -345,7 +347,7 @@ spec:
       containers:
         - name: auditor
           image: pqcanary/scanner:latest
-          args: ["mesh", "start", "--coordinator", "wss://mesh.internal:7890"]`
+          args: ["serve", "--port", "8080"]`
             }
           },
           {
@@ -355,7 +357,7 @@ spec:
               lang: "yaml",
               code: `- uses: actions/checkout@v4
 - name: Run PQCanary Post-Quantum Audit
-  run: pqcanary scan . --strict-nist --format sarif -o results.sarif
+  run: pqcanary scan . --fail-on high --format sarif -o results.sarif
 - uses: github/codeql-action/upload-sarif@v3
   with:
     sarif_file: results.sarif`
@@ -530,7 +532,7 @@ pqcanary diff baseline-cbom.json current-cbom.json --fail-on-downgrade`
             codeSnippet: {
               lang: "bash",
               code: `# Analyze packet segmentation and middlebox risk for ML-DSA-87
-pqcanary mtu --algorithm ML-DSA-87 --mtu 1500`
+pqcanary mtu ML-DSA-87 --mtu 1500`
             }
           },
           {
@@ -557,7 +559,7 @@ pqcanary roadmap ./src`
             codeSnippet: {
               lang: "bash",
               code: `# Generate Terraform HCL and Python re-encryption worker for AWS KMS
-pqcanary reencrypt --provider AWS --key-arn arn:aws:kms:us-east-1:123456789012:key/vault-01`
+pqcanary reencrypt --provider aws --resource arn:aws:kms:us-east-1:123456789012:key/vault-01`
             }
           },
           {
@@ -566,7 +568,7 @@ pqcanary reencrypt --provider AWS --key-arn arn:aws:kms:us-east-1:123456789012:k
             codeSnippet: {
               lang: "bash",
               code: `# Install sub-15ms local pre-commit guardrail
-pqcanary hook install`
+pqcanary hooks install`
             }
           },
           {
@@ -620,7 +622,7 @@ pqcanary oscal --format json --output oscal-assessment.json`
             codeSnippet: {
               lang: "bash",
               code: `# Actively simulate MitM downgrade attacks against remote gateway
-pqcanary downgrade gateway.corp.internal:443 --strict-cnsa`
+pqcanary downgrade gateway.corp.internal:443 --strict`
             }
           },
           {
@@ -629,7 +631,7 @@ pqcanary downgrade gateway.corp.internal:443 --strict-cnsa`
             codeSnippet: {
               lang: "bash",
               code: `# Validate cryptographic binaries against NIST ACVP KAT test vectors
-pqcanary acvp --library "RustCrypto-PQC" --algorithm all`
+pqcanary acvp "RustCrypto-PQC" --algo all`
             }
           },
           {
@@ -647,7 +649,7 @@ pqcanary composite-cert /etc/ssl/certs/composite-chain.pem`
             codeSnippet: {
               lang: "bash",
               code: `# Stream cryptographic telemetry directly to OTLP collector
-pqcanary otel ./src --collector https://otel.internal:4318/v1/logs --service payment-engine`
+pqcanary otel ./src --endpoint https://otel.internal:4318/v1/logs --service payment-engine`
             }
           },
           {
@@ -656,7 +658,7 @@ pqcanary otel ./src --collector https://otel.internal:4318/v1/logs --service pay
             codeSnippet: {
               lang: "bash",
               code: `# Statistically verify constant-time execution over 50,000 trace samples
-pqcanary constant-time --routine mlkem768_decaps_inner --samples 50000`
+pqcanary constant-time mlkem768_decaps_inner --samples 50000`
             }
           },
           {
@@ -702,7 +704,7 @@ pqcanary patch <FILE_PATH> [--dry-run]
 pqcanary diff <OLD_CBOM> <NEW_CBOM> [--fail-on-downgrade]
 
 # Analyze PQC network MTU packet fragmentation & middlebox drops
-pqcanary mtu [--algorithm <ALG>] [--mtu <BYTES>]
+pqcanary mtu [<ALGORITHM>] [--mtu <BYTES>] [--ipv6] [--format <FMT>]
 
 # Audit cryptographic agility score (NIST SP 800-227)
 pqcanary agility <PATH>
@@ -711,46 +713,46 @@ pqcanary agility <PATH>
 pqcanary roadmap <PATH>
 
 # Generate zero-downtime Cloud KMS re-encryption playbook
-pqcanary reencrypt --provider <AWS|AZURE|GCP> --key-arn <ARN>
+pqcanary reencrypt --provider aws --resource <RESOURCE_NAME>
 
 # Install, uninstall, or run sub-15ms Git pre-commit hook
 pqcanary hooks <install|uninstall|run>
 
-# Start distributed PQMesh node
-pqcanary mesh start [--port 7890] [--coordinator <URL>]
+# Inspect distributed PQMesh fleet status
+pqcanary mesh status
 
 # Actively simulate quantum downgrade attacks & middlebox tampering
-pqcanary downgrade <TARGET:PORT> [--strict-cnsa]
+pqcanary downgrade <TARGET:PORT> [--strict]
 
 # Conformance test against NIST CAVP / ACVP test vectors
-pqcanary acvp [--library <NAME>] [--algorithm <ALG>]
+pqcanary acvp [LIBRARY] [--algo <kem|dsa|slh|all>]
 
 # Validate RFC 9758 hybrid composite certificates & dual signatures
 pqcanary composite-cert <PATH_OR_PEM>
 
 # Stream cryptographic telemetry using OpenTelemetry semantic conventions
-pqcanary otel <PATH> [--collector <URL>] [--service <NAME>]
+pqcanary otel <PATH> [--endpoint <URL>] [--service <NAME>]
 
 # Statistically verify constant-time execution via Dudect Welch t-test
-pqcanary constant-time [--routine <NAME>] [--samples <N>]
+pqcanary constant-time [ROUTINE] [--samples <N>]
 
 # Generate in-toto SLSA Provenance v1.0 & Sigstore Cosign attestation
 pqcanary cbom-attest <CBOM_PATH> [--project <NAME>] [--signer <EMAIL>]`
             }
           },
           {
-            heading: "Global Command-Line Flags",
-            description: "Parameters to configure audit depth and compliance policies:",
+            heading: "Scan Command-Line Flags",
+            description: "Parameters to configure audit depth and CI quality gates:",
             tableData: {
               headers: ["Flag", "Type", "Default", "Description"],
               rows: [
-                ["--strict-nist", "Boolean", "false", "Fail audit if any classical fallback exists without PQC."],
-                ["--min-severity", "String", "LOW", "Severity floor: CRITICAL, HIGH, MEDIUM, LOW, INFO."],
-                ["--format", "String", "json", "Output format: json, sarif, cbom, html, pdf, markdown, csv."],
-                ["--z3-timeout", "Integer", "10", "Concolic SMT solver timeout in seconds."],
-                ["--baseline", "Path", "None", "Compare findings against an approved baseline report."],
-                ["--fail-on-new", "Boolean", "false", "Return non-zero exit code only on new regressions."],
-                ["--threads", "Integer", "NumCPUs", "Worker thread pool size for parallel AST inspection."]
+                ["--severity", "String", "LOW", "Minimum severity floor: CRITICAL, HIGH, MEDIUM, LOW, INFO."],
+                ["--format", "String", "text", "Output format: text, json, sarif, cbom, html, markdown, csv."],
+                ["--fail-on", "String", "None", "CI gate threshold: critical, high, medium, low, new, findings, none."],
+                ["--baseline", "Path", "None", "Compare findings against an approved baseline JSON or SARIF report."],
+                ["--fail-on-new", "Boolean", "false", "Return non-zero exit code only on new regressions vs baseline."],
+                ["--ignore", "String", "None", "Comma-separated rule IDs or prefixes to suppress (e.g. RSA-*)."],
+                ["--config", "Path", "Auto", "Path to YAML/TOML configuration file (.pqcanary.yaml / pqcanary.toml)."]
               ]
             }
           }
@@ -767,28 +769,34 @@ pqcanary cbom-attest <CBOM_PATH> [--project <NAME>] [--signer <EMAIL>]`
             description: "Place a .pqcanary.yaml or pqcanary.toml file in your repository root to configure scanning behavior:",
             codeSnippet: {
               lang: "yaml",
-              code: `version: "1.0"
-
-settings:
-  strict_nist_mode: true
-  min_severity_floor: "MEDIUM"
-  default_export_format: "sarif"
-  z3_timeout_seconds: 15
-
-scan:
-  include:
-    - "src/**/*"
-    - "lib/**/*"
-    - "config/crypto.yaml"
-  exclude:
+              code: `target: "."
+severity: "MEDIUM"
+format: "sarif"
+output: "results.sarif"
+fail_on: "high"
+ignore:
+  files:
     - "target/**"
     - "node_modules/**"
     - "tests/fixtures/**"
-
-suppress_rules:
-  - id: "PQ-AST-RSA-GEN"
-    reason: "Legacy compatibility test harness only"
-    expires: "2026-12-31"`
+  patterns:
+    - "MD5-*"
+  categories:
+    - "RSA-OAEP"
+engines:
+  ast: true
+  concolic: true
+  ffi: true
+  dpa: true
+  thermo: true
+  hott: true
+  snn: true
+custom_rules:
+  - id: "CUSTOM-WEAK-DES"
+    name: "Legacy DES Cipher"
+    regex: "\\bDES_ecb_encrypt\\b"
+    severity: "HIGH"
+    remediation: "Migrate to AES-256-GCM or ChaCha20-Poly1305"`
             }
           }
         ]
@@ -801,33 +809,33 @@ suppress_rules:
         content: [
           {
             heading: "Native AI Agent Tool Specifications",
-            description: "The pqcanary-mcp binary exposes 42 standardized JSON-RPC 2.0 tools for AI coding assistants:",
+            description: "The pqcanary-mcp binary exposes 58 standardized JSON-RPC 2.0 tools for AI coding assistants:",
             tableData: {
               headers: ["Tool Name", "Input Schema", "Output Schema", "Description"],
               rows: [
-                ["scan_repository", "{ path: string, strict: boolean }", "{ findings: Finding[], grade: Grade }", "Scans directory and returns findings"],
-                ["audit_snippet", "{ code: string, lang: string }", "{ findings: Finding[] }", "In-memory AST audit of code snippet"],
+                ["scan_directory", "{ path: string }", "{ findings: Finding[], total_findings: number }", "Scans local directory and returns findings"],
+                ["analyze_snippet", "{ snippet: string }", "{ verdict: string, z3_proven: boolean }", "Concolic SSA + Z3 analysis of JS/TS snippet"],
                 ["generate_cbom", "{ path: string }", "{ cbom: CycloneDxBom }", "Generates CycloneDX 1.6 CBOM"],
-                ["diff_cbom", "{ old_cbom: string, new_cbom: string }", "{ drift: CbomDriftReport }", "Compares CBOMs for additions and downgrades"],
-                ["analyze_pqc_mtu", "{ algorithm: string, mtu: number }", "{ mtu_analysis: MtuResult }", "Analyzes TCP MTU packet fragmentation and drops"],
-                ["audit_crypto_agility", "{ path: string }", "{ agility_score: AgilityReport }", "Audits NIST SP 800-227 agility decoupling"],
-                ["generate_migration_roadmap", "{ path: string, framework: string }", "{ roadmap: Roadmap }", "Generates 5-phase topological migration DAG"],
-                ["generate_reencrypt_playbook", "{ provider: string, key_arn: string }", "{ playbook: Playbook }", "Generates dual-key Terraform and Python worker"],
-                ["solve_z3_constraints", "{ constraints: string[] }", "{ satisfiable: boolean, model: any }", "Evaluates branch reachability with Z3"],
-                ["probe_endpoint", "{ host: string, port: number }", "{ pqc_supported: boolean, kem: string }", "Probes live TLS 1.3 endpoint for ML-KEM"],
-                ["generate_patch", "{ file_path: string, finding_id: string }", "{ diff: string }", "Generates unified diff to remediate issue"],
-                ["analyze_ebpf_handshake", "{ payload_hex: string }", "{ analysis: TlsHandshakeAnalysis }", "Decodes passive TLS 1.3 ClientHello wire packets"],
-                ["generate_k8s_mesh_remediation", "{ platform: string, hybrid: string }", "{ manifest: K8sMeshRemediation }", "Generates Istio/Traefik PQC ingress manifests"],
-                ["audit_hsm_token", "{ provider: string, firmware: string }", "{ report: HsmAuditReport }", "Audits PKCS#11 v3.0 / KMIP tokens for FIPS 203"],
-                ["generate_runtime_shim", "{ mode: string, force_hybrid: string }", "{ shim: CShimSource }", "Generates LD_PRELOAD interceptor for legacy binaries"],
-                ["generate_autonomous_pr", "{ path: string, repo: string }", "{ pull_request: AutonomousPr }", "Synthesizes PR with unified diff and Lean 4 proof"],
-                ["export_oscal_compliance", "{ path: string, project: string }", "{ oscal: OscalReport }", "Exports NIST SP 800-53 OSCAL and DORA compliance"],
-                ["simulate_quantum_downgrade", "{ target: string, strict_cnsa: boolean }", "{ simulation: DowngradeReport }", "Simulates MitM downgrade and middlebox stripping"],
-                ["verify_acvp_kat_vectors", "{ library: string, algorithm: string }", "{ report: AcvpKatReport }", "Verifies NIST CAVP / ACVP Known-Answer-Test vectors"],
-                ["validate_composite_certificate", "{ target: string, raw_pem: string }", "{ report: CompositeCertReport }", "Validates RFC 9758 composite certs and dual signatures"],
-                ["export_otel_cryptography", "{ findings_json: string, service: string, collector: string }", "{ payload: OtelBatchPayload }", "Exports OpenTelemetry cryptographic telemetry"],
-                ["verify_constant_time_execution", "{ routine: string, samples: number }", "{ report: ConstantTimeReport }", "Verifies constant-time execution with Welch t-test"],
-                ["attest_cbom_provenance", "{ cbom_json: string, project: string, signer: string }", "{ envelope: CbomAttestationEnvelope }", "Generates SLSA Provenance v1.0 & Sigstore attestation"]
+                ["diff_cbom", "{ base_cbom: string, target_cbom: string }", "{ drift: CbomDriftReport }", "Compares CBOMs for additions and downgrades"],
+                ["analyze_pqc_mtu", "{ algorithm: string, mtu?: number }", "{ mtu_analysis: MtuResult }", "Analyzes TCP MTU packet fragmentation and drops"],
+                ["audit_crypto_agility", "{ source_code: string, file_name?: string }", "{ agility_report: AgilityReport }", "Audits NIST SP 800-227 agility decoupling"],
+                ["generate_migration_roadmap", "{ path: string, project_name?: string }", "{ roadmap: Roadmap }", "Generates 5-phase topological migration DAG"],
+                ["generate_reencrypt_playbook", "{ provider: string, resource_name: string }", "{ playbook: Playbook }", "Generates dual-key Terraform and Python worker"],
+                ["compute_halstead_metrics", "{ snippet: string }", "{ metrics: CognitiveSecurityReport }", "Computes Halstead volume, cyclomatic, and DORA metrics"],
+                ["probe_tls_endpoint", "{ target: string }", "{ pqc_supported: boolean, negotiated_kem: string }", "Probes live TLS 1.3 endpoint for ML-KEM"],
+                ["generate_patch", "{ file_path: string, source: string }", "{ diff: string, patched_source: string }", "Generates unified diff to remediate weak crypto"],
+                ["analyze_ebpf_handshake", "{ payload_hex: string, source_address?: string }", "{ analysis: TlsHandshakeAnalysis }", "Decodes passive TLS 1.3 handshake wire packets"],
+                ["generate_k8s_mesh_remediation", "{ platform: string, name?: string, namespace?: string }", "{ manifest: K8sMeshRemediation }", "Generates Istio/Traefik PQC ingress manifests"],
+                ["audit_hsm_token", "{ provider: string, token_label?: string, firmware_version?: string }", "{ report: HsmAuditReport }", "Audits PKCS#11 v3.0 / KMIP tokens for FIPS 203"],
+                ["generate_runtime_shim", "{ mode?: string, log_output_path?: string, force_hybrid_group?: string }", "{ shim: CShimSource }", "Generates LD_PRELOAD interceptor for legacy binaries"],
+                ["generate_autonomous_pr", "{ path: string, repository_name?: string }", "{ pull_request: AutonomousPr }", "Synthesizes PR with unified diff and Lean 4 proof"],
+                ["export_oscal_compliance", "{ path: string, project_name?: string }", "{ oscal: OscalReport }", "Exports NIST SP 800-53 OSCAL and DORA compliance"],
+                ["simulate_quantum_downgrade", "{ target: string, strict_cnsa?: boolean, offline?: boolean }", "{ simulation: DowngradeReport }", "Simulates MitM downgrade and middlebox stripping"],
+                ["verify_acvp_kat_vectors", "{ library_name: string, algorithm_filter?: string }", "{ report: AcvpKatReport }", "Verifies NIST CAVP / ACVP Known-Answer-Test vectors"],
+                ["validate_composite_certificate", "{ target_name: string, certificate_pem?: string }", "{ report: CompositeCertReport }", "Validates RFC 9758 composite certs and dual signatures"],
+                ["export_otel_cryptography", "{ path: string, service_name?: string, collector_endpoint?: string }", "{ otel_payload: OtelBatchPayload }", "Exports OpenTelemetry cryptographic telemetry"],
+                ["verify_constant_time_execution", "{ routine_name: string, sample_count?: number }", "{ report: ConstantTimeReport }", "Verifies constant-time execution with Welch t-test"],
+                ["attest_cbom_provenance", "{ cbom_json: string, project_name?: string, signer_identity?: string }", "{ envelope: CbomAttestationEnvelope }", "Generates SLSA Provenance v1.0 & Sigstore attestation"]
               ]
             }
           }
@@ -861,11 +869,11 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install PQCanary
-        run: cargo install pqcanary-cli --bin pqcanary
+        run: cargo install --git https://github.com/Iqumnov/PQCanary.git pqcanary-cli
 
       - name: Audit Repository
         run: |
-          pqcanary scan . --strict-nist --format sarif -o results.sarif
+          pqcanary scan . --fail-on high --format sarif -o results.sarif
 
       - name: Upload Security Alerts to GitHub
         uses: github/codeql-action/upload-sarif@v3
@@ -939,8 +947,8 @@ pqcanary patch ./src/crypto.rs --dry-run
 # Apply verified patch directly to file
 pqcanary patch ./src/crypto.rs
 
-# Re-run audit to confirm quantum resilience
-pqcanary scan ./src/crypto.rs --strict-nist`
+# Re-run audit to verify findings and enforce quality gate
+pqcanary scan ./src/crypto.rs --fail-on high`
             }
           }
         ]

@@ -41,7 +41,7 @@ pqcanary scan [PATH] [OPTIONS]
 - `--fail-on <SEVERITY>`: Exit condition: `critical`, `high`, `medium`, `low`, `new`, `findings`, or `none`.
 - `--fail-on-findings`: Legacy CI gate: exit with code 1 if any vulnerability is detected.
 - `--ignore <RULES>`: Comma-separated rule IDs to skip (e.g., `PQC-ASYM-RSA-001,PQC-HASH-MD5-001`).
-- `--ignore_category <CATEGORIES>`: Comma-separated rule categories to skip (e.g., `Certificates,Dependency Manifests`).
+- `--ignore-category <CATEGORIES>`: Comma-separated rule categories to skip (e.g., `Certificates,Dependency Manifests`).
 - `-c, --config <FILE>`: Path to configuration file (default: `.pqcanary.yaml` or `pqcanary.toml`).
 - `-p, --progress`: Display real-time streaming progress indicator.
 - `--sync`: Automatically stream and synchronize findings to the local/remote PQMesh fleet.
@@ -137,7 +137,7 @@ pqcanary diff <BASE> <TARGET> [--fail-on-downgrade] [-f <FORMAT>] [-o <FILE>]
 
 **Options:**
 - `--fail-on-downgrade`: Exits with code 1 if any post-quantum asset was replaced by a classical or deprecated algorithm.
-- `-f, --format <FORMAT>`: Output format (`text` or `json`).
+- `-f, --format <FORMAT>`: Output format (`text`, `json`, or `markdown`).
 - `-o, --output <FILE>`: Destination file (default: stdout).
 
 ---
@@ -147,7 +147,7 @@ Simulates Quantum Processing Unit states and generates OpenQASM circuits.
 
 ```bash
 pqcanary qpu simulate --qubits <N> --target <BITSTRING>
-pqcanary qpu grover --qubits <N> --target <BITSTRING>
+pqcanary qpu generate --qubits <N> --target <BITSTRING>
 ```
 
 ---
@@ -268,12 +268,13 @@ pqcanary cloud-kms [PATH] [-f <FORMAT>]
 Analyzes transport-layer network Path MTU constraints, TCP packet fragmentation, middlebox drop probabilities, and latency overhead penalties for post-quantum algorithms (ML-KEM, ML-DSA, SLH-DSA, and composite hybrids).
 
 ```bash
-pqcanary mtu [--algorithm <ALGORITHM>] [--mtu <BYTES>] [-f <FORMAT>]
+pqcanary mtu [ALGORITHM] [--mtu <BYTES>] [--ipv6] [-f <FORMAT>]
 ```
 
 **Options:**
-- `-a, --algorithm <ALGORITHM>`: Post-quantum algorithm to model (default: `ML-KEM-768`). Supported: `ML-KEM-512`, `ML-KEM-768`, `ML-KEM-1024`, `X25519-MLKEM768`, `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`, `SLH-DSA-128s`, `RSA-2048`, `X25519`.
+- `ALGORITHM`: Target cryptographic algorithm (default: `ML-KEM-768`).
 - `-m, --mtu <BYTES>`: Network Path Maximum Transmission Unit in bytes (default: `1500`).
+- `--ipv6`: Use 40-byte IPv6 + 20-byte TCP (60B) headers instead of 40B IPv4+TCP headers.
 - `-f, --format <FORMAT>`: Output format (`text` or `json`).
 
 ---
@@ -295,28 +296,29 @@ pqcanary agility [PATH] [-f <FORMAT>]
 Synthesizes a topologically sequenced 5-phase migration roadmap conforming to US CNSA 2.0 and OMB Memorandum M-23-02 directives. Computes dependency ordering across Root PKI, Intermediate CAs, Ingress, Microservices, and Storage-at-Rest.
 
 ```bash
-pqcanary roadmap [PATH] [--framework <FRAMEWORK>] [-f <FORMAT>]
+pqcanary roadmap [PATH] [--name <NAME>] [-f <FORMAT>] [-o <FILE>]
 ```
 
 **Options:**
 - `PATH`: Project repository path (default: `.`).
-- `--framework <FRAMEWORK>`: Target compliance standard: `cnsa2` (default) or `omb-m2302`.
-- `-f, --format <FORMAT>`: Output format (`text` or `json`).
+- `--name <NAME>`: Project name for report header (default: `Workspace`).
+- `-f, --format <FORMAT>`: Output format (`markdown` [default], `json`, or `text`).
+- `-o, --output <FILE>`: Output file path (default: stdout).
 
 ---
 
-### 2.26. `reencrypt`
+### 2.26. `reencrypt-playbook` (alias `reencrypt`)
 Generates a complete 3-phase automated zero-downtime data-at-rest re-encryption playbook for enterprise cloud KMS infrastructures (AWS KMS, Azure Key Vault, Google Cloud KMS).
 
 ```bash
-pqcanary reencrypt --provider <AWS|AZURE|GCP> --key-arn <KEY_IDENTIFIER> [--target-algorithm <ALG>] [-o <OUTPUT_DIR>]
+pqcanary reencrypt-playbook [-p <PROVIDER>] [-r <RESOURCE>] [-f <FORMAT>] [-o <FILE>]
 ```
 
 **Options:**
-- `-p, --provider <PROVIDER>`: Cloud key management provider: `AWS`, `Azure`, or `GCP`.
-- `-k, --key-arn <ARN>`: Target KMS Key ARN, Key Vault URI, or Cloud KMS CryptoKey ID.
-- `-t, --target-algorithm <ALG>`: Modernization algorithm target (default: `ML-DSA-65`).
-- `-o, --output <DIR>`: Output directory to write Terraform HCL and Python worker scripts.
+- `-p, --provider <PROVIDER>`: Cloud key management provider: `aws` (default), `azure`, or `gcp`.
+- `-r, --resource <RESOURCE>`: Target dataset or key alias name (default: `production-vault`).
+- `-f, --format <FORMAT>`: Output format (`markdown` [default] or `json`).
+- `-o, --output <FILE>`: Output file path for the generated playbook (default: stdout).
 
 ---
 
@@ -423,14 +425,14 @@ pqcanary oscal [PATH] [--project <NAME>] [-f <FORMAT>] [-o <FILE>]
 Actively simulates Man-in-the-Middle (MitM) adversary and middlebox tamper attacks against TLS 1.3 handshakes. Validates that servers enforce CNSA 2.0 fail-closed semantics when post-quantum extensions (`0x11ec`) are stripped or key shares corrupted.
 
 ```bash
-pqcanary downgrade <TARGET:PORT> [--strict-cnsa] [-f <FORMAT>] [-o <FILE>]
+pqcanary downgrade <TARGET:PORT> [--offline] [--strict] [-f <FORMAT>]
 ```
 
 **Options:**
 - `<TARGET:PORT>`: Target remote hostname and port (e.g. `gateway.corp.internal:443`).
-- `--strict-cnsa`: Enforce strict CNSA 2.0 fail-closed policy evaluation.
-- `-f, --format <FORMAT>`: Output format (`markdown`, `json`, or `text`).
-- `-o, --output <FILE>`: Destination output file path.
+- `--offline`: Run offline policy matrix simulation instead of probing over TCP.
+- `--strict`: Assert strict CNSA 2.0 fail-closed policy evaluation in offline simulation mode.
+- `-f, --format <FORMAT>`: Output format (`markdown` or `json`).
 
 ---
 
@@ -438,15 +440,14 @@ pqcanary downgrade <TARGET:PORT> [--strict-cnsa] [-f <FORMAT>] [-o <FILE>]
 NIST CAVP / ACVP Known-Answer-Test (KAT) conformance testing harness for FIPS 203 (ML-KEM), FIPS 204 (ML-DSA), and FIPS 205 (SLH-DSA). Evaluates NTT polynomial reductions, Montgomery constants, and rejection sampling bounds.
 
 ```bash
-pqcanary acvp [--library <NAME>] [--algorithm <ALG>] [--vector-file <PATH>] [-f <FORMAT>] [-o <FILE>]
+pqcanary acvp [<LIBRARY>] [-a, --algo <ALG>] [-v, --vector-file <PATH>] [-f <FORMAT>]
 ```
 
 **Options:**
-- `--library <NAME>`: Target cryptographic implementation library identifier (default: `liboqs-sys / RustCrypto-PQC`).
-- `--algorithm <ALG>`: Target algorithm (`ml-kem-768`, `ml-dsa-65`, `slh-dsa-128s`, or `all`).
-- `--vector-file <PATH>`: Path to official NIST ACVP vector package JSON file to validate against FIPS 203/204/205 schemas and KAT lengths.
-- `-f, --format <FORMAT>`: Output format (`markdown`, `json`, or `text`).
-- `-o, --output <FILE>`: Destination output file path.
+- `<LIBRARY>`: Target cryptographic implementation library identifier or path (default: `Default-Implementation`).
+- `-a, --algo <ALG>`: Target algorithm filter (`kem`, `dsa`, `slh`, or `all`).
+- `-v, --vector-file <PATH>`: Path to official NIST ACVP vector package JSON file to validate against FIPS 203/204/205 schemas and KAT lengths.
+- `-f, --format <FORMAT>`: Output format (`markdown` or `json`).
 
 ---
 
@@ -454,13 +455,12 @@ pqcanary acvp [--library <NAME>] [--algorithm <ALG>] [--vector-file <PATH>] [-f 
 Evaluates and validates hybrid & dual-key composite certificate chains against RFC 9758 dual-signature specifications and ITU-T X.509 v3 catalyst extensions (`altSignatureAlgorithm`, `altSignatureValue`).
 
 ```bash
-pqcanary composite-cert <PATH_OR_PEM> [-f <FORMAT>] [-o <FILE>]
+pqcanary composite-cert <PATH> [-f <FORMAT>]
 ```
 
 **Options:**
-- `<PATH_OR_PEM>`: Certificate file path or raw PEM content string.
-- `-f, --format <FORMAT>`: Output format (`markdown`, `json`, or `text`).
-- `-o, --output <FILE>`: Destination output file path.
+- `<PATH>`: Path to X.509 / composite certificate file.
+- `-f, --format <FORMAT>`: Output format (`markdown` or `json`).
 
 ---
 
@@ -468,14 +468,13 @@ pqcanary composite-cert <PATH_OR_PEM> [-f <FORMAT>] [-o <FILE>]
 Exports structured cryptographic runtime telemetry conforming to OpenTelemetry Cryptography Semantic Conventions (`crypto.operation`, `crypto.algorithm`, `crypto.pqc.hybrid`, `crypto.quantum_risk`) directly into enterprise SIEM / SOC collectors.
 
 ```bash
-pqcanary otel [PATH] [--collector <URL>] [--service <NAME>] [-f <FORMAT>] [-o <FILE>]
+pqcanary otel [PATH] [-s <NAME>] [-e <URL>] [-o <FILE>]
 ```
 
 **Options:**
 - `[PATH]`: Target codebase path to scan for cryptographic telemetry generation.
-- `--collector <URL>`: OpenTelemetry OTLP/HTTP collector endpoint (default: `http://localhost:4318/v1/logs`).
-- `--service <NAME>`: OpenTelemetry service name (default: `pqcanary-scanner-agent`).
-- `-f, --format <FORMAT>`: Output format (`markdown`, `json`, or `text`).
+- `-s, --service <NAME>`: OpenTelemetry service name (default: `pqcanary-scanner-agent`).
+- `-e, --endpoint <URL>`: OpenTelemetry OTLP/HTTP collector endpoint (default: `http://localhost:4318/v1/logs`).
 - `-o, --output <FILE>`: Destination output file path.
 
 ---
@@ -484,14 +483,13 @@ pqcanary otel [PATH] [--collector <URL>] [--service <NAME>] [-f <FORMAT>] [-o <F
 Empirical microarchitectural side-channel analyzer executing Dudect Welch's two-sample t-test ($|t| > 4.5$ threshold) across fixed-vs-random input classes to detect cache-timing vulnerabilities and KyberSlash decapsulation timing leakage.
 
 ```bash
-pqcanary constant-time [--routine <NAME>] [--samples <N>] [-f <FORMAT>] [-o <FILE>]
+pqcanary constant-time [ROUTINE] [--samples <N>] [-f <FORMAT>]
 ```
 
 **Options:**
-- `--routine <NAME>`: Target cryptographic inner routine (default: `mlkem768_decaps_inner`).
+- `ROUTINE`: Target cryptographic inner routine (default: `mlkem768_decaps_inner`).
 - `--samples <N>`: Trace sample execution count (default: `10000`).
 - `-f, --format <FORMAT>`: Output format (`markdown`, `json`, or `text`).
-- `-o, --output <FILE>`: Destination output file path.
 
 ---
 
@@ -499,14 +497,13 @@ pqcanary constant-time [--routine <NAME>] [--samples <N>] [-f <FORMAT>] [-o <FIL
 Wraps CycloneDX 1.6 Cryptographic Bills of Materials in Dead Simple Signing Envelopes (DSSE) and in-toto SLSA Provenance v1.0 predicates. Computes cryptographic SHA-256 and SHA-512 artifact digests and generates Sigstore Cosign verification commands.
 
 ```bash
-pqcanary cbom-attest <CBOM_PATH> [--project <NAME>] [--signer <EMAIL>] [-f <FORMAT>] [-o <FILE>]
+pqcanary cbom-attest <CBOM_PATH> [--project <NAME>] [--signer <EMAIL>] [-o <FILE>]
 ```
 
 **Options:**
 - `<CBOM_PATH>`: Path to input CycloneDX 1.6 CBOM JSON file.
 - `--project <NAME>`: Project or artifact name (default: `pqcanary-inspected-project`).
-- `--signer <EMAIL>`: Fulcio identity or signer email (default: `matvei@iqumnov.com`).
-- `-f, --format <FORMAT>`: Output format (`markdown`, `json`, or `text`).
+- `--signer <EMAIL>`: Fulcio identity or signer email (default: `security@example.com`).
 - `-o, --output <FILE>`: Destination output file path.
 
 ---
@@ -657,47 +654,48 @@ pqcanary verify-patch <ORIG_BIN> <PATCHED_BIN> [-f <FORMAT>] [--smt-output <FILE
 Audits source code or disassembled binary text for dynamic loader invocations (`dlsym`, `LoadLibrary`, `GetProcAddress`, Python `ctypes`, Java JNI) that bypass static import tables. Synthesizes `LD_PRELOAD` shared library C interceptors and Win32 Detours hooks.
 
 ```bash
-pqcanary dynamic-symbols <TARGET_PATH> [-f <FORMAT>] [--output-hook <FILE>]
+pqcanary dynamic-symbols <TARGET_PATH> [-f <FORMAT>] [--hook-output <FILE>]
 ```
 
 **Options:**
-- `<TARGET_PATH>`: Path to source code file or disassembled text.
-- `-f, --format <FORMAT>`: Output format (`markdown` [default], `json`, `c-preload`, or `c-detours`).
-- `--output-hook <FILE>`: Destination file for synthesized C interceptor hook code.
+- `<TARGET_PATH>`: Path to source code file, directory, or disassembly output.
+- `-f, --format <FORMAT>`: Output format (`markdown` [default] or `json`).
+- `--hook-output <FILE>`: Destination file for synthesized `LD_PRELOAD` C interceptor hook code.
 
 ---
 
-### 2.51. `pqc-acme`
+### 2.51. `acme-pqc` (alias `acme-enroll`)
 Synthesizes automated PKI enrollment workflows conforming to ACME (RFC 8555) and EST (RFC 7030) with NIST FIPS 204 ML-DSA-65 / ML-DSA-87 and composite dual-key certificates (RFC 9758). Generates Kubernetes `cert-manager` CRDs and HashiCorp Vault role policies.
 
 ```bash
-pqcanary pqc-acme <DOMAIN> [--algo <ALGO>] [--directory <URL>] [--challenge <TYPE>] [-f <FORMAT>]
+pqcanary acme-pqc <DOMAIN> [--algo <ALGO>] [--directory <URL>] [--challenge <TYPE>] [-f <FORMAT>] [-o <FILE>]
 ```
 
 **Options:**
 - `<DOMAIN>`: Fully qualified domain name to enroll.
-- `--algo <ALGO>`: Post-quantum algorithm (`ML-DSA-65` [default] or `ML-DSA-87`).
-- `--directory <URL>`: ACME directory endpoint URL.
-- `--challenge <TYPE>`: Challenge verification type (`dns-01` [default], `http-01`, or `tls-alpn-01`).
-- `-f, --format <FORMAT>`: Output format (`markdown` [default], `json`, `k8s`, `vault`, or `csr`).
+- `-a, --algo <ALGO>`: Post-quantum algorithm (`ML-DSA-65` [default] or `ML-DSA-87`).
+- `--directory <URL>`: ACME directory endpoint URL (default: `https://acme.enterprise.internal/directory`).
+- `-c, --challenge <TYPE>`: Challenge verification type (`dns-01` [default], `http-01`, or `tls-alpn-01`).
+- `-f, --format <FORMAT>`: Output format (`markdown` [default], `json`, `k8s`, or `vault`).
+- `-o, --output <FILE>`: Destination file path for the generated manifest.
 
 ---
 
-### 2.52. `qrng-entropy`
+### 2.52. `qrng-eval` (alias `entropy-test`)
 Evaluates physical noise source entropy samples conforming to NIST SP 800-90B Section 6 statistical estimators (Most Common Value, Collision Test, Markov Matrix, Universal Compression). Validates whether min-entropy $H_\infty \ge 0.999$ to safely seed NIST FIPS 203 ML-KEM lattice key generation.
 
 ```bash
-pqcanary qrng-entropy <SAMPLE_FILE> [--source-name <NAME>] [-f <FORMAT>]
+pqcanary qrng-eval <SOURCE> <SAMPLE_FILE> [-f <FORMAT>]
 ```
 
 **Options:**
-- `<SAMPLE_FILE>`: Path to raw binary or hexadecimal entropy dump file.
-- `--source-name <NAME>`: Descriptive noise source identifier (default: `QRNG-Device`).
+- `<SOURCE>`: Descriptive noise source identifier or hardware descriptor name.
+- `<SAMPLE_FILE>`: Path to raw binary entropy sample file.
 - `-f, --format <FORMAT>`: Output format (`markdown` [default] or `json`).
 
 ---
 
-### 2.53. `cmvp-attest`
+### 2.53. `cmvp-attest` (alias `fips140-audit`)
 Attests hardware cryptographic tokens, firmware builds, and crypto boundaries against official NIST Cryptographic Module Validation Program (CMVP) certificates. Cross-references FIPS 140-3 Security Levels (1–4), approved FIPS 203/204 algorithms, and NIST SP 800-131A Rev 2 classical sunset dates.
 
 ```bash
@@ -706,23 +704,22 @@ pqcanary cmvp-attest <MODULE_QUERY> [--firmware <VERSION>] [-f <FORMAT>]
 
 **Options:**
 - `<MODULE_QUERY>`: CMVP certificate number or hardware module name substring.
-- `--firmware <VERSION>`: Queried firmware version string (e.g., `7.8.4`).
+- `--firmware <VERSION>`: Queried firmware version string (default: `7.8.1`).
 - `-f, --format <FORMAT>`: Output format (`markdown` [default] or `json`).
 
 ---
 
-### 2.54. `kmip-wire`
+### 2.54. `kmip-wire` (alias `kmip-test`)
 Encodes and decodes OASIS KMIP 2.1 / 3.0 binary TTLV (Tag-Type-Length-Value) wire protocol frames for enterprise key management with post-quantum attributes (FIPS 203 ML-KEM, FIPS 204 ML-DSA).
 
 ```bash
-pqcanary kmip-wire [--algo <ALGO>] [--length <BITS>] [--decode-hex <HEX>] [-f <FORMAT>]
+pqcanary kmip-wire [--algo <ALGO>] [--length <BITS>] [-f <FORMAT>]
 ```
 
 **Options:**
-- `--algo <ALGO>`: Post-quantum algorithm (`ML-KEM-768` [default], `ML-KEM-1024`, `ML-DSA-65`, `ML-DSA-87`).
-- `--length <BITS>`: Cryptographic key length in bits (default: `768`).
-- `--decode-hex <HEX>`: Hexadecimal wire representation of response TTLV frame to decode.
-- `-f, --format <FORMAT>`: Output format (`markdown` [default], `hex`, or `json`).
+- `-a, --algo <ALGO>`: Post-quantum algorithm (`ML-KEM` [default] or `ML-DSA`).
+- `-l, --length <BITS>`: Cryptographic key length in bits (default: `768`).
+- `-f, --format <FORMAT>`: Output format (`markdown` [default] or `json`).
 
 ---
 

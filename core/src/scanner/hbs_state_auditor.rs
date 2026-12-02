@@ -69,7 +69,16 @@ impl HbsStateAuditor {
         // Check environment virtualization hazards
         let has_criu = content_lower.contains("criu") || content_lower.contains("checkpoint");
         let has_vm_snapshot = content_lower.contains("snapshot") || content_lower.contains("hypervisor") || content_lower.contains("qemu");
-        let has_k8s_replicas = content_lower.contains("replicas:") && !content_lower.contains("replicas: 1");
+        let has_k8s_replicas = content.lines().any(|line| {
+            let trimmed = line.trim().to_lowercase();
+            let after_dash = trimmed.strip_prefix('-').unwrap_or(&trimmed).trim();
+            if let Some(rest) = after_dash.strip_prefix("replicas:") {
+                let val_str = rest.split('#').next().unwrap_or("").trim();
+                val_str.parse::<u64>().map(|n| n > 1).unwrap_or(false)
+            } else {
+                false
+            }
+        });
         let has_stateless_container = content_lower.contains("docker") || content_lower.contains("podman") || content_lower.contains("containerd");
         let has_tpm_nvram = content_lower.contains("tpm2_nv") || content_lower.contains("nvram") || content_lower.contains("tpm2-tools");
         let has_pkcs11_hsm = content_lower.contains("pkcs11") || content_lower.contains("libsofthsm") || content_lower.contains("lunaclient");

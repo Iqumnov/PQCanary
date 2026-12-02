@@ -19,13 +19,13 @@ pub struct CbomAttestationEnvelope {
 pub struct CbomAttestor;
 
 impl CbomAttestor {
-    /// Generates a signed in-toto statement and Dead Simple Signing Envelope (DSSE) for a CBOM
+    /// Generates an unsigned in-toto SLSA Provenance v1.0 statement and DSSE envelope template for a CBOM.
     pub fn attest_cbom(
         cbom_json: &str,
         project_name: &str,
         signer_identity: &str,
     ) -> CbomAttestationEnvelope {
-        // Calculate SHA-256 digest of input CBOM
+        // Calculate SHA-256 and SHA-512 digests of input CBOM
         use sha2::{Sha256, Sha512, Digest};
         let mut hasher256 = Sha256::new();
         hasher256.update(cbom_json.as_bytes());
@@ -36,12 +36,13 @@ impl CbomAttestor {
         let sha512_hex = hasher512.finalize().iter().map(|b| format!("{:02x}", b)).collect::<String>();
 
         let predicate_type = "https://slsa.dev/provenance/v1".to_string();
+        let clean_project = project_name.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_' && c != '.', "-");
 
         let in_toto_statement = serde_json::json!({
             "_type": "https://in-toto.io/Statement/v1",
             "subject": [
                 {
-                    "name": format!("{}-cbom.json", project_name),
+                    "name": format!("{}-cbom.json", clean_project),
                     "digest": {
                         "sha256": sha256_hex,
                         "sha512": sha512_hex
@@ -50,58 +51,48 @@ impl CbomAttestor {
             ],
             "predicateType": predicate_type,
             "predicate": {
-                "builder": {
-                    "id": "https://github.com/Iqumnov/PQCanary@v0.1.0"
-                },
-                "buildType": "https://github.com/Iqumnov/PQCanary/attestation/cbom/v1",
-                "invocation": {
-                    "configSource": {
-                        "uri": format!("git+https://github.com/Iqumnov/{}@main", project_name),
-                        "digest": { "sha1": &sha256_hex[..40] }
+                "buildDefinition": {
+                    "buildType": "https://github.com/Iqumnov/PQCanary/attestation/cbom/v1",
+                    "externalParameters": {
+                        "project": project_name,
+                        "signerIdentity": signer_identity
                     }
                 },
-                "metadata": {
-                    "buildInvocationId": format!("inv-{}", &sha256_hex[..12]),
-                    "completeness": {
-                        "parameters": true,
-                        "environment": true,
-                        "materials": true
+                "runDetails": {
+                    "builder": {
+                        "id": format!("pkg:cargo/pqcanary-core@{}", env!("CARGO_PKG_VERSION"))
                     },
-                    "reproducible": true
-                },
-                "materials": [
-                    {
-                        "uri": "pkg:cargo/pqcanary-core@0.1.0",
-                        "digest": { "sha256": sha256_hex }
+                    "metadata": {
+                        "invocationId": format!("inv-{}", &sha256_hex[..sha256_hex.len().min(12)])
                     }
-                ]
+                }
             }
         });
 
         let statement_json = in_toto_statement.to_string();
-        // Base64-encode in-toto statement payload for DSSE envelope
         let encoded_payload = base64_encode(statement_json.as_bytes());
 
+        // Unsigned DSSE envelope template ready for keyless OIDC signing via cosign
         let dsse_envelope = serde_json::json!({
             "payloadType": "application/vnd.in-toto+json",
             "payload": encoded_payload,
-            "signatures": [
-                {
-                    "keyid": format!("sigstore:{}", signer_identity),
-                    "sig": "MEQCIF6N1n8Z5Wf7aV0h2v0f7d4g7e1b2c3d4e5f6g7h8AiABc9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4"
-                }
-            ]
+            "signatures": []
         });
 
         let dsse_json = dsse_envelope.to_string();
 
+        let shell_quote = |s: &str| -> String {
+            format!("'{}'", s.replace('\'', "'\\''"))
+        };
         let cosign_cmd = format!(
-            "cosign verify-blob-attestation --type slsaprovenance --certificate-identity {} --certificate-oidc-issuer https://token.actions.githubusercontent.com {}-cbom.json",
-            signer_identity, project_name
+            "cosign verify-blob-attestation --bundle {} --type slsaprovenance --certificate-identity {} --certificate-oidc-issuer https://token.actions.githubusercontent.com -- {}",
+            shell_quote(&format!("{}-cbom.sigstore.json", clean_project)),
+            shell_quote(signer_identity),
+            shell_quote(&format!("{}-cbom.json", clean_project))
         );
 
         let summary = format!(
-            "SLSA Provenance v1.0 generated for {} (SHA-256: {}) with Sigstore keyless attestation.",
+            "Unsigned in-toto SLSA Provenance v1.0 DSSE envelope generated for {} (SHA-256: {}); sign with cosign before verification.",
             project_name, &sha256_hex[..sha256_hex.len().min(16)]
         );
 

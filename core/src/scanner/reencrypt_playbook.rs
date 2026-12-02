@@ -51,17 +51,19 @@ resource "aws_kms_alias" "pqc_kek_alias" {{
   target_key_id = aws_kms_key.pqc_kek.key_id
 }}
 
-# Policy allowing dual-key decryption during background migration
+# Least-privilege account root policy allowing dual-key decryption during background migration
+data "aws_caller_identity" "current" {{}}
+
 resource "aws_kms_key_policy" "pqc_access" {{
   key_id = aws_kms_key.pqc_kek.id
   policy = jsonencode({{
     Version = "2012-10-17"
     Statement = [
       {{
-        Sid    = "Enable IAM User Permissions"
+        Sid    = "EnableIAMRootAdministration"
         Effect = "Allow"
         Principal = {{
-          AWS = "*"
+          AWS = "arn:aws:iam::${{data.aws_caller_identity.current.account_id}}:root"
         }}
         Action   = "kms:*"
         Resource = "*"
@@ -209,6 +211,7 @@ Migrates classical RSA/ECC DEKs in Azure Blob Storage / Cosmos DB to ML-KEM-768 
 Streams blobs with continuation tokens without read or write downtime.
 """
 
+import os
 import time
 import sys
 from azure.identity import DefaultAzureCredential
@@ -216,8 +219,9 @@ from azure.keyvault.keys.crypto import CryptographyClient, KeyWrapAlgorithm
 from azure.storage.blob import BlobServiceClient
 
 CREDENTIAL = DefaultAzureCredential()
-CLASSICAL_KEY_ID = "https://{{vault_name}}.vault.azure.net/keys/{resource}-classical-kek"
-PQC_KEY_ID = "https://{{vault_name}}.vault.azure.net/keys/{resource}-pqc-kek"
+VAULT_NAME = os.environ.get("AZURE_VAULT_NAME", "{resource}-vault")
+CLASSICAL_KEY_ID = f"https://{{VAULT_NAME}}.vault.azure.net/keys/{resource}-classical-kek"
+PQC_KEY_ID = f"https://{{VAULT_NAME}}.vault.azure.net/keys/{resource}-pqc-kek"
 STORAGE_ACCOUNT_URL = "https://{resource}storage.blob.core.windows.net"
 CONTAINER_NAME = "{resource}-data"
 BATCH_SIZE = 100
@@ -350,12 +354,13 @@ Migrates classical Google Cloud Storage / Firestore encrypted records to ML-KEM-
 Uses streaming page iterators without service interruption or database downtime.
 """
 
+import os
 import time
 import sys
 from google.cloud import kms_v1
 from google.cloud import storage
 
-PROJECT_ID = "{{project_id}}"
+PROJECT_ID = os.environ.get("GCP_PROJECT_ID", "your-gcp-project-id")
 LOCATION_ID = "global"
 KEY_RING_ID = "{resource}-pqc-ring"
 CLASSICAL_KEY_NAME = f"projects/{{PROJECT_ID}}/locations/{{LOCATION_ID}}/keyRings/{{KEY_RING_ID}}/cryptoKeys/{resource}-classical-kek"
@@ -372,7 +377,7 @@ def reencrypt_gcp_batch():
     total_migrated = 0
     start_time = time.time()
 
-    blobs = bucket.list_blobs(max_results=BATCH_SIZE)
+    blobs = bucket.list_blobs(page_size=BATCH_SIZE)
     for blob in blobs:
         metadata = blob.metadata or {{}}
         if metadata.get('pqc_encrypted_dek'):

@@ -118,7 +118,6 @@ docker run --rm -v "$(pwd):/scan:ro" pqcanary:latest scan /scan --format text
 docker run -d \
   --name pqcanary-daemon \
   -p 8080:8080 \
-  -p 9090:9090 \
   -e PQCANARY_STRICT_NETWORK=1 \
   pqcanary:latest serve --port 8080
 ```
@@ -153,7 +152,7 @@ kubectl apply -f k8s/pqcanary-daemonset.yaml
 Verify deployment status:
 
 ```bash
-kubectl get pods -l app=pqcanary
+kubectl -n pqcanary get pods -l app.kubernetes.io/name=pqcanary
 ```
 
 ---
@@ -190,10 +189,10 @@ To install the VS Code extension from source:
 ```bash
 cd extensions/vscode
 npm install
-npm run package
-# Generates pqcanary-vscode-1.0.0.vsix
+npx @vscode/vsce package
+# Generates pqcanary-1.0.0.vsix
 
-code --install-extension pqcanary-vscode-1.0.0.vsix
+code --install-extension pqcanary-1.0.0.vsix
 ```
 
 ### Neovim / Vim Plugin
@@ -203,7 +202,8 @@ Using `lazy.nvim`:
 ```lua
 {
   "Iqumnov/PQCanary",
-  config = function()
+  config = function(plugin)
+    vim.opt.rtp:append(plugin.dir .. "/extensions/neovim")
     require("pqcanary").setup({
       enable_realtime = true,
       min_severity = "LOW",
@@ -230,7 +230,7 @@ The browser extension audits live websites for TLS 1.3 hybrid key exchange and c
 Run the automated test suite across the workspace to confirm complete functionality:
 
 ```bash
-cargo test --workspace
+cargo test -p pqcanary-core -p pqcanary-cli -p pqcanary-mcp
 ```
 
-Expected result: 132 tests passed across core, cli, mcp, and integration test suites.
+Expected result: 175+ passing unit and integration tests across core, cli, and mcp (`--workspace` additionally runs `pqcanary-app` when WebKit2GTK system libraries are installed).

@@ -197,14 +197,14 @@ impl DynamicSymbolInterceptor {
         }
 
         c.push_str("void* dlsym(void* handle, const char* symbol) {\n");
-        c.push_str("    if (!real_dlsym) {\n        real_dlsym = dlvsym(RTLD_NEXT, \"dlsym\", \"GLIBC_2.2.5\");\n    }\n");
+        c.push_str("    if (!real_dlsym) {\n        real_dlsym = dlvsym(RTLD_NEXT, \"dlsym\", \"GLIBC_2.34\");\n        if (!real_dlsym) {\n            real_dlsym = dlvsym(RTLD_NEXT, \"dlsym\", \"GLIBC_2.2.5\");\n        }\n    }\n");
         for (sym, repl) in &unique_symbols {
             c.push_str(&format!(
                 "    if (symbol && strcmp(symbol, \"{}\") == 0) {{\n        fprintf(stderr, \"PQCanary-Shim: Redirecting dynamic symbol {} -> {}\\n\");\n        return (void*)pqc_shim_{};\n    }}\n",
                 sym, sym, repl, sym
             ));
         }
-        c.push_str("    return real_dlsym(handle, symbol);\n}\n");
+        c.push_str("    if (!real_dlsym) {\n        return NULL;\n    }\n    return real_dlsym(handle, symbol);\n}\n");
         c
     }
 

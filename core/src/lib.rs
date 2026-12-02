@@ -12,6 +12,7 @@ pub mod omega;
 pub mod horizon;
 pub mod bio;
 pub mod wasm_bridge;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod api;
 
 #[cfg(test)]

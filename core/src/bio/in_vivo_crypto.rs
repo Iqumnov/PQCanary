@@ -170,10 +170,12 @@ fn get_nn_params() -> HashMap<&'static str, NnParameters> {
     ].into_iter().collect()
 }
 
-/// Initiation parameters for duplex formation (SantaLucia 1998).
-const INIT_DH: f64 = 0.2;   // kcal/mol
-const INIT_DS: f64 = -5.7;  // cal/mol/K
-const R_GAS:   f64 = 1.987; // cal/mol/K
+/// Initiation parameters for duplex formation (SantaLucia 1998, Table 2 Unified).
+const INIT_GC_DH: f64 = 0.1;   // kcal/mol per terminal G·C pair
+const INIT_GC_DS: f64 = -2.8;  // cal/mol/K per terminal G·C pair
+const INIT_AT_DH: f64 = 2.3;   // kcal/mol per terminal A·T pair
+const INIT_AT_DS: f64 = 4.1;   // cal/mol/K per terminal A·T pair
+const R_GAS:      f64 = 1.987; // cal/mol/K
 
 /// Computes the Watson-Crick complement of a DNA sequence (5'→3').
 pub fn complement(seq: &str) -> String {
@@ -222,12 +224,29 @@ impl ThermodynamicFolder {
         Self { nn_params: get_nn_params() }
     }
 
-    /// Compute ΔH and ΔS for a duplex using nearest-neighbor model.
+    /// Compute ΔH and ΔS for a duplex using SantaLucia (1998) unified nearest-neighbor model
+    /// including terminal A·T vs G·C initiation penalties.
     fn compute_duplex_thermodynamics(&self, seq: &str) -> (f64, f64) {
         let upper = seq.to_uppercase();
         let bytes = upper.as_bytes();
-        let mut dh = INIT_DH;
-        let mut ds = INIT_DS;
+        let mut dh = 0.0;
+        let mut ds = 0.0;
+
+        if let (Some(&first), Some(&last)) = (bytes.first(), bytes.last()) {
+            for term in [first, last] {
+                match term {
+                    b'G' | b'C' => {
+                        dh += INIT_GC_DH;
+                        ds += INIT_GC_DS;
+                    }
+                    b'A' | b'T' => {
+                        dh += INIT_AT_DH;
+                        ds += INIT_AT_DS;
+                    }
+                    _ => {}
+                }
+            }
+        }
 
         for i in 0..bytes.len().saturating_sub(1) {
             let doublet = std::str::from_utf8(&bytes[i..i+2]).unwrap_or("NN");
@@ -278,39 +297,72 @@ impl ThermodynamicFolder {
     /// followed by the reverse complement of those N nucleotides.
     /// Min stem length of 4 bp is the standard thermodynamic threshold for stable hairpins.
     pub fn predict_hairpin(&self, seq: &str) -> (bool, usize) {
-        let upper = seq.to_uppercase();
-        let n = upper.len();
-        let min_stem = 4;
-        let min_loop = 3;
-        let mut max_stem = 0;
-        let mut has_hairpin = false;
+        #[inline]
+        fn is_wc_pair(a: u8, b: u8) -> bool {
+            matches!(
+                (a.to_ascii_uppercase(), b.to_ascii_uppercase()),
+                (b'A', b'T') | (b'T', b'A') | (b'C', b'G') | (b'G', b'C')
+            )
+        }
 
-        for stem_len in min_stem..=(n / 2) {
-            for i in 0..n {
-                let j = i + stem_len + min_loop;
-                if j + stem_len > n { break; }
+        let bytes = seq.as_bytes();
+        let n = bytes.len();
+        let min_stem = 4usize;
+        let min_loop = 3usize;
+        if n < 2 * min_stem + min_loop {
+            return (false, 0);
+        }
 
-                let stem1 = &upper[i..i+stem_len];
-                let stem2_raw = &upper[j..j+stem_len];
-                // stem2 must be the reverse complement of stem1
-                let stem2_rc = complement(stem2_raw);
-                let stem2_rc_up = stem2_rc.to_uppercase();
-
-                if stem1 == stem2_rc_up.as_str() {
-                    has_hairpin = true;
-                    if stem_len > max_stem { max_stem = stem_len; }
+        const MAX_HAIRPIN_SPAN: usize = 4096;
+        let mut max_stem = 0usize;
+        // Sweep anti-diagonals s = l + r; consecutive inward steps (l+m, r-m) check reverse-complement stems
+        // Bound base-pair span (r - l <= MAX_HAIRPIN_SPAN) so multi-megabyte inputs stay O(n).
+        for s in (2 * min_stem + min_loop - 1)..=(2 * n - 2) {
+            let l_min = s
+                .saturating_sub(n - 1)
+                .max(s.saturating_sub(MAX_HAIRPIN_SPAN).div_ceil(2));
+            // Enforce hairpin loop gap >= min_loop: l + min_loop < r = s - l  =>  2*l + min_loop < s
+            if s <= min_loop + 2 * l_min {
+                continue;
+            }
+            let l_max = (s - min_loop - 1) / 2;
+            if l_min > l_max {
+                continue;
+            }
+            let mut run = 0usize;
+            for l in l_min..=l_max {
+                let r = s - l;
+                if is_wc_pair(bytes[l], bytes[r]) {
+                    run += 1;
+                    if run >= min_stem && run > max_stem {
+                        max_stem = run;
+                    }
+                } else {
+                    run = 0;
                 }
             }
         }
 
-        (has_hairpin, max_stem)
+        (max_stem >= min_stem, max_stem)
     }
 
-    /// GC content as a fraction (0.0–1.0)
+    /// GC content as a fraction (0.0–1.0) over valid nucleotide bases
     pub fn gc_content(seq: &str) -> f64 {
-        if seq.is_empty() { return 0.0; }
-        let gc = seq.chars().filter(|&c| c == 'G' || c == 'C' || c == 'g' || c == 'c').count();
-        gc as f64 / seq.len() as f64
+        let mut bases = 0usize;
+        let mut gc = 0usize;
+        for b in seq.bytes() {
+            match b.to_ascii_uppercase() {
+                b'G' | b'C' => {
+                    gc += 1;
+                    bases += 1;
+                }
+                b'A' | b'T' | b'U' => {
+                    bases += 1;
+                }
+                _ => {}
+            }
+        }
+        if bases == 0 { 0.0 } else { gc as f64 / bases as f64 }
     }
 
     /// Full thermodynamic analysis of a DNA sequence.
