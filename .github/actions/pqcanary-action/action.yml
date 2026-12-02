@@ -43,7 +43,7 @@ runs:
       uses: actions/cache@v4
       with:
         path: ~/.cargo/bin/pqcanary*
-        key: pqcanary-${{ runner.os }}-1.0.0-${{ hashFiles('cli/src/main.rs', 'Cargo.lock') }}
+        key: pqcanary-${{ runner.os }}-0.1.1-${{ hashFiles('cli/src/main.rs', 'Cargo.lock') }}
 
     - name: Install PQCanary
       shell: bash

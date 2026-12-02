@@ -27,7 +27,7 @@ pqcanary cbom ./my-project --output cbom.json
       {
         "vendor": "PQCanary",
         "name": "PQCanary",
-        "version": "1.0.0"
+        "version": "0.1.1"
       }
     ]
   },
@@ -99,9 +99,9 @@ pqcanary sarif ./my-project --output pqcanary.sarif
       "tool": {
         "driver": {
           "name": "PQCanary",
-          "version": "1.0.0",
+          "version": "0.1.1",
           "informationUri": "https://github.com/Iqumnov/PQCanary",
-          "semanticVersion": "1.0.0",
+          "semanticVersion": "0.1.1",
           "rules": [
             {
               "id": "PQC-ASYM-RSA-001",

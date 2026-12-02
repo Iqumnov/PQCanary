@@ -1,6 +1,6 @@
 # Maintainer: Matvei Igumnov <matvei@iqumnov.com>
 pkgname=pqcanary-bin
-pkgver=1.0.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc="Universal Post-Quantum Cryptographic Security Scanner & CBOM Generator (NIST FIPS 203/204)"
 arch=('x86_64' 'aarch64')

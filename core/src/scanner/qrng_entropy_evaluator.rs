@@ -108,7 +108,7 @@ impl QrngEntropyEvaluator {
         let mut wait_sum = 0.0f64;
         let mut wait_sq_sum = 0.0f64;
         let mut wait_count = 0usize;
-        let total_bits = n * 8;
+        let total_bits = n.saturating_mul(8);
         let mut bit_idx = 0usize;
         let get_bit = |pos: usize| -> u8 { (data[pos >> 3] >> (7 - (pos & 7))) & 1 };
         while bit_idx + 1 < total_bits {

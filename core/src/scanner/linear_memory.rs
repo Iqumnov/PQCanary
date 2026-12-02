@@ -187,7 +187,7 @@ impl LinearMemoryAnalyzer {
         mem
     }
 
-    pub fn current_size_bytes(&self) -> usize { self.current_pages * WASM_PAGE_SIZE }
+    pub fn current_size_bytes(&self) -> usize { self.current_pages.saturating_mul(WASM_PAGE_SIZE) }
     pub fn current_pages(&self) -> usize { self.current_pages }
 
     fn page_idx(&self, offset: usize) -> usize { offset / WASM_PAGE_SIZE }
@@ -318,7 +318,7 @@ impl LinearMemoryAnalyzer {
             return Err(OobViolation {
                 attempted_address: self.current_size_bytes(),
                 access_size: pages.saturating_mul(WASM_PAGE_SIZE),
-                current_memory_bound: self.max_pages * WASM_PAGE_SIZE,
+                current_memory_bound: self.max_pages.saturating_mul(WASM_PAGE_SIZE),
                 violation_type: ViolationType::OutOfBounds,
             });
         }
@@ -328,8 +328,8 @@ impl LinearMemoryAnalyzer {
         self.current_pages += pages;
         if self.log_enabled {
             self.access_log.push(AccessRecord {
-                op: AccessOp::MemGrow, offset: prev * WASM_PAGE_SIZE,
-                size: pages * WASM_PAGE_SIZE, result: AccessResult::Ok,
+                op: AccessOp::MemGrow, offset: prev.saturating_mul(WASM_PAGE_SIZE),
+                size: pages.saturating_mul(WASM_PAGE_SIZE), result: AccessResult::Ok,
             });
         }
         Ok(prev)
@@ -597,8 +597,8 @@ impl LinearMemoryAnalyzer {
              Access log: {} total operations, {} violations\n\
              ═══════════════════════════════════════════════════════\n\n",
             self.current_pages,
-            self.current_size_bytes() / 1024,
-            self.max_pages * WASM_PAGE_SIZE / 1024,
+            ((self.current_pages as u64) * (WASM_PAGE_SIZE as u64)) / 1024,
+            ((self.max_pages as u64) * (WASM_PAGE_SIZE as u64)) / 1024,
             live_allocs, freed_allocs,
             self.access_log.len(), violations.len()
         );

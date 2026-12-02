@@ -364,7 +364,20 @@ impl CoreAstEngine {
 
                                     if let Some(fn_name) = fn_name {
                                         let algo_clean = algo_arg
-                                            .map(|a| a.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | 'r' | '#')).trim())
+                                            .map(|a| {
+                                                let s = a.trim();
+                                                let s = s.strip_prefix("br#").or_else(|| s.strip_prefix("rb#"))
+                                                    .or_else(|| s.strip_prefix("r#"))
+                                                    .unwrap_or(s);
+                                                let s = if (s.starts_with('b') || s.starts_with('r') || s.starts_with('u') || s.starts_with('f') || s.starts_with('B') || s.starts_with('R'))
+                                                    && s.get(1..2).is_some_and(|q| q == "\"" || q == "'")
+                                                {
+                                                    &s[1..]
+                                                } else {
+                                                    s
+                                                };
+                                                s.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '#')).trim()
+                                            })
                                             .unwrap_or("");
                                         let is_weak_fn = weak_fn_re.as_ref().map(|re| re.is_match(fn_name)).unwrap_or(false);
                                         let is_factory_with_weak_algo = factory_fn_re.as_ref().map(|re| re.is_match(fn_name)).unwrap_or(false)

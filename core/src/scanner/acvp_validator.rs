@@ -86,7 +86,7 @@ impl AcvpValidator {
             }
             for test in &group.tests {
                 total += 1;
-                match Self::verify_test_case(algo, &group.mode, test) {
+                match Self::verify_test_case(algo, group.parameter_set.as_deref(), &group.mode, test) {
                     Ok(()) => passed += 1,
                     Err(reason) => {
                         failed += 1;
@@ -117,8 +117,11 @@ impl AcvpValidator {
         Ok(())
     }
 
-    fn verify_test_case(algo: &str, mode: &str, tc: &AcvpTestCase) -> Result<(), String> {
-        let algo_upper = algo.to_uppercase();
+    fn verify_test_case(algo: &str, parameter_set: Option<&str>, mode: &str, tc: &AcvpTestCase) -> Result<(), String> {
+        let algo_upper = match parameter_set {
+            Some(ps) if !ps.trim().is_empty() => format!("{} {}", algo, ps).to_uppercase(),
+            _ => algo.to_uppercase(),
+        };
 
         // NIST FIPS 203 (ML-KEM) Validation Rules
         if algo_upper.contains("ML-KEM") || algo_upper.contains("KYBER") {
@@ -134,6 +137,9 @@ impl AcvpValidator {
             let mode_lower = mode.to_lowercase();
             if mode_lower.contains("encap") || mode == "AFT" || mode == "VAL" || mode.is_empty() {
                 Self::verify_hex_field_required("ML-KEM public key", &tc.pk, expected_pk_len)?;
+                Self::verify_hex_field_required("ML-KEM ciphertext", &tc.ct, expected_ct_len)?;
+                Self::verify_hex_field_required("ML-KEM shared secret", &tc.ss, expected_ss_len)?;
+            } else if mode_lower.contains("decap") {
                 Self::verify_hex_field_required("ML-KEM ciphertext", &tc.ct, expected_ct_len)?;
                 Self::verify_hex_field_required("ML-KEM shared secret", &tc.ss, expected_ss_len)?;
             }

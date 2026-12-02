@@ -415,6 +415,7 @@ impl BinaryPatcher {
         c_code.push_str("#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\n");
 
         if os_target == "windows" {
+            c_code.push_str("#include <windows.h>\n");
             c_code.push_str("#define PQC_EXPORT __declspec(dllexport)\n\n");
             c_code.push_str("BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {\n");
             c_code.push_str("    return TRUE;\n}\n\n");
@@ -430,9 +431,14 @@ impl BinaryPatcher {
         }
 
         for sym in unique_symbols {
+            let safe_fn_ident: String = sym.replacement_symbol
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            let fn_name = if safe_fn_ident.is_empty() { "PQC_MLKEM_forwarder" } else { &safe_fn_ident };
             c_code.push_str(&format!(
                 "PQC_EXPORT int {}(void* ctx) {{\n    /* Intercepts legacy {} and dispatches FIPS 203 ML-KEM */\n    fprintf(stderr, \"PQCanary-Shim: Redirected {} -> {}\\n\");\n    return 1; /* Success */\n}}\n\n",
-                sym.replacement_symbol, sym.original_symbol, sym.original_symbol, sym.replacement_symbol
+                fn_name, sym.original_symbol, sym.original_symbol, sym.replacement_symbol
             ));
         }
 

@@ -61,7 +61,7 @@ pqcanary probe-ssh github.com:22
 
 ### 2.2. SSH Protocol Exchange
 
-1. **Identification Exchange**: PQCanary opens a TCP connection to port 22 and transmits `SSH-2.0-PQCanary_1.0.0`.
+1. **Identification Exchange**: PQCanary opens a TCP connection to port 22 and transmits `SSH-2.0-PQCanary_0.1.1`.
 2. **KEXINIT Exchange**: Transmits a binary `SSH_MSG_KEXINIT` payload and parses the server's algorithm list.
 3. **Algorithm Inspection**:
    - Evaluates whether the server supports post-quantum hybrid key exchange:

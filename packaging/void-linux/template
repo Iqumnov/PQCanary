@@ -1,7 +1,7 @@
 # Template file for 'pqcanary'
 # Void Linux xbps-src template
 pkgname=pqcanary
-version=1.0.0
+version=0.1.1
 revision=1
 archs="x86_64* aarch64* armv7l* i686*"
 build_style=cargo

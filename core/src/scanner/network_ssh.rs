@@ -150,8 +150,8 @@ impl NetworkSshProbe {
         }
 
         // 2. Send Client Identification Banner
-        let client_banner = b"SSH-2.0-PQCanary_1.0.0\r\n";
-        reader.get_mut().write_all(client_banner).await
+        let client_banner = format!("SSH-2.0-PQCanary_{}\r\n", env!("CARGO_PKG_VERSION"));
+        reader.get_mut().write_all(client_banner.as_bytes()).await
             .map_err(|e| format!("Failed to write SSH client banner: {}", e))?;
 
         // 3. Read Server SSH_MSG_KEXINIT packet via the same BufReader (preserves coalesced bytes)

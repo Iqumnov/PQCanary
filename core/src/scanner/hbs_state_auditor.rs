@@ -158,11 +158,19 @@ impl HbsStateAuditor {
             key_remediations.push("Constrain signing service to single bare-metal host with exclusive hardware lock (flock / TPM session).".to_string());
         }
 
+        if storage_kind == CounterStorageKind::UnsynchronizedDatabase {
+            key_hazards.push("WARNING: State counter persisted in unsynchronized database without distributed compare-and-swap / Raft Quorum locking.".to_string());
+            key_remediations.push("Enforce atomic hardware NVRAM counters (TPM2_NV_Increment) or distributed transactional CAS leases with fencing tokens.".to_string());
+        }
+
         let severity = if key_hazards.iter().any(|h| h.contains("FATAL") || h.contains("CRITICAL")) {
             ForkHazardSeverity::CatastrophicStateReuse
-        } else if key_hazards.iter().any(|h| h.contains("HIGH") || h.contains("WARNING")) {
+        } else if key_hazards.iter().any(|h| h.contains("HIGH")) || pct_used >= 90.0 {
             ForkHazardSeverity::HighSnapshotExposure
-        } else if storage_kind == CounterStorageKind::PersistentFileWithFsync {
+        } else if matches!(
+            storage_kind,
+            CounterStorageKind::PersistentFileWithFsync | CounterStorageKind::UnsynchronizedDatabase
+        ) {
             ForkHazardSeverity::MediumClusterUnsynchronized
         } else {
             ForkHazardSeverity::CompliantHardwareGuarded

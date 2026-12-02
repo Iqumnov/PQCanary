@@ -1197,7 +1197,7 @@ fn read_validated_bounded_bytes(path: &str, max_bytes: u64) -> Result<(String, V
 async fn resolve_target_findings(target: &str) -> Result<Vec<pqcanary_core::scanner::orchestrator::ComprehensiveFinding>, Value> {
     let target = target.trim().to_string();
     if pqcanary_core::scanner::git_cloner::GitRepositoryFetcher::is_git_repository_url(&target) {
-        if let Err(e) = pqcanary_core::api::validate_network_target(&target) {
+        if let Err(e) = pqcanary_core::api::validate_network_target_async(&target).await {
             return Err(json!({ "error": format!("Invalid repository target: {}", e) }));
         }
         let fetcher = pqcanary_core::scanner::git_cloner::GitRepositoryFetcher::new();
@@ -1233,7 +1233,7 @@ async fn resolve_target_findings(target: &str) -> Result<Vec<pqcanary_core::scan
         .await
         .map_err(|e| json!({ "error": format!("Scan worker failed: {}", e) }))
     } else if pqcanary_core::api::is_likely_web_url_or_domain(&target) {
-        if let Err(e) = pqcanary_core::api::validate_network_target(&target) {
+        if let Err(e) = pqcanary_core::api::validate_network_target_async(&target).await {
             return Err(json!({ "error": format!("Invalid network target: {}", e) }));
         }
         Ok(pqcanary_core::api::audit_remote_url(&target).await)
@@ -1288,7 +1288,7 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
             if !pqcanary_core::scanner::git_cloner::GitRepositoryFetcher::is_git_repository_url(url) {
                 return json!({ "error": "Invalid Git repository URL: expected https:// or git:// URL to a Git repository." });
             }
-            if let Err(e) = pqcanary_core::api::validate_network_target(url) {
+            if let Err(e) = pqcanary_core::api::validate_network_target_async(url).await {
                 return json!({ "error": format!("Invalid target: {}", e) });
             }
             eprintln!("pqcanary-mcp: Fetching GitHub repository: {}", url);
@@ -1499,7 +1499,7 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
                 Ok(t) => t,
                 Err(e) => return e,
             };
-            if let Err(e) = pqcanary_core::api::validate_network_target(target) {
+            if let Err(e) = pqcanary_core::api::validate_network_target_async(target).await {
                 return json!({ "error": format!("Invalid network target: {}", e) });
             }
             let (host, port) = pqcanary_core::scanner::network_tls::NetworkTlsProbe::parse_target(target);
@@ -1524,7 +1524,7 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
                 Ok(t) => t,
                 Err(e) => return e,
             };
-            if let Err(e) = pqcanary_core::api::validate_network_target(target) {
+            if let Err(e) = pqcanary_core::api::validate_network_target_async(target).await {
                 return json!({ "error": format!("Invalid network target: {}", e) });
             }
             let (host, port) = pqcanary_core::scanner::network_ssh::NetworkSshProbe::parse_target(target);
@@ -2066,7 +2066,7 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
                     "markdown": pqcanary_core::scanner::downgrade_sim::DowngradeSimulator::format_markdown(&rep)
                 });
             }
-            if let Err(e) = pqcanary_core::api::validate_network_target(target) {
+            if let Err(e) = pqcanary_core::api::validate_network_target_async(target).await {
                 return json!({ "error": format!("Invalid network target: {}", e) });
             }
             match pqcanary_core::scanner::downgrade_sim::DowngradeSimulator::probe_downgrade_live(target).await {
@@ -2744,7 +2744,7 @@ async fn main() {
         }
     }
 
-    eprintln!("pqcanary-mcp: PQCanary MCP Server v1.0.0 starting on stdio");
+    eprintln!("pqcanary-mcp: PQCanary MCP Server v{} starting on stdio", env!("CARGO_PKG_VERSION"));
     eprintln!("pqcanary-mcp: Waiting for JSON-RPC 2.0 requests on stdin...");
 
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -2822,7 +2822,7 @@ async fn main() {
                     "protocolVersion": "2024-11-05",
                     "serverInfo": {
                         "name": "pqcanary",
-                        "version": "1.0.0"
+                        "version": env!("CARGO_PKG_VERSION")
                     },
                     "capabilities": {
                         "tools": {}
@@ -2956,6 +2956,15 @@ mod tests {
         assert!(decode_strict_hex_mcp("").is_err());
         assert!(decode_strict_hex_mcp("abc").is_err());
         assert!(decode_strict_hex_mcp("zzzz").is_err());
+        assert_eq!(env!("CARGO_PKG_VERSION"), "0.1.1");
+        rt.block_on(async {
+            let ssrf_tls = dispatch_tool("probe_tls_endpoint", &json!({ "target": "169.254.169.254" })).await;
+            assert!(ssrf_tls.get("error").is_some(), "MCP TLS probe must block metadata IP");
+            let ssrf_ssh = dispatch_tool("probe_ssh_endpoint", &json!({ "target": "127.0.0.1:22" })).await;
+            assert!(ssrf_ssh.get("error").is_some(), "MCP SSH probe must block loopback IP");
+            let ssrf_git = dispatch_tool("scan_github_repository", &json!({ "url": "https://169.254.169.254/org/repo.git" })).await;
+            assert!(ssrf_git.get("error").is_some(), "MCP git scan must block metadata IP");
+        });
     }
 }
 

@@ -39,7 +39,7 @@ export function generateFullAuditJson(bundle: FullAuditReportBundle): string {
   const report = {
     $schema: 'https://raw.githubusercontent.com/Iqumnov/PQCanary/main/schema/audit-report-v1.json',
     format: 'pqcanary-audit-report',
-    version: '1.0.0',
+    version: '0.1.1',
     generator: 'PQCanary Enterprise Post-Quantum Cryptographic Security Platform',
     target: bundle.target || 'Source Workspace',
     timestamp: bundle.timestamp || new Date().toUTCString(),
@@ -167,7 +167,7 @@ export function generateMarkdownReport(
   md += `\n`;
 
   md += `## Actionable Executive Recommendations\n\n`;
-  if (grade.recommendations.length > 0) {
+  if (Array.isArray(grade?.recommendations) && grade.recommendations.length > 0) {
     grade.recommendations.forEach(r => { md += `- ${escapeMd(r)}\n`; });
   } else {
     md += `- Zero post-quantum cryptographic vulnerabilities detected.\n`;
@@ -420,7 +420,7 @@ ${embeddedJson}
     <div class="recommendations-card">
       <h3>Actionable Executive Recommendations</h3>
       <ul>
-        ${grade.recommendations.map(r => `<li>${escapeHtml(r)}</li>`).join('')}
+        ${(grade?.recommendations || []).map(r => `<li>${escapeHtml(r)}</li>`).join('')}
       </ul>
     </div>
 

@@ -269,7 +269,7 @@ impl GitRepositoryFetcher {
         // Strategy 2: GitHub zip archive download (main branch)
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(60))
-            .user_agent("PQCanary-Security-Scanner/1.0.0")
+            .user_agent(concat!("PQCanary-Security-Scanner/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
                 if attempt.previous().len() >= 5 {
                     attempt.error("Too many redirects (max 5)")

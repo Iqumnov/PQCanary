@@ -10,8 +10,8 @@ Security updates and patches are provided for the following releases:
 
 | Version | Supported | Security Patch Policy |
 | :--- | :--- | :--- |
-| **1.0.x** (Latest) | Yes | Active maintenance, regular CVE and pattern updates. |
-| **< 1.0.0** | No | Deprecated development prototypes. Upgrade recommended. |
+| **0.1.x** (Latest) | Yes | Active maintenance, regular CVE and pattern updates. |
+| **< 0.1.0** | No | Deprecated development prototypes. Upgrade recommended. |
 
 ---
 

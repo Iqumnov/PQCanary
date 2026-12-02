@@ -78,7 +78,7 @@ use pqcanary_core::scanner::kmip_wire_protocol::KmipWireProtocol;
                   generates OASIS SARIF 2.1.0 for GitHub Code Scanning, performs baseline regression tracking,\n\
                   concolic symbolic execution with Z3, Lean 4 formal proofs, Landauer thermodynamic modeling,\n\
                   QPU circuit simulation, and automated remediation patches.",
-    version = "1.0.0",
+    version = env!("CARGO_PKG_VERSION"),
     author = "Matvei Igumnov <matvei@iqumnov.com>",
 )]
 struct Cli {
@@ -1241,7 +1241,7 @@ fn severity_rank(s: &str) -> u8 {
 
 fn print_banner() {
     eprintln!("╔════════════════════════════════════════════════════════════╗");
-    eprintln!("║    PQCanary Post-Quantum Cryptographic Platform v1.0.0     ║");
+    eprintln!("║    PQCanary Post-Quantum Cryptographic Platform v{:<10}║", env!("CARGO_PKG_VERSION"));
     eprintln!("║    github.com/Iqumnov/PQCanary                             ║");
     eprintln!("╚════════════════════════════════════════════════════════════╝");
 }

@@ -65,7 +65,10 @@ document.addEventListener("DOMContentLoaded", async () => {
       try {
         const stored = await chrome.storage.local.get(["pqcanaryServerUrl"]);
         if (stored && stored.pqcanaryServerUrl) {
-          baseUrl = String(stored.pqcanaryServerUrl).replace(/\/+$/, "");
+          const candidateUrl = new URL(String(stored.pqcanaryServerUrl).replace(/\/+$/, ""));
+          if (candidateUrl.protocol === "http:" || candidateUrl.protocol === "https:") {
+            baseUrl = candidateUrl.origin;
+          }
         }
       } catch {
         // Fallback to default local UI URL

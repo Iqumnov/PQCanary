@@ -40,7 +40,7 @@ FROM debian:bookworm-slim AS runner
 # OCI Standard Image Annotations
 LABEL org.opencontainers.image.title="PQCanary" \
       org.opencontainers.image.description="Post-Quantum Cryptographic Security Scanner, Concolic Execution Engine & Side-Channel Audit Platform" \
-      org.opencontainers.image.version="1.0.0" \
+      org.opencontainers.image.version="0.1.1" \
       org.opencontainers.image.authors="Matvei Igumnov" \
       org.opencontainers.image.vendor="Matvei Igumnov" \
       org.opencontainers.image.licenses="Apache-2.0" \

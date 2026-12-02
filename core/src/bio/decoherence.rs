@@ -168,10 +168,17 @@ impl DecoherenceSimulator {
         if !time_t.is_finite() || time_t <= 0.0 || n_steps == 0 {
             return rho_initial.clone();
         }
-        let dt = time_t / n_steps as f64;
+        let max_rate = (self.gamma_decay_rate.abs() + self.gamma_dephasing.abs()).max(1e-12);
+        let min_stable = time_t * max_rate * 4.0;
+        if !min_stable.is_finite() || min_stable > 2_000_000.0 {
+            // For extreme stiffness beyond the RK4 stability budget, use exact closed-form evolution
+            return self.evolve(rho_initial, time_t);
+        }
+        let actual_steps = n_steps.max(min_stable.ceil() as usize);
+        let dt = time_t / actual_steps as f64;
         let mut rho = rho_initial.clone();
 
-        for _ in 0..n_steps {
+        for _ in 0..actual_steps {
             let k1 = self.lindblad_rhs(&rho);
             let rho_k2 = self.add_scaled(&rho, &k1, 0.5 * dt);
             let k2 = self.lindblad_rhs(&rho_k2);

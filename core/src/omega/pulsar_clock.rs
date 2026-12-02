@@ -196,6 +196,7 @@ pub fn vincenty_distance(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     let mut sigma = 0.0;
     let mut cos2_sigma_m = 0.0;
 
+    let mut converged = false;
     for _ in 0..1000 {
         let sin_lambda = lambda.sin();
         let cos_lambda = lambda.cos();
@@ -222,7 +223,20 @@ pub fn vincenty_distance(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
         lambda = l + (1.0 - c) * WGS84_F * sin_alpha
             * (sigma + c * sin_sigma * (cos2_sigma_m + c * cos_sigma * (-1.0 + 2.0 * cos2_sigma_m * cos2_sigma_m)));
 
-        if (lambda - lambda_prev).abs() < 1e-12 { break; }
+        if (lambda - lambda_prev).abs() < 1e-12 {
+            converged = true;
+            break;
+        }
+    }
+
+    if !converged {
+        // Near-antipodal fallback: Haversine geodesic with WGS-84 mean radius
+        let d_lat = phi2 - phi1;
+        let d_lon = l;
+        let h = (d_lat * 0.5).sin().powi(2)
+            + phi1.cos() * phi2.cos() * (d_lon * 0.5).sin().powi(2);
+        let c_hav = 2.0 * h.clamp(0.0, 1.0).sqrt().asin();
+        return 6_371_008.771_4 * c_hav;
     }
 
     let u2_sq = cos2_alpha * (WGS84_A * WGS84_A - WGS84_B * WGS84_B) / (WGS84_B * WGS84_B);

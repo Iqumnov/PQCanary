@@ -85,7 +85,14 @@ impl BaselineEngine {
                             let (file_path, line_number) = if let Some(loc) = res.get("locations").and_then(|l| l.as_array()).and_then(|arr| arr.first()) {
                                 let pl = loc.get("physicalLocation");
                                 let raw_uri = pl.and_then(|p| p.get("artifactLocation")).and_then(|a| a.get("uri")).and_then(|u| u.as_str()).unwrap_or("unknown");
-                                let normalized_uri = raw_uri.trim_start_matches("file:///").replace('\\', "/");
+                                let stripped = raw_uri.strip_prefix("file://").unwrap_or(raw_uri);
+                                // Turn file:///C:/path -> C:/path on Windows while preserving POSIX /home/user paths
+                                let platform_path = if stripped.starts_with('/') && stripped.as_bytes().get(2) == Some(&b':') {
+                                    &stripped[1..]
+                                } else {
+                                    stripped
+                                };
+                                let normalized_uri = platform_path.replace('\\', "/");
                                 let line_u64 = pl.and_then(|p| p.get("region")).and_then(|r| r.get("startLine")).and_then(|l| l.as_u64()).unwrap_or(1);
                                 let line = u32::try_from(line_u64).unwrap_or(u32::MAX);
                                 (normalized_uri, line)

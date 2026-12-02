@@ -73,10 +73,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: pqcanary-windows-installers
-          path: |
-            windows-installers/*
-            target/release/bundle/*/*
-            web/src-tauri/target/release/bundle/*/*
+          path: windows-installers/*
           if-no-files-found: ignore
 
   # ─── 2. Linux Release Matrix (CLI GNU, Musl Static, DEB, AppImage) ────────
@@ -122,7 +119,9 @@ jobs:
           mkdir -p linux-dist
           tar -czvf linux-dist/pqcanary-linux-x86_64.tar.gz -C target/x86_64-unknown-linux-gnu/release pqcanary pqcanary-mcp
           tar -czvf linux-dist/pqcanary-linux-x86_64-musl.tar.gz -C target/x86_64-unknown-linux-musl/release pqcanary pqcanary-mcp
-          cp linux-dist/pqcanary-linux-x86_64-musl.tar.gz linux-dist/pqcanary-v1.0.0-x86_64-unknown-linux-musl.tar.gz
+          RELEASE_TAG="v0.1.1"
+          case "${GITHUB_REF_NAME:-}" in v*) RELEASE_TAG="${GITHUB_REF_NAME}" ;; esac
+          cp linux-dist/pqcanary-linux-x86_64-musl.tar.gz "linux-dist/pqcanary-${RELEASE_TAG}-x86_64-unknown-linux-musl.tar.gz"
           cp target/x86_64-unknown-linux-gnu/release/pqcanary linux-dist/pqcanary-linux-x64-cli
 
       - name: Build Web UI
@@ -134,8 +133,7 @@ jobs:
         run: |
           pnpm dlx @tauri-apps/cli build --bundles deb,appimage || true
           mkdir -p ../linux-packages
-          find ../target/ -type f \( -name "*.deb" -o -name "*.AppImage" \) -exec cp {} ../linux-packages/ \; 2>/dev/null || true
-          find target/ -type f \( -name "*.deb" -o -name "*.AppImage" \) -exec cp {} ../linux-packages/ \; 2>/dev/null || true
+          find ../target/ target/ -type f \( -name "*.deb" -o \( -name "*.AppImage" ! -name "linuxdeploy*" \) \) -exec cp {} ../linux-packages/ \; 2>/dev/null || true
 
       - name: Upload Linux CLI Artifacts
         uses: actions/upload-artifact@v4
@@ -147,10 +145,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: pqcanary-linux-packages
-          path: |
-            linux-packages/*
-            target/release/bundle/*/*
-            web/src-tauri/target/release/bundle/*/*
+          path: linux-packages/*
           if-no-files-found: ignore
 
   # ─── 2b. Linux ARM64 Release (Static Musl CLI & MCP) ────────────────────────
@@ -177,7 +172,9 @@ jobs:
           cargo build --release --target aarch64-unknown-linux-musl --bin pqcanary --bin pqcanary-mcp
           mkdir -p linux-arm64-dist
           tar -czvf linux-arm64-dist/pqcanary-linux-aarch64.tar.gz -C target/aarch64-unknown-linux-musl/release pqcanary pqcanary-mcp
-          cp linux-arm64-dist/pqcanary-linux-aarch64.tar.gz linux-arm64-dist/pqcanary-v1.0.0-aarch64-unknown-linux-musl.tar.gz
+          RELEASE_TAG="v0.1.1"
+          case "${GITHUB_REF_NAME:-}" in v*) RELEASE_TAG="${GITHUB_REF_NAME}" ;; esac
+          cp linux-arm64-dist/pqcanary-linux-aarch64.tar.gz "linux-arm64-dist/pqcanary-${RELEASE_TAG}-aarch64-unknown-linux-musl.tar.gz"
 
       - name: Upload Linux ARM64 CLI Artifacts
         uses: actions/upload-artifact@v4
@@ -204,8 +201,10 @@ jobs:
           mkdir -p macos-dist
           tar -czvf macos-dist/pqcanary-darwin-arm64.tar.gz -C target/aarch64-apple-darwin/release pqcanary pqcanary-mcp
           tar -czvf macos-dist/pqcanary-darwin-x86_64.tar.gz -C target/x86_64-apple-darwin/release pqcanary pqcanary-mcp
-          cp macos-dist/pqcanary-darwin-arm64.tar.gz macos-dist/pqcanary-v1.0.0-aarch64-apple-darwin.tar.gz
-          cp macos-dist/pqcanary-darwin-x86_64.tar.gz macos-dist/pqcanary-v1.0.0-x86_64-apple-darwin.tar.gz
+          RELEASE_TAG="v0.1.1"
+          case "${GITHUB_REF_NAME:-}" in v*) RELEASE_TAG="${GITHUB_REF_NAME}" ;; esac
+          cp macos-dist/pqcanary-darwin-arm64.tar.gz "macos-dist/pqcanary-${RELEASE_TAG}-aarch64-apple-darwin.tar.gz"
+          cp macos-dist/pqcanary-darwin-x86_64.tar.gz "macos-dist/pqcanary-${RELEASE_TAG}-x86_64-apple-darwin.tar.gz"
 
       - name: Upload macOS CLI Artifacts
         uses: actions/upload-artifact@v4
@@ -271,7 +270,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: pqcanary-android-release-apk
-          path: web/src-tauri/gen/android/app/build/outputs/apk/release/*.apk
+          path: web/src-tauri/gen/android/app/build/outputs/apk/**/release/*.apk
+          if-no-files-found: ignore
 
   # ─── 4. Pre-Built WebAssembly & Web Distribution ───────────────────────────
   build-wasm-web:
@@ -384,7 +384,7 @@ jobs:
             tar -czvf dist/pqcanary-web-static.tar.gz -C release-assets/pqcanary-web-dist . 2>/dev/null || true
           fi
           # Copy only distribution packages, archives, installers, and standalone binaries
-          find release-assets/ -type f \( -name "*.tar.gz" -o -name "*.zip" -o -name "*.deb" -o -name "*.AppImage" -o -name "*.msi" -o -name "*.dmg" -o -name "*.apk" -o -name "*setup*.exe" -o -name "*Setup*.exe" -o -name "pqcanary-linux-x64-cli" \) -exec cp {} dist/ \;
+          find release-assets/ -type f \( -name "*.tar.gz" -o -name "*.zip" -o -name "*.deb" -o -name "*.AppImage" -o -name "*.msi" -o -name "*.dmg" -o -name "*.apk" -o -name "*setup*.exe" -o -name "*Setup*.exe" -o -name "pqcanary-linux-x64-cli" \) ! -name "control.tar.gz" ! -name "data.tar.gz" ! -name "linuxdeploy*" -exec cp {} dist/ \;
           cd dist
           sha256sum * > SHA256SUMS.txt 2>/dev/null || true
           echo "=== Prepared Release Assets ($(ls -1 | wc -l) files) ==="

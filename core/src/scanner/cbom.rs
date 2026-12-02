@@ -271,7 +271,7 @@ impl CbomGenerator {
                 ("post-quantum-safe", 3, "kem", None, vec!["ISO/IEC 14888-4".to_string(), "Conservative Plain-LWE".to_string()])
             } else if r_norm.contains("NTRU") || r_norm.contains("SNTRUP") {
                 ("post-quantum-safe", 3, "kem", None, vec!["OpenSSH Hybrid PQC".to_string(), "sntrup761".to_string()])
-            } else if r_norm.contains("RS256") || r_norm.contains("ES256") || r_norm.contains("CERTSIGALG") || r_norm.contains("DSA001") || (r_norm.contains("DSA") && q_risk == "VULNERABLE") {
+            } else if q_risk != "SAFE" && q_risk != "HYBRID" && (r_norm.contains("RS256") || r_norm.contains("ES256") || r_norm.contains("CERTSIGALG") || r_norm.contains("DSA001") || (r_norm.contains("DSA") && q_risk == "VULNERABLE")) {
                 (
                     "quantum-vulnerable",
                     0,
@@ -279,7 +279,7 @@ impl CbomGenerator {
                     Some(if r_norm.contains("ES") { "1.2.840.10045.4.3.2" } else { "1.2.840.113549.1.1.11" }.to_string()),
                     vec!["NIST SP 800-53 SC-13 (Transition Required)".to_string()],
                 )
-            } else if r_norm.contains("DH001") || r_norm.contains("DIFFIE") || r_norm.contains("ECDH") || r_norm.contains("X25519") || r_norm.contains("KEX") {
+            } else if q_risk != "SAFE" && q_risk != "HYBRID" && (r_norm.contains("DH001") || r_norm.contains("DIFFIE") || r_norm.contains("ECDH") || r_norm.contains("X25519") || r_norm.contains("KEX")) {
                 (
                     "quantum-vulnerable",
                     0,
@@ -287,7 +287,7 @@ impl CbomGenerator {
                     Some(if r_norm.contains("X25519") { "1.3.101.110" } else { "1.2.840.113549.1.3.1" }.to_string()),
                     vec!["NIST SP 800-53 SC-13 (Transition Required)".to_string()],
                 )
-            } else if r_norm.contains("RSA") {
+            } else if q_risk != "SAFE" && q_risk != "HYBRID" && r_norm.contains("RSA") {
                 (
                     "quantum-vulnerable",
                     0,
@@ -295,7 +295,7 @@ impl CbomGenerator {
                     Some("1.2.840.113549.1.1.1".to_string()),
                     vec!["NIST SP 800-53 SC-13 (Transition Required)".to_string(), "ISO/IEC 27001 A.8.24".to_string(), "PCI DSS v4.0.1 Req 12.3.3".to_string()],
                 )
-            } else if r_norm.contains("ECC") || r_norm.contains("ECDSA") {
+            } else if q_risk != "SAFE" && q_risk != "HYBRID" && (r_norm.contains("ECC") || r_norm.contains("ECDSA")) {
                 (
                     "quantum-vulnerable",
                     0,
@@ -303,7 +303,7 @@ impl CbomGenerator {
                     Some("1.2.840.10045.2.1".to_string()),
                     vec!["NIST SP 800-53 SC-13 (Transition Required)".to_string(), "PCI DSS v4.0.1 Req 12.3.3".to_string()],
                 )
-            } else if r_norm.contains("ED25519") {
+            } else if q_risk != "SAFE" && q_risk != "HYBRID" && r_norm.contains("ED25519") {
                 ("quantum-vulnerable", 0, "signature", Some("1.3.101.112".to_string()), vec!["RFC 8032".to_string(), "NIST SP 800-53 SC-13 (Transition Required)".to_string()])
             } else if r_norm.contains("MD5") {
                 ("classically-broken", 0, "hash", Some("1.2.840.113549.2.5".to_string()), vec!["NIST SP 800-131A (Disallowed)".to_string(), "PCI DSS v4.0.1 Req 12.3.3".to_string()])

@@ -234,7 +234,7 @@ pub fn svd_real(a: &Tensor, max_rank: Option<usize>, epsilon: f64) -> SvdResult 
                 }
 
                 let gamma_mag = gamma.magnitude();
-                let thresh = 1e-13 * (alpha * beta).sqrt();
+                let thresh = 1e-13 * (alpha.sqrt() * beta.sqrt());
                 if gamma_mag <= thresh || gamma_mag == 0.0 {
                     continue;
                 }

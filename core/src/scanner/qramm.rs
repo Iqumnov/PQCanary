@@ -111,6 +111,8 @@ impl QrammEngine {
                 _ => {
                     if sev == "CRITICAL" {
                         critical_count += 1;
+                    } else if sev == "HIGH" {
+                        vulnerable_count += 1;
                     } else {
                         partial_count += 1;
                     }
@@ -153,7 +155,7 @@ impl QrammEngine {
         };
 
         let mut risk_files: Vec<FileRiskScore> = file_risk_map.into_values().collect();
-        risk_files.sort_by_key(|b| std::cmp::Reverse(b.risk_weight));
+        risk_files.sort_by(|a, b| b.risk_weight.cmp(&a.risk_weight).then_with(|| a.file_path.cmp(&b.file_path)));
         risk_files.truncate(5);
 
         QrammScore {
@@ -207,9 +209,10 @@ impl QrammEngine {
             out.push_str("| File Path | Risk Score | Critical | Vulnerable |\n");
             out.push_str("| :--- | :--- | :--- | :--- |\n");
             for file in &score.top_risk_files {
+                let escaped_path = file.file_path.replace('|', "\\|").replace(['`', '\r', '\n'], " ");
                 out.push_str(&format!(
                     "| `{}` | **{} pts** | {} | {} |\n",
-                    file.file_path, file.risk_weight, file.critical_findings, file.vulnerable_findings
+                    escaped_path, file.risk_weight, file.critical_findings, file.vulnerable_findings
                 ));
             }
         }

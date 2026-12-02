@@ -118,7 +118,7 @@ exit 0
     }
 
     /// Resolves git top-level root and retrieves staged file paths + repo-relative paths.
-    fn get_staged_entries(repo_root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
+    fn get_staged_entries_with_root(repo_root: &Path) -> Result<(PathBuf, Vec<(PathBuf, String)>), String> {
         let top_out = Command::new("git")
             .current_dir(repo_root)
             .args(["rev-parse", "--show-toplevel"])
@@ -149,24 +149,24 @@ exit 0
                 entries.push((base_dir.join(trimmed), trimmed.to_string()));
             }
         }
-        Ok(entries)
+        Ok((base_dir, entries))
     }
 
     /// Retrieves list of staged file paths from git
     pub fn get_staged_files(repo_root: &Path) -> Result<Vec<PathBuf>, String> {
-        Ok(Self::get_staged_entries(repo_root)?.into_iter().map(|(p, _)| p).collect())
+        Ok(Self::get_staged_entries_with_root(repo_root)?.1.into_iter().map(|(p, _)| p).collect())
     }
 
     /// Scans staged index blobs incrementally in sub-15ms
     pub fn scan_staged_files(repo_root: &Path) -> Result<Vec<ComprehensiveFinding>, String> {
-        let entries = Self::get_staged_entries(repo_root)?;
+        let (base_dir, entries) = Self::get_staged_entries_with_root(repo_root)?;
         let mut findings = Vec::new();
 
         for (file_path, rel_path) in entries {
             let path_str = file_path.to_string_lossy().to_string();
             // Read staged index object first so unstaged working-tree edits aren't misattributed
             let staged_content = Command::new("git")
-                .current_dir(repo_root)
+                .current_dir(&base_dir)
                 .args(["show", &format!(":{}", rel_path)])
                 .output()
                 .ok()
@@ -201,7 +201,7 @@ exit 0
                     }
 
                     let line_start = content[..mat.start()].rfind('\n').map(|idx| idx + 1).unwrap_or(0);
-                    let col = (mat.start() - line_start + 1) as u32;
+                    let col = content[line_start..mat.start()].chars().count() as u32 + 1;
                     let snippet = extract_code_snippet(&lines, line_number, 2);
                     let line_content = lines.get((line_number as usize).saturating_sub(1)).copied().unwrap_or(pat.def.description);
                     let fingerprint = compute_finding_fingerprint(&path_str, pat.def.id, line_content);

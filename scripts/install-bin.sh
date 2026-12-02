@@ -76,21 +76,21 @@ fi
 # 4. Construct Target Triple / Release Asset Name Candidates
 if [ "${PLATFORM}" = "darwin" ]; then
     if [ "${ARCH}" = "aarch64" ]; then
-        CANDIDATES="pqcanary-darwin-arm64.tar.gz pqcanary-v1.0.0-aarch64-apple-darwin.tar.gz pqcanary-darwin-aarch64.tar.gz"
+        CANDIDATES="pqcanary-darwin-arm64.tar.gz pqcanary-v0.1.1-aarch64-apple-darwin.tar.gz pqcanary-darwin-aarch64.tar.gz"
     else
-        CANDIDATES="pqcanary-darwin-x86_64.tar.gz pqcanary-v1.0.0-x86_64-apple-darwin.tar.gz"
+        CANDIDATES="pqcanary-darwin-x86_64.tar.gz pqcanary-v0.1.1-x86_64-apple-darwin.tar.gz"
     fi
 elif [ "${PLATFORM}" = "windows" ]; then
-    CANDIDATES="pqcanary-windows-x86_64.zip pqcanary-v1.0.0-x86_64-pc-windows-msvc.zip"
+    CANDIDATES="pqcanary-windows-x86_64.zip pqcanary-v0.1.1-x86_64-pc-windows-msvc.zip"
 else
     if [ "${ARCH}" = "x86_64" ]; then
         if [ -n "${LIBC_SUFFIX}" ]; then
-            CANDIDATES="pqcanary-linux-x86_64-musl.tar.gz pqcanary-v1.0.0-x86_64-unknown-linux-musl.tar.gz pqcanary-linux-x86_64.tar.gz"
+            CANDIDATES="pqcanary-linux-x86_64-musl.tar.gz pqcanary-v0.1.1-x86_64-unknown-linux-musl.tar.gz pqcanary-linux-x86_64.tar.gz"
         else
-            CANDIDATES="pqcanary-linux-x86_64.tar.gz pqcanary-v1.0.0-x86_64-unknown-linux-gnu.tar.gz pqcanary-linux-x86_64-musl.tar.gz"
+            CANDIDATES="pqcanary-linux-x86_64.tar.gz pqcanary-v0.1.1-x86_64-unknown-linux-gnu.tar.gz pqcanary-linux-x86_64-musl.tar.gz"
         fi
     else
-        CANDIDATES="pqcanary-linux-aarch64.tar.gz pqcanary-v1.0.0-aarch64-unknown-linux-musl.tar.gz"
+        CANDIDATES="pqcanary-linux-aarch64.tar.gz pqcanary-v0.1.1-aarch64-unknown-linux-musl.tar.gz"
     fi
 fi
 
@@ -231,7 +231,7 @@ case ":${PATH}:" in
 esac
 
 if command -v "${BINARY_NAME}" >/dev/null 2>&1; then
-    INSTALLED_VER="$("${BINARY_NAME}" --version 2>/dev/null || echo "v1.0.0")"
+    INSTALLED_VER="$("${BINARY_NAME}" --version 2>/dev/null || echo "v0.1.1")"
     success "PQCanary core CLI installed successfully: ${INSTALLED_VER}"
 else
     success "PQCanary binary installed at ${TARGET_PATH}"
@@ -247,4 +247,4 @@ printf "  pqcanary cbom . -o cbom.json       # Generate CycloneDX 1.6 CBOM\n"
 printf "  pqcanary probe target:443          # Probe live endpoint for ML-KEM\n"
 printf "  pqcanary serve --port 8080         # Launch background REST daemon\n"
 printf "  pqcanary-mcp                       # Launch MCP server for AI IDEs\n"
-printf "  pqcanary --help                    # Explore all 55 security commands\n\n"
+printf "  pqcanary --help                    # Explore all 54 security commands\n\n"

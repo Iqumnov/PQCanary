@@ -58,7 +58,7 @@ impl VpnScanner {
             .collect();
         let active_lower = active_lines.join("\n").to_lowercase();
 
-        let is_wireguard = filename_lower.contains("wg") || active_lines.iter().any(|l| l.eq_ignore_ascii_case("[Interface]") || l.eq_ignore_ascii_case("[Peer]"));
+        let is_wireguard = filename_lower.contains("wg") || filename_lower.contains("wireguard") || active_lines.iter().any(|l| l.eq_ignore_ascii_case("[Interface]") || l.eq_ignore_ascii_case("[Peer]"));
         let is_ipsec = filename_lower.contains("ipsec") || filename_lower.contains("strongswan") || active_lines.iter().any(|l| l.starts_with("conn ") || l.starts_with("ike=") || l.starts_with("ike =") || l.starts_with("esp="));
         let is_openvpn = filename_lower.contains(".ovpn") || active_lines.iter().any(|l| l.starts_with("dev tun") || l.starts_with("proto ") || l.starts_with("tls-cipher") || l.starts_with("tls-groups"));
 
@@ -91,10 +91,13 @@ impl VpnScanner {
                         current_peer = format!("Peer-{}", rhs.trim());
                     }
                 } else if line_trim.starts_with("PresharedKey") {
-                    has_psk = true;
                     if let Some((_, rhs)) = line_trim.split_once('=') {
-                        if is_valid_wg_psk(rhs) {
-                            psk_entropy_valid = true;
+                        let rhs_t = rhs.trim();
+                        if !rhs_t.is_empty() {
+                            has_psk = true;
+                            if is_valid_wg_psk(rhs_t) {
+                                psk_entropy_valid = true;
+                            }
                         }
                     }
                 }

@@ -1079,6 +1079,9 @@ impl DependencyScanner {
 
         for (idx, line) in content.lines().enumerate() {
             let trimmed = line.trim();
+            if trimmed.starts_with('#') || trimmed.starts_with("name =") || trimmed.starts_with("name=") {
+                continue;
+            }
             for lib in KNOWN_CRYPTO_LIBRARIES.iter().filter(|l| l.ecosystem == "pypi") {
                 if let Some(pos) = trimmed.find(lib.name) {
                     let before = trimmed[..pos].chars().last();
@@ -1234,13 +1237,13 @@ impl DependencyScanner {
         let mut findings = Vec::new();
 
         for (idx, line) in content.lines().enumerate() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with("//") {
+            let active = line.split("//").next().unwrap_or("").trim();
+            if active.is_empty() {
                 continue;
             }
             for lib in KNOWN_CRYPTO_LIBRARIES.iter().filter(|l| l.ecosystem == "golang") {
-                if trimmed.contains(lib.name) {
-                    let parts: Vec<&str> = trimmed.split_whitespace().collect();
+                if active.contains(lib.name) {
+                    let parts: Vec<&str> = active.split_whitespace().collect();
                     let ver = if parts.first() == Some(&"require") && parts.len() >= 3 {
                         parts[2]
                     } else if parts.len() >= 2 {
@@ -1676,28 +1679,27 @@ impl DependencyScanner {
                 continue;
             }
             if trimmed.contains("requires(") || trimmed.contains("requires.append(") || trimmed.contains("requires = ") {
+                let trimmed_lower = trimmed.to_lowercase();
                 for lib in KNOWN_CRYPTO_LIBRARIES.iter().filter(|l| l.ecosystem == "conan") {
-                    if trimmed.to_lowercase().contains(lib.name) && seen.insert(lib.name) {
-                        let version = if let Some(pos) = trimmed.find(lib.name) {
-                            if trimmed[pos + lib.name.len()..].starts_with('/') {
+                    if let Some(pos) = trimmed_lower.find(lib.name) {
+                        if seen.insert(lib.name) {
+                            let version = if trimmed[pos + lib.name.len()..].starts_with('/') {
                                 let rest = &trimmed[pos + lib.name.len() + 1..];
                                 rest.chars().take_while(|c| c.is_alphanumeric() || *c == '.' || *c == '-' || *c == '_').collect::<String>()
                             } else {
                                 "latest".to_string()
-                            }
-                        } else {
-                            "latest".to_string()
-                        };
-                        let mut finding = Self::build_dep_finding(
-                            file_path,
-                            lib.name,
-                            &version,
-                            "conan",
-                            lib,
-                            line,
-                        );
-                        finding.line_number = (idx + 1) as u32;
-                        findings.push(finding);
+                            };
+                            let mut finding = Self::build_dep_finding(
+                                file_path,
+                                lib.name,
+                                &version,
+                                "conan",
+                                lib,
+                                line,
+                            );
+                            finding.line_number = (idx + 1) as u32;
+                            findings.push(finding);
+                        }
                     }
                 }
             }
@@ -1780,7 +1782,13 @@ impl DependencyScanner {
                     (s, "latest")
                 } else if let Some(obj) = dep.as_object() {
                     let n = obj.get("name").and_then(|n| n.as_str()).unwrap_or("");
-                    let v = obj.get("version>=").or_else(|| obj.get("version")).and_then(|v| v.as_str()).unwrap_or("latest");
+                    let v = obj
+                        .get("version>=")
+                        .or_else(|| obj.get("version"))
+                        .or_else(|| obj.get("version-string"))
+                        .or_else(|| obj.get("version-semver"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("latest");
                     (n, v)
                 } else {
                     continue;

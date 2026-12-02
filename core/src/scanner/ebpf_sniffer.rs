@@ -12,7 +12,8 @@ use serde::{Serialize, Deserialize};
 pub const GROUP_X25519_MLKEM768: u16 = 0x11ec; // draft-kwiatkowski-tls-ecdhe-mlkem-02
 pub const GROUP_KYBER768_DRAFT: u16 = 0x023a;   // Cloudflare / Google experimental Kyber768
 pub const GROUP_X25519_KYBER768: u16 = 0x6399; // Hybrid X25519Kyber768Draft00
-pub const GROUP_SECP256R1_MLKEM768: u16 = 0x11ed;
+pub const GROUP_SECP256R1_MLKEM768: u16 = 0x11eb;
+pub const GROUP_SECP384R1_MLKEM1024: u16 = 0x11ed;
 pub const GROUP_X25519: u16 = 0x001d;           // RFC 8422
 pub const GROUP_SECP256R1: u16 = 0x0017;        // NIST P-256
 pub const GROUP_SECP384R1: u16 = 0x0018;        // NIST P-384
@@ -80,6 +81,13 @@ impl EbpfSniffer {
                 is_post_quantum: true,
                 is_hybrid: true,
                 security_bits: 128,
+            },
+            GROUP_SECP384R1_MLKEM1024 => NamedGroupInfo {
+                group_id,
+                name: "SecP384r1MLKEM1024 (High-Security Hybrid)".to_string(),
+                is_post_quantum: true,
+                is_hybrid: true,
+                security_bits: 192,
             },
             GROUP_X25519 => NamedGroupInfo {
                 group_id,

@@ -61,7 +61,7 @@ curl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/instal
 PQCANARY_INSTALL_DIR="$HOME/bin" PQCANARY_NO_SUDO=1 curl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/install-bin.sh | sh
 
 # Pin a specific release version
-PQCANARY_VERSION="v1.0.0" curl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/install-bin.sh | sh
+PQCANARY_VERSION="v0.1.1" curl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/install-bin.sh | sh
         </pre>
       </section>
 
@@ -100,7 +100,7 @@ makepkg -si
         </p>
         <pre style={{ background: "#141210", padding: "1.25rem", "border-radius": "10px", border: "1px solid rgba(255,255,255,0.1)", overflow: "auto", "font-family": "'JetBrains Mono', monospace", color: "#A7F3D0", "font-size": "0.9rem" }}>
 # Direct static musl binary download
-curl -LO https://github.com/Iqumnov/PQCanary/releases/download/v1.0.0/pqcanary-linux-x86_64-musl.tar.gz
+curl -LO https://github.com/Iqumnov/PQCanary/releases/download/v0.1.1/pqcanary-linux-x86_64-musl.tar.gz
 tar -xzf pqcanary-linux-x86_64-musl.tar.gz
 sudo install -m 755 pqcanary /usr/local/bin/
         </pre>

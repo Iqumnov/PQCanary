@@ -297,8 +297,15 @@ impl QpuOffloadEngine {
         let mut real = vec![inv_sqrt_dim; dim];
         let mut imag = vec![0.0f64; dim];
 
-        // Parse target bitstring to basis index
-        let target_idx = usize::from_str_radix(target_bitstring, 2).unwrap_or(0) % dim;
+        // Normalize target bitstring identically to `generate_grover_oracle_qasm` (right-aligned, left-zero-padded to n bits)
+        let clean_raw: Vec<char> = target_bitstring
+            .chars()
+            .filter(|c| *c == '0' || *c == '1')
+            .collect();
+        let mut clean_bits = vec!['0'; n];
+        let copy_len = clean_raw.len().min(n);
+        clean_bits[n - copy_len..].copy_from_slice(&clean_raw[clean_raw.len() - copy_len..]);
+        let target_idx = clean_bits.iter().fold(0usize, |acc, &c| (acc << 1) | usize::from(c == '1'));
 
         // Run R = floor(pi/4 * sqrt(dim)) Grover iterations (1 iteration for N=1..2)
         let r_iters = if n <= 2 {

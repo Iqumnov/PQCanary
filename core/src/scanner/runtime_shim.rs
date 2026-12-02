@@ -57,18 +57,33 @@ impl RuntimeShimGenerator {
         let safe_log_path = Self::escape_c_string(&config.log_output_path);
         let safe_groups = Self::escape_c_string(&config.force_hybrid_group);
         let is_enforce = config.mode == ShimInterceptionMode::ActiveEnforcementAndPqcUpgrade;
-        let enforce_code = if is_enforce {
-            format!(
+        let (enforce_code, enforce_groups_code) = if is_enforce {
+            (
+                format!(
 r#"    // ENFORCEMENT: Override curves to force Hybrid Post-Quantum negotiation
     const char *pqc_curves = "{}";
     if (orig_SSL_CTX_set1_groups_list && ctx) {{
         orig_SSL_CTX_set1_groups_list(ctx, pqc_curves);
         pqcanary_log("ENFORCE: Successfully forced PQC groups: %s\n", pqc_curves);
     }}"#,
-                safe_groups
+                    safe_groups
+                ),
+                format!(
+r#"    // ENFORCEMENT: Reject downgrade to classical curves by overriding with PQC hybrid group list
+    const char *pqc_curves = "{}";
+    pqcanary_log("ENFORCE: Overriding groups '%s' with PQC hybrid suite '%s'\n", list ? list : "(null)", pqc_curves);
+    if (orig_SSL_CTX_set1_groups_list) {{
+        return orig_SSL_CTX_set1_groups_list(ctx, pqc_curves);
+    }}
+    return 1;"#,
+                    safe_groups
+                ),
             )
         } else {
-            "    // Audit only mode: pass through without tampering".to_string()
+            (
+                "    // Audit only mode: pass through without tampering".to_string(),
+                "    // Audit only mode: pass through caller group list".to_string(),
+            )
         };
 
         format!(
@@ -152,6 +167,7 @@ int SSL_CTX_set_cipher_list(void *ctx, const char *str) {{
 // Intercept SSL_CTX_set1_groups_list (Curve selection)
 int SSL_CTX_set1_groups_list(void *ctx, const char *list) {{
     pqcanary_log("INTERCEPT: SSL_CTX_set1_groups_list called: '%s'\n", list ? list : "(null)");
+{}
     if (orig_SSL_CTX_set1_groups_list) {{
         return orig_SSL_CTX_set1_groups_list(ctx, list);
     }}
@@ -167,7 +183,7 @@ void* RSA_generate_key_ex(void *rsa, int bits, void *e, void *cb) {{
     return NULL;
 }}
 "#,
-            safe_log_path, enforce_code
+            safe_log_path, enforce_code, enforce_groups_code
         )
     }
 

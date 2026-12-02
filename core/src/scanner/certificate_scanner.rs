@@ -337,6 +337,13 @@ impl CertificateScanner {
         let has_dsa_sha256 = Self::find_subslice(sig_lookup, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x02]).is_some();
         let sig_is_ed25519 = Self::find_subslice(sig_lookup, &[0x2b, 0x65, 0x70]).is_some();
         let sig_is_ed448 = Self::find_subslice(sig_lookup, &[0x2b, 0x65, 0x71]).is_some();
+        let sig_is_mldsa44 = Self::find_subslice(sig_lookup, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x11]).is_some();
+        let sig_is_mldsa65 = Self::find_subslice(sig_lookup, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12]).is_some();
+        let sig_is_mldsa87 = Self::find_subslice(sig_lookup, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x13]).is_some();
+        let sig_is_slh_dsa = Self::find_subslice(sig_lookup, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03]).is_some()
+            || Self::find_subslice(sig_lookup, &[0x2b, 0xce, 0x0f, 0x06]).is_some();
+        let sig_is_falcon512 = Self::find_subslice(sig_lookup, &[0x2b, 0xce, 0x0f, 0x03, 0x01]).is_some();
+        let sig_is_falcon1024 = Self::find_subslice(sig_lookup, &[0x2b, 0xce, 0x0f, 0x03, 0x04]).is_some();
 
         // Subject Public Key Algorithm evaluated strictly in SubjectPublicKeyInfo
         let is_rsa = Self::find_subslice(spki_alg_region, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01]).is_some()
@@ -444,6 +451,18 @@ impl CertificateScanner {
             ("Ed25519", "1.3.101.112", false)
         } else if sig_is_ed448 {
             ("Ed448", "1.3.101.113", false)
+        } else if sig_is_mldsa44 {
+            ("ML-DSA-44", "2.16.840.1.101.3.4.3.17", false)
+        } else if sig_is_mldsa65 {
+            ("ML-DSA-65", "2.16.840.1.101.3.4.3.18", false)
+        } else if sig_is_mldsa87 {
+            ("ML-DSA-87", "2.16.840.1.101.3.4.3.19", false)
+        } else if sig_is_falcon512 {
+            ("Falcon-512", "1.3.9999.3.1", false)
+        } else if sig_is_falcon1024 {
+            ("Falcon-1024", "1.3.9999.3.4", false)
+        } else if sig_is_slh_dsa {
+            ("SLH-DSA (NIST FIPS 205)", "2.16.840.1.101.3.4.3.20", false)
         } else {
             ("Unknown / Standard Signature Algorithm", "1.2.840.113549.1.1.11", false)
         };

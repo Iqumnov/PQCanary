@@ -603,10 +603,15 @@ impl AutonomousPrGenerator {
     ) -> Result<String, String> {
         let owner = repo_owner.trim();
         let repo = repo_name.trim();
-        if owner.is_empty() || owner.contains('/') || owner.contains('\\') || owner.contains("..")
-            || repo.is_empty() || repo.contains('/') || repo.contains('\\') || repo.contains("..")
-        {
-            return Err("Invalid repo_owner or repo_name: must be valid repository identifiers without path traversal characters".to_string());
+        let is_valid_ident = |s: &str| -> bool {
+            !s.is_empty()
+                && s != "."
+                && s != ".."
+                && !s.contains("..")
+                && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        };
+        if !is_valid_ident(owner) || !is_valid_ident(repo) {
+            return Err("Invalid repo_owner or repo_name: must be valid GitHub identifiers without path traversal or URL special characters".to_string());
         }
         let url = format!("https://api.github.com/repos/{}/{}/pulls", owner, repo);
         

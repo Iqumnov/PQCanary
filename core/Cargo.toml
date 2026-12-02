@@ -1,6 +1,6 @@
 [package]
 name = "pqcanary-core"
-version = "1.0.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.88"
 authors = ["Matvei Igumnov"]

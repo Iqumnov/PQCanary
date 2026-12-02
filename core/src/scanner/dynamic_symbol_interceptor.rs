@@ -67,7 +67,16 @@ impl DynamicSymbolInterceptor {
 
         for (line_idx, line) in content.lines().enumerate() {
             let line_num = line_idx + 1;
-            let line_lower = line.to_lowercase();
+            let trimmed = line.trim();
+            if trimmed.is_empty()
+                || trimmed.starts_with("//")
+                || trimmed.starts_with('#')
+                || trimmed.starts_with("/*")
+                || trimmed.starts_with('*')
+            {
+                continue;
+            }
+            let line_lower = trimmed.to_lowercase();
 
             // Detect POSIX dlsym
             if line_lower.contains("dlsym") {

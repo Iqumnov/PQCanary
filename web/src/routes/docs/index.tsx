@@ -30,7 +30,7 @@ export default function DocsIndex() {
 
       <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(280px, 1fr))", gap: "1.5rem" }}>
         <a href="/docs/installation" style={{ display: "block", padding: "1.75rem", background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.08)", "border-radius": "14px", "text-decoration": "none", color: "inherit", transition: "border-color 0.2s, transform 0.2s" }}>
-          <span style={{ display: "inline-block", padding: "0.2rem 0.6rem", background: "rgba(245,158,11,0.15)", color: "#F59E0B", "border-radius": "9999px", "font-size": "0.75rem", "font-weight": "600", "margin-bottom": "0.75rem" }}>v1.0.0</span>
+          <span style={{ display: "inline-block", padding: "0.2rem 0.6rem", background: "rgba(245,158,11,0.15)", color: "#F59E0B", "border-radius": "9999px", "font-size": "0.75rem", "font-weight": "600", "margin-bottom": "0.75rem" }}>v0.1.1</span>
           <h2 style={{ "font-size": "1.35rem", "font-weight": "700", color: "#FFFFFF", "margin-bottom": "0.5rem" }}>Installation &amp; Binaries</h2>
           <p style={{ "font-size": "0.95rem", color: "#A8A29E" }}>Universal standalone curl installer, Void/Alpine musl static binaries, macOS, Windows, and Docker.</p>
         </a>

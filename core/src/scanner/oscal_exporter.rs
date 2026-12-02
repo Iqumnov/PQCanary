@@ -216,7 +216,7 @@ impl OscalExporter {
 
         OscalComplianceReport {
             project_name: project_name.to_string(),
-            generator: "PQCanary Enterprise OSCAL Exporter v1.0.0".to_string(),
+            generator: format!("PQCanary Enterprise OSCAL Exporter v{}", env!("CARGO_PKG_VERSION")),
             schema_version: "1.0.4".to_string(),
             timestamp_utc,
             total_controls_evaluated: controls.len(),
@@ -254,7 +254,7 @@ impl OscalExporter {
                     "title": format!("PQCanary Cryptographic Assessment - {}", report.project_name),
                     "published": report.timestamp_utc,
                     "last-modified": report.timestamp_utc,
-                    "version": "1.0.0",
+                    "version": env!("CARGO_PKG_VERSION"),
                     "oscal-version": report.schema_version,
                     "remarks": report.generator
                 },

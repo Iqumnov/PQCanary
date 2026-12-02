@@ -2118,7 +2118,7 @@ export default function Home() {
 
     if (
       t.startsWith("http://") || t.startsWith("https://") ||
-      (/^[\w.-]+\.[a-zA-Z]{2,}(:\d+)?(\/.*)?$/.test(t) &&
+      (/^(?:localhost|(?:\d{1,3}\.){3}\d{1,3}|[\w.-]+\.[a-zA-Z]{2,})(:\d+)?(\/.*)?$/.test(t) &&
         !t.includes(" ") && !t.includes(";") &&
         !/\.(rs|ts|tsx|js|jsx|py|go|c|cpp|h|hpp|java|cs|php|rb|swift|kt|json|yaml|yml|toml|pem|crt|key|env|rsa)$/i.test(t))
     ) {
@@ -2739,7 +2739,7 @@ export default function Home() {
       if (filteredSnippetFindings.length > 0) {
         setSecurityGrade(calculateGradeFromFindings("Source Code Snippet", filteredSnippetFindings, true));
       } else {
-        const hasUnsafePattern = /md5|sha1|des|rc4|math\.random|ecb|jwt/i.test(target);
+        const hasUnsafePattern = /\b(md5|sha-?1|3?des|rc4|math\.random|ecb|jwt)\b/i.test(target);
         const isStdSafe = /^(ML-KEM|SLH-?DSA|ML-?DSA|FN-?DSA|AES-?256(?:-|$)|ChaCha20|SHA256|SHA-256|SHA-?384|SHA-?512|SHA3)/i;
         const isAnySafe = /^(ML-KEM|Kyber|Dilithium|SLH-?DSA|ML-?DSA|FN-?DSA|Sphincs|Falcon|AES-?256(?:-|$)|ChaCha20|SHA256|SHA-256|SHA-?384|SHA-?512|SHA3)/i;
         const isDetectedAlgoUnsafe = algoInSnippet ? !(strictNistMode() ? isStdSafe : isAnySafe).test(algoInSnippet) : false;
@@ -2855,7 +2855,7 @@ export default function Home() {
 
       // Active Network Handshake Probe for domains / network targets
       const isSshTarget = target.toLowerCase().startsWith("ssh://") || target.endsWith(":22");
-      const isNetworkTarget = inputKind === "Web Domain / Endpoint URL" || target.includes(".") || target.startsWith("http");
+      const isNetworkTarget = inputKind === "Web Domain / Endpoint URL";
       if (isSshTarget) {
         tasks.push(
           probeSsh(target)
@@ -3130,7 +3130,7 @@ export default function Home() {
     );
 
     tasks.push(
-      Promise.resolve(planCbomDatalakeClient("enterprise-repo", target))
+      Promise.resolve(planCbomDatalakeClient("enterprise-repo", cbomJson() || target))
         .then((res) => setCbomDatalakePlan(res))
         .catch(() => { })
     );

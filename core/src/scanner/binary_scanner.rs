@@ -211,8 +211,9 @@ impl BinaryScanner {
         let mut libs = Vec::new();
 
         // 1. Windows Cryptography Providers
-        if format.contains("Windows") || Self::contains_ascii_ci(data, "bcrypt") || Self::contains_ascii_ci(data, "ncrypt") {
-            if Self::contains_ascii_ci(data, "bcrypt.dll") || Self::contains_ascii_ci(data, "bcrypt") {
+        let is_windows_bin = format.contains("Windows");
+        if is_windows_bin || Self::contains_ascii_ci(data, "bcrypt.dll") || Self::contains_ascii_ci(data, "ncrypt.dll") || Self::contains_ascii_ci(data, "BCryptOpenAlgorithmProvider") || Self::contains_ascii_ci(data, "NCryptOpenStorageProvider") {
+            if Self::contains_ascii_ci(data, "bcrypt.dll") || (is_windows_bin && Self::contains_ascii_ci(data, "bcrypt")) || Self::contains_ascii_ci(data, "BCryptOpenAlgorithmProvider") {
                 let mut fns = Vec::new();
                 for f in &["BCryptOpenAlgorithmProvider", "BCryptGenerateSymmetricKey", "BCryptEncrypt", "BCryptDecrypt", "BCryptCreateHash", "BCryptSignHash", "BCryptSecretAgreement", "BCryptDeriveKey"] {
                     if Self::contains_ascii_ci(data, f) { fns.push(f.to_string()); }

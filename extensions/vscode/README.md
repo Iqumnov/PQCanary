@@ -48,6 +48,6 @@ npx vsce package
 ```
 Then install in VS Code via:
 ```bash
-code --install-extension pqcanary-vscode-1.0.0.vsix
+code --install-extension pqcanary-vscode-0.1.1.vsix
 ```
 Or debug directly by pressing `F5` inside the `extensions/vscode` directory.

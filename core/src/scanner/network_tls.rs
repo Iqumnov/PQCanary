@@ -220,7 +220,7 @@ impl NetworkTlsProbe {
                 ),
                 severity: "HIGH".to_string(),
                 line_number: 1,
-                remediation: "Configure edge servers (Nginx, Cloudflare, Envoy) to enable X25519MLKEM768 (0x11ec) or SecP256r1MLKEM768 (0x11ed) hybrid key exchange.".to_string(),
+                remediation: "Configure edge servers (Nginx, Cloudflare, Envoy) to enable X25519MLKEM768 (0x11ec) or SecP256r1MLKEM768 (0x11eb) hybrid key exchange.".to_string(),
                 rule_id: Some("PQC-TLS-PROBE-VULNERABLE".to_string()),
                 quantum_risk: Some("VULNERABLE".to_string()),
                 confidence: Some("HIGH".to_string()),
@@ -261,7 +261,7 @@ impl NetworkTlsProbe {
         // 3. Supported Groups Extension (0x000a) offering full PQC & Classical suite:
         //    0x11ec: X25519MLKEM768 (IANA Standard FIPS 203 Hybrid)
         //    0x11eb: SECP256R1MLKEM768 (NIST Hybrid)
-        //    0x11ee: SECP384R1MLKEM1024 (NIST Hybrid)
+        //    0x11ed: SECP384R1MLKEM1024 (NIST Hybrid)
         //    0x0201: MLKEM768 (Standalone FIPS 203)
         //    0x0202: MLKEM1024 (Standalone FIPS 203)
         //    0x0200: MLKEM512 (Standalone FIPS 203)
@@ -272,7 +272,7 @@ impl NetworkTlsProbe {
         //    0x0018: secp384r1 (Classical)
         let mut groups_ext = vec![0x00, 0x0a];
         let groups = [
-            0x11ecu16, 0x11ebu16, 0x11eeu16,
+            0x11ecu16, 0x11ebu16, 0x11edu16,
             0x0201u16, 0x0202u16, 0x0200u16,
             0x6399u16, 0x0479u16,
             0x001du16, 0x0017u16, 0x0018u16,
@@ -483,12 +483,12 @@ impl NetworkTlsProbe {
                             is_pqc = true;
                             is_hybrid = true;
                         }
-                        0x11eb | 0x11ed => {
+                        0x11eb => {
                             group_name = "SECP256R1MLKEM768 (NIST Hybrid PQC)";
                             is_pqc = true;
                             is_hybrid = true;
                         }
-                        0x11ee => {
+                        0x11ed | 0x11ee => {
                             group_name = "SECP384R1MLKEM1024 (NIST High-Security Hybrid)";
                             is_pqc = true;
                             is_hybrid = true;

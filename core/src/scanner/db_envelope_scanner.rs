@@ -42,6 +42,14 @@ impl DbEnvelopeScanner {
         let filename_lower = filename.to_lowercase();
         let content_lower = content.to_lowercase();
 
+        let clean_ident = |raw: &str, fallback: &str| -> String {
+            let cleaned: String = raw
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if cleaned.is_empty() { fallback.to_string() } else { cleaned }
+        };
+
         // 1. Spring Data JPA / Hibernate (@Convert, @ColumnTransformer)
         if content.contains("@Entity") || content.contains("@Convert") || content.contains("@ColumnTransformer") {
             let mut current_entity = "UserEntity".to_string();
@@ -50,7 +58,7 @@ impl DbEnvelopeScanner {
                 if line_trim.starts_with("public class ") || line_trim.starts_with("class ") {
                     let parts: Vec<&str> = line_trim.split_whitespace().collect();
                     if parts.len() >= 3 {
-                        current_entity = parts[2].replace('{', "").to_string();
+                        current_entity = clean_ident(parts[2], "UserEntity");
                     }
                 } else if line_trim.contains("@Convert") || line_trim.contains("CryptoConverter") || line_trim.contains("@Encrypted") {
                     columns.push(EncryptedColumnDefinition {
@@ -76,7 +84,7 @@ impl DbEnvelopeScanner {
                 if line_trim.starts_with("model ") {
                     let parts: Vec<&str> = line_trim.split_whitespace().collect();
                     if parts.len() >= 2 {
-                        current_model = parts[1].replace('{', "").to_string();
+                        current_model = clean_ident(parts[1], "Account");
                     }
                 } else if line_trim.contains("@encrypted") || line_trim.contains("/// @encrypted") {
                     let target_line = if line_trim.starts_with("//") {
@@ -116,10 +124,11 @@ impl DbEnvelopeScanner {
                 if line_trim.starts_with("class ") && line_trim.contains('(') {
                     let parts: Vec<&str> = line_trim.split('(').collect();
                     if !parts.is_empty() {
-                        current_table = parts[0].replace("class ", "").trim().to_string();
+                        current_table = clean_ident(parts[0].trim_start_matches("class ").trim(), "CustomerRecord");
                     }
                 } else if line_trim.contains("EncryptedCharField") || line_trim.contains("PGP_SYMMETRIC_ENCRYPT") || line_trim.contains("EncryptedType") {
-                    let field = line_trim.split('=').next().unwrap_or("ssn_field").trim();
+                    let raw_field = line_trim.split('=').next().unwrap_or("ssn_field").trim();
+                    let field = clean_ident(raw_field, "ssn_field");
                     let py_pqc = content_lower.contains("mlkem");
                     columns.push(EncryptedColumnDefinition {
                         table_or_collection: current_table.clone(),

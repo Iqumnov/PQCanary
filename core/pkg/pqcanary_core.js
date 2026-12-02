@@ -2098,7 +2098,7 @@ export class WasmScanner {
           tool: {
             driver: {
               name: "PQCanary",
-              version: "1.0.0",
+              version: "0.1.1",
               informationUri: "https://github.com/Iqumnov/PQCanary",
               rules: rules
             }

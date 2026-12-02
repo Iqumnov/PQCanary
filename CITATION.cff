@@ -7,7 +7,7 @@ authors:
     email: "matvei@iqumnov.com"
     affiliation: "Independent Researcher"
 title: "PQCanary: Post-Quantum Cryptographic Discovery, Formal Verification, and Automated Remediation Platform"
-version: 1.0.0
+version: 0.1.1
 doi: "10.5281/zenodo.24527917"
 date-released: 2026-12-02
 url: "https://github.com/Iqumnov/PQCanary"

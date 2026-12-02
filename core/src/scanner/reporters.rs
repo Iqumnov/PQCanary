@@ -294,7 +294,7 @@ impl HtmlReporter {
         <span class="logo-badge">PQCANARY</span>
         <div>
           <h1>Post-Quantum Cryptographic Audit</h1>
-          <div class="subtext">Target: <code>{target_path_html}</code> &bull; Engine v1.0.0</div>
+          <div class="subtext">Target: <code>{target_path_html}</code> &bull; Engine v{pkg_version}</div>
         </div>
       </div>
       <div class="actions">
@@ -475,7 +475,7 @@ impl HtmlReporter {
         $schema: 'https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json',
         version: '2.1.0',
         runs: [{{
-          tool: {{ driver: {{ name: 'PQCanary', version: '1.0.0', informationUri: 'https://github.com/Iqumnov/PQCanary', rules: Array.from(ruleSet.values()) }} }},
+          tool: {{ driver: {{ name: 'PQCanary', version: '{pkg_version}', informationUri: 'https://github.com/Iqumnov/PQCanary', rules: Array.from(ruleSet.values()) }} }},
           results
         }}]
       }};
@@ -502,7 +502,7 @@ impl HtmlReporter {
   </script>
 </body>
 </html>
-"##, target_path_html = target_path_html, target_path_js = target_path_js, grade = grade, grade_color = grade_color, grade_desc = grade_desc, readiness_score = readiness_score, critical_count = critical_count, high_count = high_count, medium_count = medium_count, low_count = low_count, vulnerable_count = vulnerable_count, hybrid_count = hybrid_count, safe_count = safe_count, total = total, findings_json = findings_json)
+"##, target_path_html = target_path_html, target_path_js = target_path_js, pkg_version = env!("CARGO_PKG_VERSION"), grade = grade, grade_color = grade_color, grade_desc = grade_desc, readiness_score = readiness_score, critical_count = critical_count, high_count = high_count, medium_count = medium_count, low_count = low_count, vulnerable_count = vulnerable_count, hybrid_count = hybrid_count, safe_count = safe_count, total = total, findings_json = findings_json)
     }
 
     fn escape_html(val: &str) -> String {

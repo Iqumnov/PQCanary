@@ -5085,5 +5085,92 @@ fn test_pass6_adversarial_audit_fixes() {
     });
 }
 
+#[test]
+fn test_deep_audit_v011_regressions() {
+    // 1. Tree-sitter AST preserves 'rc4' / 'rc2' literal without trimming leading 'r'
+    let ast_findings = crate::scanner::tree_sitter::CoreAstEngine::new().scan_monorepo(vec![
+        (std::path::Path::new("app.js"), "const c = crypto.createCipheriv('rc4', key, '');"),
+    ]);
+    assert!(ast_findings.iter().any(|f| f.pattern_name.contains("rc4")), "AST must preserve rc4 literal");
+
+    // 2. Linear memory 65536-page bound formatting does not overflow
+    let mem = crate::scanner::linear_memory::LinearMemoryAnalyzer::new(2, 65536);
+    assert!(mem.generate_safety_report().contains("4194304 KiB max"));
+
+    // 3. ACVP parameterSet & encap/decap validation
+    use crate::scanner::acvp_validator::AcvpValidator;
+    let acvp_json = serde_json::json!({
+        "vsId": 1,
+        "algorithm": "ML-KEM",
+        "testGroups": [{
+            "tgId": 1,
+            "algorithm": "ML-KEM",
+            "parameterSet": "ML-KEM-1024",
+            "mode": "decap",
+            "tests": [{
+                "tcId": 1,
+                "testType": "AFT",
+                "ct": "ab".repeat(1568),
+                "ss": "cd".repeat(32)
+            }]
+        }]
+    }).to_string();
+    let acvp_rep = AcvpValidator::validate_package(&acvp_json).unwrap();
+    assert!(acvp_rep.compliant, "ACVP decap group with parameterSet ML-KEM-1024 must validate: {:?}", acvp_rep.failure_details);
+
+    // 4. HBS UnsynchronizedDatabase is never marked CompliantHardwareGuarded
+    use crate::scanner::hbs_state_auditor::{ForkHazardSeverity, HbsStateAuditor};
+    let hbs_rep = HbsStateAuditor::audit_state_and_config("hbs.sql", "postgres xmss lms tree height 10 ots_index 5");
+    assert_eq!(hbs_rep.keys[0].hazard_severity, ForkHazardSeverity::MediumClusterUnsynchronized);
+
+    // 5. QRAMM classifies HIGH+UNKNOWN into vulnerable and escapes Markdown paths
+    use crate::scanner::orchestrator::ComprehensiveFinding;
+    use crate::scanner::qramm::QrammEngine;
+    let q_f = ComprehensiveFinding::new("dir|evil.rs", "Weak", "desc", "HIGH", 1, "fix");
+    let q_rep = QrammEngine::calculate_score(&[q_f]);
+    assert_eq!(q_rep.vulnerable_count, 1);
+    assert!(QrammEngine::to_markdown_summary(&q_rep).contains("dir\\|evil.rs"));
+
+    // 6. Baseline SARIF POSIX file URI preserves leading slash
+    let sarif_json = r#"{"runs":[{"results":[{"ruleId":"R1","level":"error","message":{"text":"m"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"file:///home/dev/app.rs"},"region":{"startLine":7}}}]}]}]}"#;
+    let sarif_findings = crate::scanner::baseline::BaselineEngine::parse_baseline_content(sarif_json).unwrap();
+    assert_eq!(sarif_findings[0].file_path, "/home/dev/app.rs");
+
+    // 7. Dependency scanner edge cases (pyproject package name, go.mod comment)
+    use crate::scanner::dependency_scanner::DependencyScanner;
+    let py_self = "[project]\nname = \"cryptography\"\nversion = \"1.0.0\"\n";
+    assert!(DependencyScanner::scan_manifest(std::path::Path::new("pyproject.toml"), py_self).is_empty());
+    let go_mod = "module ex\n// github.com/old/rsa-helper ignored\nrequire golang.org/x/crypto v0.21.0\n";
+    assert_eq!(DependencyScanner::scan_manifest(std::path::Path::new("go.mod"), go_mod).len(), 1);
+
+    // 8. HoTT prover classifies modern algorithms & Vincenty antipodal fallback stays finite
+    use crate::omega::hott_prover::HottProver;
+    let prover = HottProver::new();
+    assert!(prover.classify_algorithm("SLH-DSA-128f").is_safe());
+    assert!(prover.classify_algorithm("ChaCha20-Poly1305").is_safe());
+    assert!(!prover.classify_algorithm("RC4").is_safe());
+    let d = crate::omega::pulsar_clock::vincenty_distance(0.0, 0.0, 0.0, 179.999);
+    assert!(d.is_finite() && d > 19_900_000.0);
+
+    // 9. Stiff RK4 decoherence stays trace-preserving in [0,1] & QPU bitstring normalizes consistently
+    use crate::bio::decoherence::{DensityMatrix, DecoherenceSimulator};
+    use crate::omega::qpu_offload::QpuOffloadEngine;
+    let model = DecoherenceSimulator::from_t1_t2(0.01, 0.01);
+    let rho_rk = model.evolve_rk4(&DensityMatrix::plus_state(), 1.0, 2);
+    assert!((rho_rk.trace() - 1.0).abs() < 1e-9 && rho_rk.re(0, 0) <= 1.0 + 1e-9 && rho_rk.re(1, 1) >= -1e-9);
+    let qpu = QpuOffloadEngine::new(None);
+    let sim = qpu.simulate_statevector(3, "|101>", 100);
+    assert!(*sim.probabilities.get("101").unwrap_or(&0.0) > 0.9);
+
+    // 10. Runtime shim enforces PQC groups on SSL_CTX_set1_groups_list & crate version is 0.1.1
+    use crate::scanner::runtime_shim::{RuntimeShimGenerator, ShimInterceptionMode, RuntimeShimConfig};
+    let shim = RuntimeShimGenerator::generate_linux_c_shim(&RuntimeShimConfig {
+        mode: ShimInterceptionMode::ActiveEnforcementAndPqcUpgrade,
+        ..Default::default()
+    });
+    assert!(shim.contains("Overriding groups") && shim.contains("X25519MLKEM768"));
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.1.1");
+}
+
 
 

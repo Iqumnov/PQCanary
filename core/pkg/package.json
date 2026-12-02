@@ -1,6 +1,6 @@
 {
   "name": "pqcanary-core-wasm",
-  "version": "1.0.0",
+  "version": "0.1.1",
   "description": "Pre-built WebAssembly and browser bindings for PQCanary post-quantum cryptographic security engine",
   "author": "Matvei Igumnov",
   "license": "Apache-2.0",

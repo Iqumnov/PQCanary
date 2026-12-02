@@ -61,7 +61,7 @@ export function LandingPage(props: LandingPageProps) {
       {
         id: "installation",
         title: "Installation, Binaries & Installers",
-        badge: "v1.0.0",
+        badge: "v0.1.1",
         summary: "Pre-compiled desktop installers (MSI, EXE, DEB, AppImage, APK), Cargo package manager, and container deployments.",
         content: [
           {
@@ -74,7 +74,7 @@ export function LandingPage(props: LandingPageProps) {
                 ["Windows 10/11 x64", "Windows Installer / NSIS", "pqcanary-setup.msi / .exe", "Built in CI release matrix when Tauri bundles succeed"],
                 ["Linux (Debian / Ubuntu)", "Debian / AppImage Bundles", "*.deb / *.AppImage", "Built in CI release matrix for desktop Linux"],
                 ["Linux (glibc x86_64)", "Standalone CLI & MCP Archive", "pqcanary-linux-x86_64.tar.gz", "Extract pqcanary and pqcanary-mcp to /usr/local/bin"],
-                ["Linux (musl x86_64 / aarch64)", "Static Musl CLI Archive", "pqcanary-v1.0.0-<arch>-unknown-linux-musl.tar.gz", "Zero-dependency static binary (Alpine, Void, Distroless)"],
+                ["Linux (musl x86_64 / aarch64)", "Static Musl CLI Archive", "pqcanary-v0.1.1-<arch>-unknown-linux-musl.tar.gz", "Zero-dependency static binary (Alpine, Void, Distroless)"],
                 ["macOS (Apple Silicon arm64)", "Standalone CLI & MCP Archive", "pqcanary-darwin-arm64.tar.gz", "Extract or install via Homebrew formula"],
                 ["macOS (Intel x86_64)", "Standalone CLI & MCP Archive", "pqcanary-darwin-x86_64.tar.gz", "Extract or install via Homebrew formula"],
                 ["Android (Mobile / Tablet)", "Release APK", "*.apk", "Install via adb install or standard Android package installer"]
@@ -134,7 +134,7 @@ pqcanary --version`
 code --install-extension igumnov-matvei.pqcanary-vscode
 
 # Or install from local .vsix package
-code --install-extension extensions/vscode/pqcanary-1.0.0.vsix`
+code --install-extension extensions/vscode/pqcanary-vscode-0.1.1.vsix`
             }
           },
           {

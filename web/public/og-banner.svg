@@ -95,18 +95,18 @@
 
   <!-- Main Product Name Title & Release Tag -->
   <g transform="translate(360, 192)">
-    <text x="0" y="0" font-family="'Syne', 'Space Grotesk', system-ui, -apple-system, sans-serif" font-weight="800" font-size="68" fill="#FFFFFF" letter-spacing="-0.03em">
+    <text x="0" y="0" font-family="'Syne', 'Space Grotesk', system-ui, -apple-system, sans-serif" font-weight="800" font-size="64" fill="#FFFFFF" letter-spacing="-0.02em">
       PQCanary
     </text>
     <!-- Version Tag Pill -->
-    <rect x="330" y="-46" width="76" height="32" rx="8" fill="rgba(245, 158, 11, 0.15)" stroke="#F59E0B" stroke-width="1.5" />
-    <text x="368" y="-25" font-family="'JetBrains Mono', monospace" font-size="14" font-weight="700" fill="#FBBF24" text-anchor="middle">
-      v1.0.0
+    <rect x="372" y="-44" width="84" height="32" rx="8" fill="rgba(245, 158, 11, 0.15)" stroke="#F59E0B" stroke-width="1.5" />
+    <text x="414" y="-23" font-family="'JetBrains Mono', monospace" font-size="14" font-weight="700" fill="#FBBF24" text-anchor="middle">
+      v0.1.1
     </text>
   </g>
 
   <!-- Headline: Universal Post-Quantum Security & Audit Platform -->
-  <text x="360" y="244" font-family="'Syne', 'Space Grotesk', system-ui, -apple-system, sans-serif" font-weight="600" font-size="23" fill="url(#goldGrad)" letter-spacing="-0.01em">
+  <text x="360" y="242" font-family="'Syne', 'Space Grotesk', system-ui, -apple-system, sans-serif" font-weight="600" font-size="20" fill="url(#goldGrad)" letter-spacing="-0.01em">
     Universal Post-Quantum Cryptographic Security &amp; Audit Platform
   </text>
 
@@ -137,23 +137,23 @@
 
   <!-- CLI Installation Snippet Box -->
   <g transform="translate(360, 458)">
-    <rect width="760" height="64" rx="12" fill="#141210" stroke="rgba(255, 255, 255, 0.12)" stroke-width="1.2" />
+    <rect width="780" height="64" rx="12" fill="#141210" stroke="rgba(255, 255, 255, 0.12)" stroke-width="1.2" />
     <!-- Traffic lights -->
     <circle cx="24" cy="32" r="5.5" fill="#EF4444" />
     <circle cx="42" cy="32" r="5.5" fill="#F59E0B" />
     <circle cx="60" cy="32" r="5.5" fill="#10B981" />
     <!-- Prompt Command -->
-    <text x="85" y="38" font-family="'JetBrains Mono', 'Fira Code', monospace" font-size="15" fill="#F3F4F6">
+    <text x="80" y="37" font-family="'JetBrains Mono', 'Fira Code', monospace" font-size="11.5" fill="#F3F4F6">
       <tspan fill="#F59E0B">$</tspan> curl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/install-bin.sh | sh
     </text>
   </g>
 
   <!-- Footer Platform & Author Line -->
-  <g transform="translate(360, 565)" font-family="system-ui, -apple-system, sans-serif" font-size="13.5" fill="#78716C">
+  <g transform="translate(360, 565)" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" fill="#78716C">
     <text x="0" y="0">
-      pqcanary.iqumnov.com • Standalone musl/glibc binaries for Linux, macOS, Windows
+      pqcanary.iqumnov.com • Static CLI, WASM &amp; IDE binaries
     </text>
-    <text x="760" y="0" text-anchor="end">
+    <text x="780" y="0" text-anchor="end">
       By Matvei Igumnov • github.com/Iqumnov/PQCanary
     </text>
   </g>

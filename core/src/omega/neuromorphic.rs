@@ -51,7 +51,7 @@ impl LifNeuron {
         (-(v - self.v_rest) + self.r_m * i_ext) / tau
     }
 
-    /// Step using the Euler method (first-order, fast but less accurate)
+    /// Step using the Euler method (first-order, automatically sub-stepped when dt exceeds stability bound)
     pub fn step_euler(&mut self, i_ext: f64, dt: f64) -> bool {
         if !dt.is_finite() || dt <= 0.0 || !i_ext.is_finite() {
             return false;
@@ -62,20 +62,25 @@ impl LifNeuron {
             return false;
         }
 
-        let dv = self.dv_dt(self.v_mem, i_ext);
-        self.v_mem += dv * dt;
+        let tau = if self.tau_m > 1e-12 { self.tau_m } else { 1e-12 };
+        let sub_steps = ((dt / (0.25 * tau)).ceil().clamp(1.0, 4096.0)) as usize;
+        let sub_dt = dt / sub_steps as f64;
 
-        if self.v_mem >= self.v_thresh {
-            self.v_mem = self.v_reset;
-            self.current_refractory = self.refractory;
-            self.spike_count += 1;
-            return true;
+        for _ in 0..sub_steps {
+            let dv = self.dv_dt(self.v_mem, i_ext);
+            self.v_mem += dv * sub_dt;
+
+            if self.v_mem >= self.v_thresh {
+                self.v_mem = self.v_reset;
+                self.current_refractory = self.refractory;
+                self.spike_count += 1;
+                return true;
+            }
         }
         false
     }
 
-    /// Step using the 4th-order Runge-Kutta method (RK4).
-    /// Dramatically more accurate for stiff membrane dynamics.
+    /// Step using the 4th-order Runge-Kutta method (RK4), automatically sub-stepped for stiff membrane dynamics.
     /// dV/dt = f(t, V) = [-(V - V_rest) + R_m * I] / τ_m
     pub fn step_rk4(&mut self, i_ext: f64, dt: f64) -> bool {
         if !dt.is_finite() || dt <= 0.0 || !i_ext.is_finite() {
@@ -87,19 +92,24 @@ impl LifNeuron {
             return false;
         }
 
-        // RK4 stages
-        let k1 = self.dv_dt(self.v_mem, i_ext);
-        let k2 = self.dv_dt(self.v_mem + 0.5 * dt * k1, i_ext);
-        let k3 = self.dv_dt(self.v_mem + 0.5 * dt * k2, i_ext);
-        let k4 = self.dv_dt(self.v_mem + dt * k3, i_ext);
+        let tau = if self.tau_m > 1e-12 { self.tau_m } else { 1e-12 };
+        let sub_steps = ((dt / (0.25 * tau)).ceil().clamp(1.0, 4096.0)) as usize;
+        let sub_dt = dt / sub_steps as f64;
 
-        self.v_mem += (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+        for _ in 0..sub_steps {
+            let k1 = self.dv_dt(self.v_mem, i_ext);
+            let k2 = self.dv_dt(self.v_mem + 0.5 * sub_dt * k1, i_ext);
+            let k3 = self.dv_dt(self.v_mem + 0.5 * sub_dt * k2, i_ext);
+            let k4 = self.dv_dt(self.v_mem + sub_dt * k3, i_ext);
 
-        if self.v_mem >= self.v_thresh {
-            self.v_mem = self.v_reset;
-            self.current_refractory = self.refractory;
-            self.spike_count += 1;
-            return true;
+            self.v_mem += (sub_dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+
+            if self.v_mem >= self.v_thresh {
+                self.v_mem = self.v_reset;
+                self.current_refractory = self.refractory;
+                self.spike_count += 1;
+                return true;
+            }
         }
         false
     }
@@ -516,7 +526,11 @@ impl SnnCompiler {
     /// Output class is the index of the output neuron with the highest firing rate.
     pub fn classify(&mut self, features: &[f64], duration_ms: f64) -> usize {
         let dt = if self.time_step > 0.0 && self.time_step.is_finite() { self.time_step } else { 1.0 };
-        let ticks = if duration_ms > 0.0 && duration_ms.is_finite() { (duration_ms / dt) as usize } else { 0 };
+        let ticks = if duration_ms > 0.0 && duration_ms.is_finite() {
+            ((duration_ms / dt).min(1_000_000.0)) as usize
+        } else {
+            0
+        };
         let total_neurons = self.neurons.len();
         if total_neurons == 0 || ticks == 0 {
             return 0;
@@ -527,11 +541,12 @@ impl SnnCompiler {
             total_neurons.saturating_sub(total_neurons.saturating_sub(features.len()).max(1))
         };
 
-        // Generate rate-coded drive currents for each input feature
+        // Generate rate-coded drive currents for each input feature (ignoring non-finite values)
         let mut input_currents = vec![0.0f64; total_neurons];
         for (i, &feature) in features.iter().enumerate() {
             if i >= total_neurons { break; }
-            input_currents[i] = feature * 5.0; // Scale to nA
+            let clean = if feature.is_finite() { feature } else { 0.0 };
+            input_currents[i] = clean * 5.0; // Scale to nA
         }
 
         // Reset spike counts

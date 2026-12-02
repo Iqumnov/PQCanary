@@ -276,9 +276,12 @@ impl FleetMeshBus {
         if event.severity == "CRITICAL" || event.severity == "HIGH" {
             if let Some(webhook_url) = webhook_url_opt {
                 let trimmed = webhook_url.trim().to_string();
-                if !trimmed.is_empty() && crate::api::validate_network_target(&trimmed).is_ok() {
+                if !trimmed.is_empty() {
                     let evt_clone = event.clone();
                     tokio::spawn(async move {
+                        if crate::api::validate_network_target_async(&trimmed).await.is_err() {
+                            return;
+                        }
                         let Ok(url) = reqwest::Url::parse(&trimmed) else {
                             return;
                         };

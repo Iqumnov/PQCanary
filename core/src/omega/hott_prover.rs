@@ -431,7 +431,7 @@ opaque {alg}.Decrypt : {alg}.Key → {alg}.Block → {alg}.Block
     /// Verify that a given algorithm name maps to a post-quantum safe primitive.
     /// Returns a formal verdict with the relevant security proof obligation.
     pub fn classify_algorithm(&self, algorithm_name: &str) -> AlgorithmClassification {
-        let lower = algorithm_name.to_lowercase();
+        let lower = algorithm_name.trim().to_lowercase();
         match lower.as_str() {
             "kyber512" | "kyber768" | "kyber1024" => AlgorithmClassification::PostQuantumSafe {
                 hardness_assumption: "Module Learning with Errors (MLWE)".to_string(),
@@ -447,43 +447,58 @@ opaque {alg}.Decrypt : {alg}.Key → {alg}.Block → {alg}.Block
                     "dilithium2" => 2, "dilithium3" => 3, _ => 5
                 },
             },
-            "ml-kem-512" | "ml-kem-768" | "ml-kem-1024" => AlgorithmClassification::PostQuantumSafe {
+            "ml-kem-512" | "ml-kem-768" | "ml-kem-1024" | "x25519mlkem768" | "secp256r1mlkem768" => AlgorithmClassification::PostQuantumSafe {
                 hardness_assumption: "NIST FIPS 203 (ML-KEM / Kyber) Module Learning With Errors (MLWE)".to_string(),
-                nist_level: match lower.as_str() { "ml-kem-512" => 1, "ml-kem-768" => 3, _ => 5 },
+                nist_level: match lower.as_str() {
+                    "ml-kem-512" => 1,
+                    "ml-kem-768" | "x25519mlkem768" | "secp256r1mlkem768" => 3,
+                    _ => 5,
+                },
             },
             "ml-dsa-44" | "ml-dsa-65" | "ml-dsa-87" => AlgorithmClassification::PostQuantumSafe {
                 hardness_assumption: "NIST FIPS 204 (ML-DSA / Dilithium) Module Short Integer Solution (MSIS)".to_string(),
                 nist_level: match lower.as_str() { "ml-dsa-44" => 2, "ml-dsa-65" => 3, _ => 5 },
             },
-            "slh-dsa" | "sphincs+" => AlgorithmClassification::PostQuantumSafe {
+            "slh-dsa" | "slh-dsa-128s" | "slh-dsa-128f" | "slh-dsa-192s" | "slh-dsa-192f" | "slh-dsa-256s" | "slh-dsa-256f" | "sphincs+" => AlgorithmClassification::PostQuantumSafe {
                 hardness_assumption: "NIST FIPS 205 (SLH-DSA / SPHINCS+) Stateless Hash-Based Signatures".to_string(),
+                nist_level: if lower.contains("128") { 1 } else if lower.contains("192") { 3 } else { 5 },
+            },
+            "falcon512" | "falcon-512" | "fn-dsa-512" | "falcon1024" | "falcon-1024" | "fn-dsa-1024" => AlgorithmClassification::PostQuantumSafe {
+                hardness_assumption: "NIST FIPS 206 (FN-DSA / Falcon) lattice shortest vector problem (NTRU-SVP)".to_string(),
+                nist_level: if lower.contains("512") { 1 } else { 5 },
+            },
+            "xmss" | "lms" | "hss" => AlgorithmClassification::PostQuantumSafe {
+                hardness_assumption: "NIST SP 800-208 Stateful Hash-Based Signatures (collision-resistant hash assumptions)".to_string(),
                 nist_level: 5,
             },
-            "falcon512" | "falcon1024" => AlgorithmClassification::PostQuantumSafe {
-                hardness_assumption: "NIST Round 3 Falcon lattice shortest vector problem (NTRU-SVP)".to_string(),
-                nist_level: if lower == "falcon512" { 1 } else { 5 },
-            },
-            "rsa" | "rsa-2048" | "rsa-4096" => AlgorithmClassification::QuantumVulnerable {
+            "rsa" | "rsa-1024" | "rsa-2048" | "rsa-4096" => AlgorithmClassification::QuantumVulnerable {
                 attack: "Shor's Algorithm (1994) — O(log³ N) quantum time complexity".to_string(),
                 broken_at_qubits: 4000,
             },
-            "ecdsa" | "ecdh" | "secp256k1" | "p256" | "p384" => AlgorithmClassification::QuantumVulnerable {
+            "ecdsa" | "ecdh" | "secp256k1" | "p256" | "p384" | "p521" | "ed25519" | "ed448" | "x25519" | "x448" | "dh" | "diffie-hellman" | "dsa" => AlgorithmClassification::QuantumVulnerable {
                 attack: "Quantum discrete logarithm (extended Shor) — O(n³) quantum circuit".to_string(),
                 broken_at_qubits: 2000,
             },
             "md5" => AlgorithmClassification::ClassicallyBroken {
                 attack: "Wang et al. (2004) collision attack — 2²⁴ hash evaluations".to_string(),
             },
-            "sha1" => AlgorithmClassification::ClassicallyBroken {
+            "sha1" | "sha-1" => AlgorithmClassification::ClassicallyBroken {
                 attack: "SHAttered (2017) — first practical SHA-1 collision".to_string(),
             },
-            "aes-128" | "aes128" | "aes-128-gcm" => AlgorithmClassification::QuantumVulnerable {
-                attack: "Grover's Algorithm (1996) — key space reduced from 2¹²⁸ to 2⁶⁴ (AES-256 recommended)".to_string(),
+            "des" | "3des" | "des-ede3" | "rc4" | "rc2" => AlgorithmClassification::ClassicallyBroken {
+                attack: "Sweet32 / Biased keystream / 56-bit exhaustive key search — disallowed by NIST SP 800-131A".to_string(),
+            },
+            "aes-128" | "aes128" | "aes-128-gcm" | "aes-192" | "aes192" | "aes-192-gcm" => AlgorithmClassification::QuantumVulnerable {
+                attack: "Grover's Algorithm (1996) — symmetric security halved below 128-bit PQ floor (AES-256 recommended)".to_string(),
                 broken_at_qubits: 3000,
             },
-            "aes-256" | "aes-256-gcm" | "aes256" => AlgorithmClassification::PostQuantumSafe {
-                hardness_assumption: "Grover's algorithm halves effective security: AES-256 → 128-bit PQ security".to_string(),
+            "aes-256" | "aes-256-gcm" | "aes256" | "chacha20" | "chacha20-poly1305" => AlgorithmClassification::PostQuantumSafe {
+                hardness_assumption: "Grover's algorithm halves effective security: 256-bit key → 128-bit PQ security".to_string(),
                 nist_level: 5,
+            },
+            "sha-256" | "sha256" | "sha-384" | "sha384" | "sha-512" | "sha512" | "sha3-256" | "sha3-384" | "sha3-512" | "shake256" => AlgorithmClassification::PostQuantumSafe {
+                hardness_assumption: "Preimage / BHT collision bounds maintain ≥128-bit post-quantum collision resistance for ≥256-bit digests".to_string(),
+                nist_level: if lower.contains("384") || lower.contains("512") || lower.contains("shake256") { 5 } else { 3 },
             },
             _ => AlgorithmClassification::Unknown(format!("No classification available for '{}'", algorithm_name)),
         }
