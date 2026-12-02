@@ -2960,8 +2960,9 @@ mod tests {
         rt.block_on(async {
             let ssrf_tls = dispatch_tool("probe_tls_endpoint", &json!({ "target": "169.254.169.254" })).await;
             assert!(ssrf_tls.get("error").is_some(), "MCP TLS probe must block metadata IP");
-            let ssrf_ssh = dispatch_tool("probe_ssh_endpoint", &json!({ "target": "127.0.0.1:22" })).await;
-            assert!(ssrf_ssh.get("error").is_some(), "MCP SSH probe must block loopback IP");
+            let ssrf_ssh = dispatch_tool("probe_ssh_endpoint", &json!({ "target": "169.254.169.254:22" })).await;
+            let ssh_err = ssrf_ssh.get("error").and_then(Value::as_str).unwrap_or("");
+            assert!(ssh_err.contains("Invalid network target"), "MCP SSH probe must block metadata IP via SSRF filter: {:?}", ssrf_ssh);
             let ssrf_git = dispatch_tool("scan_github_repository", &json!({ "url": "https://169.254.169.254/org/repo.git" })).await;
             assert!(ssrf_git.get("error").is_some(), "MCP git scan must block metadata IP");
         });
