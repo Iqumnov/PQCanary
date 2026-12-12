@@ -2,19 +2,29 @@
 # https://smithery.ai / https://modelcontextprotocol.io
 name: pqcanary
 displayName: PQCanary Post-Quantum Security Scanner
-description: Universal enterprise post-quantum cryptographic security scanner, concolic SMT solver, and CycloneDX 1.6 CBOM generator adhering to NIST FIPS 203/204/205.
-version: 0.1.1
+description: Universal enterprise post-quantum cryptographic security scanner, 8-language cross-file CHA dataflow engine, Z3 concolic SMT solver, and CycloneDX 1.7 CBOM generator adhering to NIST FIPS 203/204/205 and Draft FIPS 206/207.
+version: 0.1.2
 author: Matvei Igumnov <matvei@iqumnov.com>
 repository: https://github.com/Iqumnov/PQCanary
 license: Apache-2.0
-command: pqcanary-mcp
-args: []
-env:
-  RUST_LOG: "info"
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    properties:
+      scanRoot:
+        type: string
+        description: Optional filesystem root confinement path (PQCANARY_SCAN_ROOT)
+  commandFunction: |-
+    (config) => ({
+      command: "pqcanary-mcp",
+      args: [],
+      env: config.scanRoot ? { PQCANARY_SCAN_ROOT: config.scanRoot } : {}
+    })
 capabilities:
   tools: true
-  resources: true
-  prompts: true
+  resources: false
+  prompts: false
 categories:
   - Security
   - Developer Tools
@@ -24,7 +34,7 @@ tags:
   - nist-pqc
   - fips-203
   - fips-204
+  - fips-205
   - cbom
   - cyclonedx
   - sigstore
-

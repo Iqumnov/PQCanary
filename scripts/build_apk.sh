@@ -15,7 +15,7 @@ if [ -n "${ANDROID_HOME:-}" ] && [ -n "${NDK_HOME:-}" ]; then
     echo "[*] Running Tauri Android APK build..."
     npx @tauri-apps/cli android init --ci || true
     npx @tauri-apps/cli android build --apk --target aarch64
-    echo "[✓] Android APK generated in web/src-tauri/gen/android/app/build/outputs/apk/release/"
+    echo "[OK] Android APK generated in web/src-tauri/gen/android/app/build/outputs/apk/release/"
 else
     echo "[!] ANDROID_HOME or NDK_HOME not set in local environment."
     echo "[*] Install the Android SDK/NDK or push to GitHub to trigger the automated Release APK workflow (.github/workflows/release-all-platforms.yml)."

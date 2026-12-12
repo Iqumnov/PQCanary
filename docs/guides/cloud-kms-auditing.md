@@ -38,7 +38,7 @@ resource "aws_kms_key" "app_encryption" {
 PQCanary detects this resource and produces:
 
 ```
-HIGH: PQC-CLOUD-AWS-KMS-ASYM: aws_kms_key.app_encryption utilizes RSA_2048.
+HIGH: KMS-AWS-001: aws_kms_key.app_encryption utilizes RSA_2048.
 Vulnerable to Shor's algorithm and CNSA 2.0 obsolescence.
 Remediation: Migrate to SYMMETRIC_DEFAULT or post-quantum hybrid algorithm.
 ```
@@ -94,4 +94,4 @@ gcloud kms keys describe "prod-signing-key" \
 Under NSA CNSA 2.0 mandates, cloud key management systems must adhere to strict deprecation schedules:
 1. **2025**: Begin procurement and transition planning for post-quantum symmetric (AES-256) and lattice algorithms (ML-KEM-1024).
 2. **2030**: Software and firmware signing keys must exclusively use ML-DSA or SLH-DSA.
-3. **2031**: Classical asymmetric encryption keys (RSA, ECC) are completely prohibited in cloud key management.
+3. **2033**: Classical asymmetric encryption keys (RSA, ECC) are prohibited in cloud services, web browsers/servers, and operating systems under CNSA 2.0 exclusivity milestones.

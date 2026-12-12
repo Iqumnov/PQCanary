@@ -6,7 +6,7 @@ This guide explains how to use PQCanary's `SemanticPatcher` to automatically mod
 
 ## 1. How Semantic Patching Works
 
-Identifying cryptographic vulnerabilities is only the first half of the migration lifecycle. PQCanary's `SemanticPatcher` analyzes the concrete syntax tree and replaces insecure or classical algorithms with post-quantum compliant primitives while preserving program control flow and call arguments.
+Identifying cryptographic vulnerabilities is only the first half of the migration lifecycle. PQCanary's `SemanticPatcher` applies comment- and word-boundary-guarded source transformations across JavaScript/TypeScript, Python, Java, C/C++, Go, and Rust, replacing insecure or classical algorithms while emitting clean unified diffs for human/CI review.
 
 ```
                   Vulnerable Source File (e.g. auth.js)
@@ -14,9 +14,9 @@ Identifying cryptographic vulnerabilities is only the first half of the migratio
                                      v
                        +---------------------------+
                        |      SemanticPatcher      |
-                       |  - AST Node Replacement   |
-                       |  - Import Injections      |
-                       |  - Buffer Argument Adjust |
+                       |  - 18 Multi-Lang Rules    |
+                       |  - Comment & Boundary Guard|
+                       |  - Post-Patch Validation  |
                        +---------------------------+
                                      |
                                      v
@@ -36,17 +36,20 @@ Identifying cryptographic vulnerabilities is only the first half of the migratio
 
 ## 2. Standard Remediation Rules
 
-The patcher automatically executes seven categories of cryptographic upgrades:
+The patcher ships **18 built-in multi-language rules** (`core/src/refactor/autonomous_pr.rs`) spanning JS/TS, Python, Java, C/C++, Go, and Rust. Representative rules include:
 
 | Vulnerable Pattern | Remediated Replacement | Rule Identifier |
 | :--- | :--- | :--- |
-| `crypto.createHash('md5')` | `crypto.createHash('sha256')` | `PQC-REMEDIATE-MD5-TO-SHA256` |
-| `crypto.createHash('sha1')` | `crypto.createHash('sha256')` | `PQC-REMEDIATE-SHA1-TO-SHA256` |
-| `crypto.createCipheriv('des-cbc', ...)` | `crypto.createCipheriv('aes-256-gcm', ...)` | `PQC-REMEDIATE-DES-TO-AESGCM` |
-| `crypto.createCipheriv('rc4', ...)` | `crypto.createCipheriv('chacha20-poly1305', ...)` | `PQC-REMEDIATE-RC4-TO-CHACHA` |
-| `crypto.createCipheriv('aes-128-ecb', ...)` | `crypto.createCipheriv('aes-256-gcm', ...)` | `PQC-REMEDIATE-ECB-TO-GCM` |
-| `Math.random()` in crypto context | `crypto.getRandomValues(new Uint32Array(1))[0]` | `PQC-REMEDIATE-PRNG-INSECURE` |
-| JWT header `{"alg": "none"}` | `{"alg": "ES256"}` | `PQC-REMEDIATE-JWT-NONE` |
+| `crypto.createHash('md5')` | `crypto.createHash('sha256')` | `CWE-327-MD5-JS` |
+| `crypto.createHash('sha1')` | `crypto.createHash('sha256')` | `CWE-327-SHA1-JS` |
+| `crypto.createCipheriv('des-cbc', ...)` | `crypto.createCipheriv('aes-256-gcm', ...)` | `CWE-327-DES-JS` |
+| `crypto.createCipheriv('rc4', ...)` | `crypto.createCipheriv('chacha20-poly1305', ...)` | `CWE-327-RC4-JS` |
+| `crypto.createCipheriv('aes-256-ecb', ...)` | `crypto.createCipheriv('aes-256-gcm', ...)` | `CWE-327-AES-ECB-JS` |
+| `Math.random()` in crypto context | `(crypto.getRandomValues(new Uint32Array(1))[0] / 4294967296)` | `CWE-330-MATH-RANDOM-JS` |
+| `algorithm: 'none'` (JWT) | `algorithm: 'ES256'` | `CWE-261-PLAINTEXT-JWT` |
+| `hashlib.md5(` / `hashlib.sha1(` (Python) | `hashlib.sha256(` | `CWE-327-MD5-PY` / `CWE-327-SHA1-PY` |
+| `MessageDigest.getInstance("MD5")` (Java) | `MessageDigest.getInstance("SHA-256")` | `CWE-327-MD5-JAVA` |
+| `tls.CurveP256` (Go) / `RsaPrivateKey` (Rust) | `tls.X25519MLKEM768` / `MlKem768` | `PQC-MIGRATE-TLS-CURVE-GO` / `PQC-MIGRATE-RSA-RS` |
 
 ---
 

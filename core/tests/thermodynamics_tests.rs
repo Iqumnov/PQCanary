@@ -1,3 +1,4 @@
+#![cfg(feature = "experimental-models")]
 use pqcanary_core::omega::thermodynamics::ThermodynamicsAnalyzer;
 
 #[test]

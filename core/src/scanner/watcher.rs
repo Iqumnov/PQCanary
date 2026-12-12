@@ -137,36 +137,7 @@ impl WorkspaceWatcher {
                 dirty.len(), new_findings.len(), resolved_count)
         };
 
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let epoch_days = secs / 86400;
-        let secs_of_day = secs % 86400;
-        let hh = secs_of_day / 3600;
-        let mm = (secs_of_day % 3600) / 60;
-        let ss = secs_of_day % 60;
-        let mut y = 1970u64;
-        let mut d = epoch_days;
-        #[allow(clippy::manual_is_multiple_of)]
-        let is_leap_year = |year: u64| -> bool { (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 };
-        loop {
-            let days_in_year = if is_leap_year(y) { 366 } else { 365 };
-            if d < days_in_year { break; }
-            d -= days_in_year;
-            y += 1;
-        }
-        let month_days = [31u64, if is_leap_year(y) { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-        let mut m = 1;
-        for (i, &mdays) in month_days.iter().enumerate() {
-            if d < mdays {
-                m = i + 1;
-                break;
-            }
-            d -= mdays;
-        }
-        let day = d + 1;
-        let ts_str = format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", y, m, day, hh, mm, ss);
+        let ts_str = crate::current_iso8601_utc();
 
         WatchCycleDeltaReport {
             cycle_timestamp_utc: ts_str,

@@ -11,7 +11,7 @@ inputs:
     required: false
     default: "."
   format:
-    description: "Report output format: sarif, json, markdown, html, csv, summary"
+    description: "Report output format: sarif, json, text, cbom, markdown, html, csv"
     required: false
     default: "sarif"
   output:
@@ -19,7 +19,7 @@ inputs:
     required: false
     default: "pqcanary-report.sarif"
   fail-on:
-    description: "Failure severity threshold: none, low, medium, high, critical"
+    description: "Failure severity threshold: none, info, low, medium, high, critical, new, or findings"
     required: false
     default: "high"
   baseline:
@@ -46,18 +46,23 @@ inputs:
 runs:
   using: "composite"
   steps:
+    - name: Set up Rust toolchain
+      uses: dtolnay/rust-toolchain@stable
+
     - name: Set up PQCanary CLI
       shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
       run: |
         echo "::group::Configuring PQCanary Scanner"
         if command -v pqcanary &> /dev/null; then
           echo "PQCanary is already installed on runner."
         else
           echo "Building native PQCanary binary from action repository..."
-          cargo install --path "${{ github.action_path }}/cli" --bin pqcanary --locked || cargo build --manifest-path "${{ github.action_path }}/Cargo.toml" --release --bin pqcanary
-          if [ -f "${{ github.action_path }}/target/release/pqcanary" ]; then
-            export PATH="${{ github.action_path }}/target/release:${PATH}"
-            echo "${{ github.action_path }}/target/release" >> "$GITHUB_PATH"
+          cargo install --path "${ACTION_PATH}/cli" --bin pqcanary --locked || cargo build --manifest-path "${ACTION_PATH}/Cargo.toml" --release --bin pqcanary --locked
+          if [ -f "${ACTION_PATH}/target/release/pqcanary" ] || [ -f "${ACTION_PATH}/target/release/pqcanary.exe" ]; then
+            export PATH="${ACTION_PATH}/target/release:${PATH}"
+            echo "${ACTION_PATH}/target/release" >> "$GITHUB_PATH"
           fi
         fi
         echo "::endgroup::"
@@ -82,8 +87,8 @@ runs:
           ARGS+=("--sync")
         fi
         echo "Running: pqcanary ${ARGS[*]}"
-        pqcanary "${ARGS[@]}"
-        EXIT_CODE=$?
+        EXIT_CODE=0
+        pqcanary "${ARGS[@]}" || EXIT_CODE=$?
         echo "::endgroup::"
         exit $EXIT_CODE
 

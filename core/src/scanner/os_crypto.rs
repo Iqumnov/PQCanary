@@ -4,6 +4,7 @@
 //! OpenSSL / LibreSSL engines, and system trust stores to evaluate whether the host environment
 //! possesses native Post-Quantum Cryptography (PQC) capabilities or remains bound to legacy classical cryptography.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::process::Command;
 use serde::{Serialize, Deserialize};
 
@@ -34,6 +35,27 @@ pub struct OsCryptoAuditor;
 impl OsCryptoAuditor {
     /// Perform a deep cryptographic inspection of the local host system environment.
     pub fn audit_host() -> HostCryptoAuditReport {
+        #[cfg(target_arch = "wasm32")]
+        {
+            HostCryptoAuditReport {
+                os_name: "wasm32".to_string(),
+                os_family: "browser".to_string(),
+                arch: "wasm32".to_string(),
+                openssl_detected: false,
+                openssl_version: None,
+                openssl_pqc_ready: false,
+                system_crypto_libraries: Vec::new(),
+                trust_store_path: None,
+                quantum_readiness_posture: "UNSUPPORTED_ON_WASM".to_string(),
+                recommendations: vec!["Run `pqcanary` native CLI on host Linux/macOS/Windows to inspect kernel /proc/crypto, TPM, and shared libraries.".to_string()],
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        Self::audit_host_native()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn audit_host_native() -> HostCryptoAuditReport {
         let os_family = std::env::consts::FAMILY.to_string();
         let os_name = std::env::consts::OS.to_string();
         let arch = std::env::consts::ARCH.to_string();
@@ -44,7 +66,7 @@ impl OsCryptoAuditor {
         // 1. Probe for OpenSSL binary and version
         let (openssl_detected, openssl_version, openssl_pqc_ready) = Self::probe_openssl(&mut libraries);
 
-        // 2. Probe platform-specific cryptographic system libraries
+        // 2. Probe platform-specific cryptographic system libraries & kernel interfaces
         Self::probe_platform_libraries(&os_name, &mut libraries);
 
         // 3. Locate system root trust store
@@ -54,7 +76,7 @@ impl OsCryptoAuditor {
         let posture = if openssl_pqc_ready {
             "QUANTUM_RESILIENT".to_string()
         } else if openssl_detected {
-            recommendations.push("Host OpenSSL does not support native NIST FIPS 203 ML-KEM or OQS provider. Install `oqs-provider` or upgrade to OpenSSL with PQC extensions.".to_string());
+            recommendations.push("Host OpenSSL does not support native NIST FIPS 203 ML-KEM or OQS provider. Upgrade to OpenSSL 3.5+ native PQC or install `oqs-provider`.".to_string());
             "TRANSITIONING".to_string()
         } else {
             recommendations.push("No standard OpenSSL runtime detected in PATH. Ensure TLS termination proxies support hybrid post-quantum key exchange.".to_string());
@@ -79,6 +101,7 @@ impl OsCryptoAuditor {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn probe_openssl(libraries: &mut Vec<SystemCryptoLibrary>) -> (bool, Option<String>, bool) {
         let output = Command::new("openssl")
             .arg("version")
@@ -89,33 +112,61 @@ impl OsCryptoAuditor {
                 let ver_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
                 let lower = ver_str.to_lowercase();
                 let mut is_pqc = lower.contains("oqs") || lower.contains("mlkem") || lower.contains("kyber") || lower.contains("pqc");
+                let mut pqc_caps = Vec::new();
 
+                if let Ok(kems) = Command::new("openssl").args(["list", "-kem-algorithms"]).output() {
+                    if kems.status.success() {
+                        let kem_txt = String::from_utf8_lossy(&kems.stdout).to_lowercase();
+                        if kem_txt.contains("ml-kem") || kem_txt.contains("mlkem") || kem_txt.contains("kyber") {
+                            is_pqc = true;
+                            pqc_caps.push("ML-KEM");
+                        }
+                    }
+                }
+                if let Ok(sigs) = Command::new("openssl").args(["list", "-signature-algorithms"]).output() {
+                    if sigs.status.success() {
+                        let sig_txt = String::from_utf8_lossy(&sigs.stdout).to_lowercase();
+                        if sig_txt.contains("ml-dsa") || sig_txt.contains("mldsa") {
+                            is_pqc = true;
+                            pqc_caps.push("ML-DSA");
+                        }
+                        if sig_txt.contains("slh-dsa") || sig_txt.contains("slhdsa") {
+                            is_pqc = true;
+                            pqc_caps.push("SLH-DSA");
+                        }
+                    }
+                }
                 if !is_pqc {
                     if let Ok(prov) = Command::new("openssl").args(["list", "-providers"]).output() {
                         if prov.status.success() {
                             let prov_txt = String::from_utf8_lossy(&prov.stdout).to_lowercase();
                             if prov_txt.contains("oqsprovider") || prov_txt.contains("oqs provider") {
                                 is_pqc = true;
-                            }
-                        }
-                    }
-                }
-                if !is_pqc {
-                    if let Ok(kems) = Command::new("openssl").args(["list", "-kem-algorithms"]).output() {
-                        if kems.status.success() {
-                            let kem_txt = String::from_utf8_lossy(&kems.stdout).to_lowercase();
-                            if kem_txt.contains("ml-kem") || kem_txt.contains("mlkem") || kem_txt.contains("kyber") {
-                                is_pqc = true;
+                                pqc_caps.push("oqsprovider");
                             }
                         }
                     }
                 }
 
+                let resolved_path = std::env::var("PATH")
+                    .ok()
+                    .and_then(|p| {
+                        p.split(':').map(|dir| std::path::Path::new(dir).join("openssl")).find(|cand| cand.is_file())
+                    })
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "PATH/openssl".to_string());
+
+                let details = if pqc_caps.is_empty() {
+                    ver_str.clone()
+                } else {
+                    format!("{} [PQC: {}]", ver_str, pqc_caps.join(", "))
+                };
+
                 libraries.push(SystemCryptoLibrary {
                     name: "OpenSSL CLI Runtime".to_string(),
-                    path: "PATH/openssl".to_string(),
+                    path: resolved_path,
                     detected: true,
-                    details: ver_str.clone(),
+                    details,
                 });
 
                 (true, Some(ver_str), is_pqc)
@@ -132,6 +183,7 @@ impl OsCryptoAuditor {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn probe_platform_libraries(os: &str, libraries: &mut Vec<SystemCryptoLibrary>) {
         if os == "windows" {
             let win_dir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_string());
@@ -160,34 +212,78 @@ impl OsCryptoAuditor {
                 details: "Windows Cryptographic Hardware and Software Key Storage Provider".to_string(),
             });
         } else {
-            let candidates = [
-                ("libcrypto.so", "/usr/lib/libcrypto.so"),
-                ("libssl.so", "/usr/lib/libssl.so"),
-                ("libgnutls.so", "/usr/lib/libgnutls.so"),
-                ("libsodium.so", "/usr/lib/libsodium.so"),
-                ("libgcrypt.so", "/usr/lib/libgcrypt.so"),
-                ("libnss3.so", "/usr/lib/libnss3.so"),
+            let lib_names = [
+                ("libcrypto.so", &["libcrypto.so.3", "libcrypto.so.1.1", "libcrypto.so"][..]),
+                ("libssl.so", &["libssl.so.3", "libssl.so.1.1", "libssl.so"]),
+                ("libgnutls.so", &["libgnutls.so.30", "libgnutls.so"]),
+                ("libsodium.so", &["libsodium.so.23", "libsodium.so.26", "libsodium.so"]),
+                ("libgcrypt.so", &["libgcrypt.so.20", "libgcrypt.so"]),
+                ("libnss3.so", &["libnss3.so"]),
+                ("oqsprovider.so", &["ossl-modules/oqsprovider.so", "oqsprovider.so"]),
+            ];
+            let search_dirs = [
+                "/usr/lib/x86_64-linux-gnu",
+                "/lib/x86_64-linux-gnu",
+                "/usr/lib/aarch64-linux-gnu",
+                "/lib/aarch64-linux-gnu",
+                "/usr/lib64",
+                "/lib64",
+                "/usr/lib",
+                "/lib",
             ];
 
-            for (name, path) in candidates {
-                let exists = std::path::Path::new(path).exists()
-                    || std::path::Path::new(&format!("{}.3", path)).exists()
-                    || std::path::Path::new(&format!("/usr/lib/x86_64-linux-gnu/{}", name)).exists()
-                    || std::path::Path::new(&format!("/lib/x86_64-linux-gnu/{}", name)).exists()
-                    || std::path::Path::new(&format!("/usr/lib/aarch64-linux-gnu/{}", name)).exists()
-                    || std::path::Path::new(&format!("/usr/lib64/{}", name)).exists()
-                    || std::path::Path::new(&format!("/lib64/{}", name)).exists();
-
+            for (name, aliases) in lib_names {
+                let mut found_path: Option<String> = None;
+                for dir in search_dirs {
+                    for alias in aliases {
+                        let cand = format!("{}/{}", dir, alias);
+                        if std::path::Path::new(&cand).exists() {
+                            found_path = Some(cand);
+                            break;
+                        }
+                    }
+                    if found_path.is_some() {
+                        break;
+                    }
+                }
                 libraries.push(SystemCryptoLibrary {
                     name: name.to_string(),
-                    path: path.to_string(),
-                    detected: exists,
-                    details: if exists { "Installed system shared library".to_string() } else { "Not found in standard paths".to_string() },
+                    path: found_path.clone().unwrap_or_else(|| format!("/usr/lib/{}", name)),
+                    detected: found_path.is_some(),
+                    details: if found_path.is_some() {
+                        "Installed system shared library".to_string()
+                    } else {
+                        "Not found in standard multiarch library paths".to_string()
+                    },
                 });
+            }
+
+            if let Ok(proc_crypto) = std::fs::read_to_string("/proc/crypto") {
+                let cipher_count = proc_crypto.lines().filter(|l| l.starts_with("name")).count();
+                libraries.push(SystemCryptoLibrary {
+                    name: "Linux Kernel Crypto API (/proc/crypto)".to_string(),
+                    path: "/proc/crypto".to_string(),
+                    detected: true,
+                    details: format!("{} kernel cipher/hash implementations registered", cipher_count),
+                });
+            }
+            for (dev_name, dev_path, desc) in [
+                ("Hardware RNG Device", "/dev/hwrng", "Physical kernel hardware entropy device"),
+                ("TPM 2.0 Resource Manager", "/dev/tpmrm0", "Hardware Trusted Platform Module 2.0 interface"),
+            ] {
+                if std::path::Path::new(dev_path).exists() {
+                    libraries.push(SystemCryptoLibrary {
+                        name: dev_name.to_string(),
+                        path: dev_path.to_string(),
+                        detected: true,
+                        details: desc.to_string(),
+                    });
+                }
             }
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn locate_system_trust_store(os: &str) -> Option<String> {
         if os == "windows" {
             Some("Windows CryptoAPI System Certificate Store (Cert:\\LocalMachine\\Root)".to_string())

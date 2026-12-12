@@ -37,14 +37,15 @@ makepkg -si
 
 The formula is located at [`homebrew/pqcanary.rb`](homebrew/pqcanary.rb).
 
-### Local Tap Testing:
+### Local Tap Testing (after release tarballs are published & checksummed):
 ```bash
-brew install --build-from-source packaging/homebrew/pqcanary.rb
+brew install ./pqcanary.rb
 pqcanary --version
 ```
+> Note: `packaging/homebrew/pqcanary.rb` is the release-pipeline template; GitHub Actions automatically emits a SHA-256-verified `pqcanary.rb` and `PKGBUILD` alongside `SHA256SUMS.txt` on every `v*` GitHub Release.
 
 ---
 
 > [!NOTE]
-> **Maintainer Checksum Verification:** Once release assets are published by GitHub Actions CI for tag `v0.1.1`, maintainers can update release archive SHA-256 digests in `PKGBUILD` via `updpkgsums`, in `homebrew/pqcanary.rb` via `shasum -a 256`, and in `void-linux/template` via `xgensum -f`.
+> **Maintainer Checksum Verification:** Once release assets are published by GitHub Actions CI for tag `v0.1.2`, maintainers can update release archive SHA-256 digests in `PKGBUILD` via `updpkgsums`, in `homebrew/pqcanary.rb` via `shasum -a 256`, and in `void-linux/template` via `xgensum -f`.
 

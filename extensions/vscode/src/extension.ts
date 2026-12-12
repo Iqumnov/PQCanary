@@ -17,20 +17,42 @@ interface CompiledRule {
   regex: RegExp;
 }
 
-const compiledRules: CompiledRule[] = BUILTIN_RULES.map(rule => {
-  let flags = 'g';
-  const stripped = rule.regex_pattern.replace(/\(\?([imsx-]+)\)/g, (_, spec: string) => {
-    const pos = spec.split('-')[0];
-    if (pos.includes('i') && !flags.includes('i')) flags += 'i';
-    if (pos.includes('m') && !flags.includes('m')) flags += 'm';
-    if (pos.includes('s') && !flags.includes('s')) flags += 's';
-    return '';
-  });
-  if (/\(\?[imsx-]+:/i.test(stripped)) {
+function validateHttpEndpoint(rawUrl: string, allowRemoteWarning = false): string | null {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    const isLoopback = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(parsed.hostname.toLowerCase());
+    if (allowRemoteWarning && !isLoopback && parsed.protocol !== 'https:') {
+      // Refuse unencrypted remote HTTP telemetry to prevent credential/finding leaks in transit
+      return null;
+    }
+    return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+  } catch {
     return null;
   }
+}
+
+const compiledRules: CompiledRule[] = BUILTIN_RULES.map(rule => {
+  const flagSet = new Set<string>(['g']);
+  let stripped = rule.regex_pattern.replace(/\(\?([imsx-]+)\)/g, (_, spec: string) => {
+    const pos = spec.split('-')[0];
+    if (pos.includes('i')) flagSet.add('i');
+    if (pos.includes('m')) flagSet.add('m');
+    if (pos.includes('s')) flagSet.add('s');
+    return '';
+  });
+  // Preserve scoped flag groups such as (?i:...) by hoisting enabled flags and converting to non-capturing group
+  stripped = stripped.replace(/\(\?([imsx-]+):/g, (_, spec: string) => {
+    const pos = spec.split('-')[0];
+    if (pos.includes('i')) flagSet.add('i');
+    if (pos.includes('m')) flagSet.add('m');
+    if (pos.includes('s')) flagSet.add('s');
+    return '(?:';
+  });
   try {
-    return { rule, regex: new RegExp(stripped, flags) };
+    return { rule, regex: new RegExp(stripped, Array.from(flagSet).join('')) };
   } catch {
     return null;
   }
@@ -89,16 +111,24 @@ export function activate(context: vscode.ExtensionContext) {
 
   context.subscriptions.push(
     vscode.workspace.onDidOpenTextDocument(doc => {
-      analyzeDocument(doc);
+      const cfg = vscode.workspace.getConfiguration('pqcanary');
+      if (cfg.get<boolean>('enableRealtime', true)) {
+        analyzeDocument(doc);
+      }
     })
   );
 
   context.subscriptions.push(
     vscode.workspace.onDidCloseTextDocument(doc => {
+      const uriStr = doc.uri.toString();
+      const pending = debounceTimers.get(uriStr);
+      if (pending) {
+        clearTimeout(pending);
+        debounceTimers.delete(uriStr);
+      }
       diagnosticCollection.delete(doc.uri);
-      findingsByUri.delete(doc.uri.toString());
+      findingsByUri.delete(uriStr);
       totalFindingsCount = Array.from(findingsByUri.values()).reduce((sum, n) => sum + n, 0);
-      debounceTimers.delete(doc.uri.toString());
     })
   );
 
@@ -163,8 +193,13 @@ export function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     vscode.commands.registerCommand('pqcanary.openWebDashboard', () => {
       const config = vscode.workspace.getConfiguration('pqcanary');
-      const serverUrl = config.get<string>('serverUrl', 'http://localhost:3000');
-      vscode.env.openExternal(vscode.Uri.parse(serverUrl));
+      const rawUrl = config.get<string>('serverUrl', 'http://localhost:3000');
+      const safeUrl = validateHttpEndpoint(rawUrl, false);
+      if (!safeUrl) {
+        vscode.window.showErrorMessage(`PQCanary: Invalid serverUrl '${rawUrl}'. Must be an http:// or https:// URL.`);
+        return;
+      }
+      vscode.env.openExternal(vscode.Uri.parse(safeUrl));
     })
   );
 
@@ -172,7 +207,12 @@ export function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     vscode.commands.registerCommand('pqcanary.meshStatus', async () => {
       const config = vscode.workspace.getConfiguration('pqcanary');
-      const meshUrl = config.get<string>('meshUrl', 'http://localhost:8080');
+      const rawMeshUrl = config.get<string>('meshUrl', 'http://localhost:8080');
+      const meshUrl = validateHttpEndpoint(rawMeshUrl, true);
+      if (!meshUrl) {
+        vscode.window.showErrorMessage(`PQCanary: Invalid meshUrl '${rawMeshUrl}'. Use http://localhost:<port> or https:// for remote endpoints.`);
+        return;
+      }
       try {
         const resp = await fetch(`${meshUrl}/mesh/summary`);
         if (resp.ok) {
@@ -237,16 +277,17 @@ function getNodeId(): string {
 
 async function updateMeshRegistration(contextPath?: string) {
   const config = vscode.workspace.getConfiguration('pqcanary');
-  if (!config.get<boolean>('enableMeshSync', true)) return;
+  if (!config.get<boolean>('enableMeshSync', false)) return;
 
-  const meshUrl = config.get<string>('meshUrl', 'http://localhost:8080');
+  const meshUrl = validateHttpEndpoint(config.get<string>('meshUrl', 'http://localhost:8080'), true);
+  if (!meshUrl) return;
   if (contextPath) activeDocumentPath = contextPath;
 
   const payload = {
     node_id: getNodeId(),
     medium: 'vscode',
     label: `VS Code Workstation (${vscode.workspace.name || 'IDE'})`,
-    version: '0.1.1',
+    version: '0.1.2',
     endpoint: `vscode://${getNodeId()}`,
     active_context: activeDocumentPath,
     findings_count: totalFindingsCount,
@@ -267,9 +308,10 @@ async function updateMeshRegistration(contextPath?: string) {
 
 async function broadcastMeshEvent(title: string, details: string, severity: string = 'INFO') {
   const config = vscode.workspace.getConfiguration('pqcanary');
-  if (!config.get<boolean>('enableMeshSync', true)) return;
+  if (!config.get<boolean>('enableMeshSync', false)) return;
 
-  const meshUrl = config.get<string>('meshUrl', 'http://localhost:8080');
+  const meshUrl = validateHttpEndpoint(config.get<string>('meshUrl', 'http://localhost:8080'), true);
+  if (!meshUrl) return;
   const payload = {
     source_node_id: getNodeId(),
     source_medium: 'vscode',
@@ -298,6 +340,10 @@ function initMeshSync() {
 }
 
 export function deactivate() {
+  for (const timer of debounceTimers.values()) {
+    clearTimeout(timer);
+  }
+  debounceTimers.clear();
   if (meshHeartbeatTimer) {
     clearInterval(meshHeartbeatTimer);
     meshHeartbeatTimer = null;
@@ -350,7 +396,7 @@ function analyzeDocument(document: vscode.TextDocument): number {
       if (lineSet && (lineSet.has('*') || lineSet.has(rule.id))) {
         continue;
       }
-      if ((lineTexts[startPos.line] || '').length > 4096) continue;
+      if ((lineTexts[startPos.line] || '').length > 65536) continue;
       const endPos = document.positionAt(match.index + match[0].length);
       const range = new vscode.Range(startPos, endPos);
 
@@ -422,7 +468,7 @@ class PqCanaryCodeActionProvider implements vscode.CodeActionProvider {
 
       const matchedText = document.getText(diagnostic.range);
 
-      // Helper: replace specific vulnerable token within matched expression if identifiable, else add TODO comment
+      // Helper: only replace tokens directly inside quoted literals or config files so code syntax is never broken
       const replaceTokenOrAnnotate = (
         title: string,
         tokenRe: RegExp,
@@ -433,17 +479,31 @@ class PqCanaryCodeActionProvider implements vscode.CodeActionProvider {
         action.edit = new vscode.WorkspaceEdit();
         action.diagnostics = [diagnostic];
         const m = tokenRe.exec(matchedText);
+        const lang = document.languageId;
+        const isConfigLang = ['yaml', 'toml', 'json', 'jsonc', 'ini', 'dotenv', 'properties', 'plaintext'].includes(lang);
+        let safeForDirectReplace = false;
+        let replaceRange: vscode.Range | null = null;
         if (m) {
           const offsetStart = document.offsetAt(diagnostic.range.start) + m.index;
-          const replaceRange = new vscode.Range(
-            document.positionAt(offsetStart),
-            document.positionAt(offsetStart + m[0].length)
-          );
+          const startP = document.positionAt(offsetStart);
+          const endP = document.positionAt(offsetStart + m[0].length);
+          const fullLine = document.lineAt(startP.line).text;
+          const charBefore = startP.character > 0 ? fullLine[startP.character - 1] : '';
+          const charAfter = endP.character < fullLine.length ? fullLine[endP.character] : '';
+          const isQuotedLiteral =
+            (charBefore === '"' && charAfter === '"') ||
+            (charBefore === '\'' && charAfter === '\'') ||
+            (charBefore === '`' && charAfter === '`');
+          if (isQuotedLiteral || isConfigLang) {
+            safeForDirectReplace = true;
+            replaceRange = new vscode.Range(startP, endP);
+          }
+        }
+        if (safeForDirectReplace && replaceRange) {
           action.edit.replace(document.uri, replaceRange, replacement);
           action.command = { command: 'pqcanary.onPatchApplied', title: 'Remediation Applied', arguments: [replacement, document.uri.fsPath] };
         } else {
-          const lang = document.languageId;
-          const commentPrefix = ['python', 'yaml', 'toml', 'shellscript', 'ini', 'dotenv', 'properties'].includes(lang) ? '#' : '//';
+          const commentPrefix = ['python', 'yaml', 'toml', 'shellscript', 'ini', 'dotenv', 'properties', 'ruby'].includes(lang) ? '#' : '//';
           const lineStart = new vscode.Position(diagnostic.range.start.line, 0);
           action.edit.insert(document.uri, lineStart, `${commentPrefix} TODO(PQCanary): ${fallbackComment}\n`);
         }

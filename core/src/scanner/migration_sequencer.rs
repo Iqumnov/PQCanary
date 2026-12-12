@@ -59,7 +59,7 @@ impl MigrationSequencer {
             layer: "RootPKI".to_string(),
             priority: cert_priority.to_string(),
             target_assets: vec!["Internal Root CA", "Public WebPKI Trust Anchors"].into_iter().map(String::from).collect(),
-            recommended_pqc_target: "ML-DSA-87 (NIST FIPS 204) or Dual-Key Composite (RFC 9758)".to_string(),
+            recommended_pqc_target: "ML-DSA-87 (NIST FIPS 204) or Dual-Key Composite (RFC 10073)".to_string(),
             regulatory_deadline: "CNSA 2.0 Phase 1 (2025-2026)".to_string(),
             estimated_duration_months: 6,
             depends_on: Vec::new(),
@@ -101,7 +101,7 @@ impl MigrationSequencer {
             estimated_duration_months: 5,
             depends_on: vec!["TASK-001".to_string()],
             migration_steps: vec![
-                "Update OpenSSL 3.0 or BoringSSL reverse proxy runtimes with oqs-provider.".to_string(),
+                "Upgrade TLS reverse proxies to OpenSSL 3.5+/3.6+ (native PQC) or BoringSSL.".to_string(),
                 "Enable X25519MLKEM768 in cipher suite configuration.".to_string(),
                 "Enable RFC 8879 certificate compression to mitigate MTU packet fragmentation.".to_string(),
             ],
@@ -206,13 +206,31 @@ impl MigrationSequencer {
 
         let total_months: u32 = tasks.iter().map(|t| t.estimated_duration_months).sum();
 
+        let generated_at = {
+            let (year, m, d, _, _, _) = crate::unix_secs_to_utc_ymdhms(crate::current_unix_secs());
+            let quarter = (m - 1) / 3 + 1;
+            format!("{}-Q{} ({:04}-{:02}-{:02}Z)", year, quarter, year, m, d)
+        };
+
+        let has_actionable = findings.iter().any(|f| {
+            f.quantum_risk.as_deref() == Some("VULNERABLE")
+                || matches!(f.severity.as_str(), "CRITICAL" | "HIGH" | "MEDIUM")
+        });
+        let compliance_verdict = if findings.is_empty() {
+            "NO_FINDINGS_SUPPLIED".to_string()
+        } else if !has_actionable {
+            "COMPLIANT_NO_VULNERABLE_ASSETS".to_string()
+        } else {
+            "MIGRATION_SEQUENCE_READY".to_string()
+        };
+
         MigrationRoadmap {
             project_name: project_name.to_string(),
-            generated_at: "2026-Q4".to_string(),
+            generated_at,
             total_tasks: tasks.len(),
             estimated_total_duration_months: total_months,
-            regulatory_framework: "US CNSA 2.0 / OMB M-23-02 / NIST SP 800-227".to_string(),
-            compliance_verdict: "MIGRATION_SEQUENCE_READY".to_string(),
+            regulatory_framework: "US CNSA 2.0 / OMB M-23-02 / NIST IR 8547 / NIST SP 800-227".to_string(),
+            compliance_verdict,
             phases,
             tasks,
         }

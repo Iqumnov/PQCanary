@@ -127,7 +127,7 @@ function convertToVimRegex(raw) {
       i += 2;
       continue;
     }
-    if (!inCharClass && (ch === '=' || ch === '@' || ch === '~' || ch === '&' || ch === '%')) {
+    if (!inCharClass && (ch === '<' || ch === '>' || ch === '=' || ch === '@' || ch === '~' || ch === '&' || ch === '%')) {
       out += '\\' + ch;
       continue;
     }

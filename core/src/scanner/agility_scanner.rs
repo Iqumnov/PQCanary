@@ -1,6 +1,6 @@
 //! Cryptographic Agility Score (CAS) & Abstraction Auditor
 //!
-//! Evaluates codebases against NIST SP 800-227 Cryptographic Agility guidelines:
+//! Evaluates codebases against NIST CSWP 39 Cryptographic Agility guidelines:
 //! detects tightly-coupled hardcoded algorithm strings vs decoupled factory, provider,
 //! and configuration-driven cryptographic abstractions.
 
@@ -126,7 +126,7 @@ impl AgilityScanner {
     /// Formats report as clean Markdown
     pub fn format_markdown(rep: &AgilityReport) -> String {
         let mut out = String::new();
-        out.push_str("# NIST SP 800-227 Cryptographic Agility Audit\n\n");
+        out.push_str("# NIST CSWP 39 Cryptographic Agility Audit\n\n");
         out.push_str(&format!("- **Cryptographic Agility Score (CAS)**: `{:.1}/100` ({})\n", rep.agility_score, rep.agility_level));
         out.push_str(&format!("- **Total Crypto Calls Scanned**: `{}`\n", rep.total_cryptographic_invocations));
         out.push_str(&format!("- **Agile Abstractions**: `{}` | **Hardcoded Invocations**: `{}`\n\n", rep.agile_abstractions, rep.hardcoded_calls));

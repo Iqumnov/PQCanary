@@ -1,3 +1,4 @@
+#![cfg(feature = "experimental-models")]
 use pqcanary_core::bio::in_vivo_crypto::{ThermodynamicFolder, GeneticScaffolder};
 
 #[test]

@@ -39,7 +39,7 @@ export function generateFullAuditJson(bundle: FullAuditReportBundle): string {
   const report = {
     $schema: 'https://raw.githubusercontent.com/Iqumnov/PQCanary/main/schema/audit-report-v1.json',
     format: 'pqcanary-audit-report',
-    version: '0.1.1',
+    version: '0.1.2',
     generator: 'PQCanary Enterprise Post-Quantum Cryptographic Security Platform',
     target: bundle.target || 'Source Workspace',
     timestamp: bundle.timestamp || new Date().toUTCString(),
@@ -253,12 +253,26 @@ export function generateInteractiveHtmlReport(
 ): string {
   const safeTarget = escapeHtml(target || 'Source Snippet / Workspace');
   const safeTimestamp = escapeHtml(timestamp || new Date().toUTCString());
-  const safeGradeColor = /^[#a-zA-Z0-9(),. -]+$/.test(grade?.color || '') ? grade.color : '#f59e0b';
+  const safeGradeColor = /^#[0-9a-fA-F]{6}$/.test((grade?.color || '').trim()) ? grade.color.trim() : '#f59e0b';
   const safeGrade = escapeHtml(grade?.grade || 'C');
   const criticalCount = findings.filter(f => f.severity.toUpperCase() === 'CRITICAL').length;
   const highCount = findings.filter(f => f.severity.toUpperCase() === 'HIGH').length;
   const mediumCount = findings.filter(f => f.severity.toUpperCase() === 'MEDIUM').length;
   const lowCount = findings.filter(f => f.severity.toUpperCase() === 'LOW').length;
+  const complianceSubtitle =
+    criticalCount > 0
+      ? `NON-COMPLIANT: ${criticalCount} critical quantum/classical exposure(s) require immediate remediation`
+      : highCount > 0
+        ? `REMEDIATION REQUIRED: ${highCount} high-severity cryptographic finding(s) detected`
+        : mediumCount > 0
+          ? `PARTIAL READINESS: ${mediumCount} medium-severity cryptographic finding(s) detected`
+          : findings.length > 0
+            ? `ADVISORY: ${findings.length} low/informational cryptographic observation(s)`
+            : 'NIST FIPS 203 (ML-KEM) & FIPS 204 (ML-DSA) Baseline Check Clean (Zero Findings)';
+  const safeBadgeClass = (sev: string) => {
+    const up = String(sev || 'INFO').toUpperCase();
+    return ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO', 'CLEAN'].includes(up) ? up : 'INFO';
+  };
 
   const fullBundle: FullAuditReportBundle = {
     target,
@@ -280,9 +294,6 @@ export function generateInteractiveHtmlReport(
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>PQCanary Security Audit Report — ${safeTarget}</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Space+Grotesk:wght@400;500;600&family=Syne:wght@400;600;700&display=swap" rel="stylesheet">
   <style>
     :root {
       --bg: #0a0a0a;
@@ -405,12 +416,12 @@ ${embeddedJson}
         <div class="grade-badge">${safeGrade}</div>
         <div class="verdict-info">
           <h2>${escapeHtml(grade.status)}</h2>
-          <span>NIST FIPS 203 (ML-KEM) & FIPS 204 (ML-DSA) Post-Quantum Compliance Verified</span>
+          <span>${escapeHtml(complianceSubtitle)}</span>
         </div>
       </div>
       <div class="stats-bar">
         <div class="stat-pill">Diagnostics: <strong>${findings.length}</strong></div>
-        ${bundle?.runtimeProcessReport ? `<div class="stat-pill">Processes: <strong>${bundle.runtimeProcessReport.total_processes_inspected}</strong></div>` : ''}
+        ${bundle?.runtimeProcessReport ? `<div class="stat-pill">Processes: <strong>${escapeHtml(String(Number(bundle.runtimeProcessReport.total_processes_inspected) || 0))}</strong></div>` : ''}
         <div class="stat-pill" style="color: #ef4444;">Critical: <strong>${criticalCount}</strong></div>
         <div class="stat-pill" style="color: #f97316;">High: <strong>${highCount}</strong></div>
         <div class="stat-pill" style="color: #f59e0b;">Medium: <strong>${mediumCount}</strong></div>
@@ -439,7 +450,7 @@ ${embeddedJson}
     ` : ''}
 
     ${bundle?.runtimeProcessReport ? `
-    <h2 class="section-title">Runtime Process Memory & Dynamic Library Auditor (${bundle.runtimeProcessReport.total_processes_inspected} Inspected)</h2>
+    <h2 class="section-title">Runtime Process Memory & Dynamic Library Auditor (${escapeHtml(String(Number(bundle.runtimeProcessReport.total_processes_inspected) || 0))} Inspected)</h2>
     <div class="finding-card">
       <div style="margin-bottom: 1rem; font-size: 0.85rem; color: var(--text-muted);">
         System Runtime Posture: <strong>${escapeHtml(bundle.runtimeProcessReport.system_runtime_posture)}</strong>
@@ -450,15 +461,18 @@ ${embeddedJson}
             <tr><th>PID</th><th>Process</th><th>Posture</th><th>Loaded Modules</th><th>Recommendation</th></tr>
           </thead>
           <tbody>
-            ${bundle.runtimeProcessReport.processes.slice(0, 30).map(p => `
+            ${(Array.isArray(bundle.runtimeProcessReport.processes) ? bundle.runtimeProcessReport.processes : []).slice(0, 30).map(p => {
+              const posture = String(p?.runtime_posture ?? 'UNKNOWN');
+              const mods = Array.isArray(p?.loaded_crypto_modules) ? p.loaded_crypto_modules.join(', ') : '';
+              return `
               <tr>
-                <td><code>${p.pid}</code></td>
-                <td><strong>${escapeHtml(p.name)}</strong></td>
-                <td><span class="badge badge-${p.runtime_posture.includes('VULNERABLE') ? 'CRITICAL' : (p.runtime_posture === 'TRANSITIONING' ? 'MEDIUM' : 'LOW')}">${escapeHtml(p.runtime_posture)}</span></td>
-                <td><code>${escapeHtml(p.loaded_crypto_modules.join(', '))}</code></td>
-                <td>${escapeHtml(p.recommendation)}</td>
-              </tr>
-            `).join('')}
+                <td><code>${escapeHtml(String(p?.pid ?? ''))}</code></td>
+                <td><strong>${escapeHtml(p?.name)}</strong></td>
+                <td><span class="badge badge-${posture.includes('VULNERABLE') ? 'CRITICAL' : (posture === 'TRANSITIONING' ? 'MEDIUM' : 'LOW')}">${escapeHtml(posture)}</span></td>
+                <td><code>${escapeHtml(mods)}</code></td>
+                <td>${escapeHtml(p?.recommendation)}</td>
+              </tr>`;
+            }).join('')}
           </tbody>
         </table>
       </div>
@@ -471,8 +485,8 @@ ${embeddedJson}
       ${findings.map((f, i) => `
         <div class="finding-card">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
-            <span class="badge badge-${escapeHtml(f.severity.toUpperCase())}">${escapeHtml(f.severity)}</span>
-            <span style="font-family: monospace; font-size: 0.8rem; color: var(--text-muted);">${escapeHtml(f.file_path)}:${f.line_number}</span>
+            <span class="badge badge-${safeBadgeClass(f.severity)}">${escapeHtml(f.severity)}</span>
+            <span style="font-family: monospace; font-size: 0.8rem; color: var(--text-muted);">${escapeHtml(f.file_path)}:${escapeHtml(String(Number(f.line_number) || 0))}</span>
           </div>
           <div style="font-size: 1rem; font-weight: 500; color: #fff; margin-bottom: 0.4rem;">${escapeHtml(f.vulnerability_class)}</div>
           <div style="font-size: 0.85rem; color: #d6d3d1; font-weight: 300; margin-bottom: 0.75rem; line-height: 1.5;">${escapeHtml(f.description)}</div>
@@ -489,8 +503,8 @@ ${embeddedJson}
 </html>`;
 }
 
-function escapeHtml(str: string): string {
-  return str
+function escapeHtml(str: unknown): string {
+  return String(str ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')

@@ -225,10 +225,14 @@ impl ThermodynamicFolder {
     }
 
     /// Compute ΔH and ΔS for a duplex using SantaLucia (1998) unified nearest-neighbor model
-    /// including terminal A·T vs G·C initiation penalties.
-    fn compute_duplex_thermodynamics(&self, seq: &str) -> (f64, f64) {
+    /// including terminal A·T vs G·C initiation penalties, self-complementary symmetry (-1.4 cal/mol·K),
+    /// and monovalent salt correction (+0.368 * (N - 1) * ln([Na+])) at `[Na+] = na_conc_m` (M).
+    fn compute_duplex_thermodynamics_salt(&self, seq: &str, na_conc_m: f64) -> (f64, f64, bool) {
         let upper = seq.to_uppercase();
         let bytes = upper.as_bytes();
+        if bytes.len() < 2 {
+            return (0.0, 0.0, false);
+        }
         let mut dh = 0.0;
         let mut ds = 0.0;
 
@@ -250,12 +254,10 @@ impl ThermodynamicFolder {
 
         for i in 0..bytes.len().saturating_sub(1) {
             let doublet = std::str::from_utf8(&bytes[i..i+2]).unwrap_or("NN");
-            // Try the doublet directly, then its complement reverse
             if let Some(params) = self.nn_params.get(doublet) {
                 dh += params.dh;
                 ds += params.ds;
             } else {
-                // Complement: Watson-Crick symmetry
                 let comp: String = doublet.chars().rev().map(|c| match c {
                     'A' => 'T', 'T' => 'A', 'C' => 'G', 'G' => 'C', _ => 'N'
                 }).collect();
@@ -266,27 +268,42 @@ impl ThermodynamicFolder {
             }
         }
 
-        (dh, ds)
+        let is_self_complementary = upper == complement(&upper);
+        if is_self_complementary {
+            ds -= 1.4; // SantaLucia (1998) Table 2 symmetry correction
+        }
+
+        // SantaLucia (1998) monovalent cation correction: ΔS([Na+]) = ΔS(1M) + 0.368 * (N - 1) * ln([Na+])
+        let safe_na = if na_conc_m.is_finite() && na_conc_m > 0.0 { na_conc_m } else { 0.05 };
+        ds += 0.368 * ((bytes.len() - 1) as f64) * safe_na.ln();
+
+        (dh, ds, is_self_complementary)
     }
 
-    /// Compute the melting temperature (Tm) in Celsius at a strand concentration of 50 nM.
-    /// Formula: Tm = ΔH° / (ΔS° + R * ln(Ct/4)) - 273.15
-    /// where Ct = total strand concentration (50 nM = 50e-9 mol/L)
-    pub fn compute_melting_temperature(&self, seq: &str) -> f64 {
+    /// Compute the melting temperature (Tm) in Celsius at 50 nM strand concentration and `[Na+] = na_conc_m` (M).
+    /// Formula: Tm = ΔH° / (ΔS°([Na+]) + R * ln(Ct / x)) - 273.15 (x = 1 if self-complementary, else 4).
+    pub fn compute_melting_temperature_with_salt(&self, seq: &str, na_conc_m: f64) -> f64 {
         if seq.len() < 2 { return 0.0; }
-        let (dh, ds) = self.compute_duplex_thermodynamics(seq);
+        let (dh, ds, is_self_comp) = self.compute_duplex_thermodynamics_salt(seq, na_conc_m);
         let ct: f64 = 50e-9; // 50 nM
-        let denom = ds + R_GAS * (ct / 4.0).ln();
+        let eff_ct = if is_self_comp { ct } else { ct / 4.0 };
+        let denom = ds + R_GAS * eff_ct.ln();
         if !denom.is_finite() || denom.abs() < 1e-12 { return 0.0; }
         let tm_kelvin = (dh * 1000.0) / denom;
         let tm = tm_kelvin - 273.15;
         if tm.is_nan() { 0.0 } else { tm }
     }
 
-    /// Compute ΔG° at 37°C (standard biological temperature).
+    /// Compute the melting temperature (Tm) in Celsius at standard physiological PCR buffer (50 mM Na+, 50 nM strand).
+    pub fn compute_melting_temperature(&self, seq: &str) -> f64 {
+        self.compute_melting_temperature_with_salt(seq, 0.05)
+    }
+
+    /// Compute ΔG° at 37°C (standard biological temperature, 50 mM Na+).
     /// ΔG° = ΔH° - T*ΔS°  (T in Kelvin, ΔS° in cal/mol/K → divide by 1000 to get kcal/mol)
     pub fn compute_delta_g_37c(&self, seq: &str) -> f64 {
-        let (dh, ds) = self.compute_duplex_thermodynamics(seq);
+        if seq.len() < 2 { return 0.0; }
+        let (dh, ds, _) = self.compute_duplex_thermodynamics_salt(seq, 0.05);
         let t = 310.15; // 37°C in Kelvin
         dh - (t * ds / 1000.0) // Convert ΔS from cal to kcal
     }
@@ -367,7 +384,7 @@ impl ThermodynamicFolder {
 
     /// Full thermodynamic analysis of a DNA sequence.
     pub fn analyze(&self, sequence: &str) -> FoldingResult {
-        let (dh, ds) = self.compute_duplex_thermodynamics(sequence);
+        let (dh, ds, _) = self.compute_duplex_thermodynamics_salt(sequence, 0.05);
         let tm = self.compute_melting_temperature(sequence);
         let dg = self.compute_delta_g_37c(sequence);
         let (has_hairpin, max_stem) = self.predict_hairpin(sequence);
@@ -380,7 +397,8 @@ impl ThermodynamicFolder {
         // - ΔG at 37°C must be < -1.0 kcal/mol for the primer to be active
         let is_synthesizable = (0.40..=0.65).contains(&gc)
             && max_stem < 6
-            && tm > 50.0;
+            && tm > 50.0
+            && dg < -1.0;
 
         FoldingResult {
             sequence: sequence.to_string(),
@@ -439,11 +457,36 @@ impl ToxicityPredictor {
             risk_factors.push(format!("Hairpin stem {}bp ≥8bp will block ribosome access to RBS", folding.max_hairpin_stem_length));
         }
 
-        // Rule 4: Sequence contains internal promoter-like signals (sigma70 -10/-35 elements)
-        // A rough proxy: very high thermodynamic stability (ΔG < -30 kcal/mol) suggests cryptic promoters
-        if folding.delta_g_37c < -30.0 {
+        // Rule 4: Cryptic E. coli sigma70 internal promoter motif scan (-35 box spaced 15-19 bp from -10 Pribnow box)
+        // Counts internal cryptic promoters beyond expected construct-level promoters (> 3 distinct hits)
+        let upper_seq = folding.sequence.to_ascii_uppercase();
+        let bytes = upper_seq.as_bytes();
+        let mut cryptic_sigma70_hits = 0usize;
+        if bytes.len() >= 27 {
+            for i in 0..=bytes.len().saturating_sub(27) {
+                let box35 = &bytes[i..i + 6];
+                let match35 = box35.iter().zip(b"TTGACA".iter()).filter(|(a, b)| a == b).count();
+                if match35 >= 5 {
+                    for spacer in 15..=19 {
+                        let start10 = i + 6 + spacer;
+                        if start10 + 6 <= bytes.len() {
+                            let box10 = &bytes[start10..start10 + 6];
+                            let match10 = box10.iter().zip(b"TATAAT".iter()).filter(|(a, b)| a == b).count();
+                            if match10 >= 5 {
+                                cryptic_sigma70_hits += 1;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if cryptic_sigma70_hits > 3 {
             score += 0.15;
-            risk_factors.push(format!("ΔG₃₇ = {:.1} kcal/mol < -30 suggests cryptic sigma70 binding sites", folding.delta_g_37c));
+            risk_factors.push(format!(
+                "Detected {} cryptic sigma70 (-35/-10) promoter-like motifs causing transcriptional interference",
+                cryptic_sigma70_hits
+            ));
         }
 
         let is_toxic = score >= 0.5;
@@ -520,44 +563,48 @@ impl GeneticScaffolder {
             leakage: 0.0,
         };
 
-        // Select parts from database with fallback guarantee
+        // Select parts from database with fallback guarantee (includes both pTet AND pR for dual repression)
         let promoter_a = self.find_part("BBa_J23100").unwrap_or(&FALLBACK_PART);
         let promoter_b = self.find_part("BBa_J23106").unwrap_or(&FALLBACK_PART);
         let rbs_strong = self.find_part("BBa_B0034").unwrap_or(&FALLBACK_PART);
         let terminator = self.find_part("BBa_B0010").unwrap_or(&FALLBACK_PART);
-        let output_promoter = self.find_promoter_repressed_by("TetR").unwrap_or(&FALLBACK_PART); // pTet
+        let output_ptet = self.find_promoter_repressed_by("TetR").unwrap_or(&FALLBACK_PART); // pTet (BBa_R0040)
+        let output_pr = self.find_promoter_repressed_by("cI").unwrap_or(&FALLBACK_PART); // pR (BBa_R0051)
         let reporter = self.find_part("BBa_E0040").unwrap_or(&FALLBACK_PART); // GFP
 
         let gfp_slice_len = std::cmp::min(60, reporter.sequence.len());
         let gfp_start = &reporter.sequence[..gfp_slice_len];
 
-        // Simplified NAND device sequence (Promoter-A → TetR CDS compressed representation)
-        // In production: include full TetR and cI CDS from a characterized part database.
-        // Here we use the characterized promoter and RBS sequences from the real iGEM registry.
+        // Dual-repression NAND construct:
+        //   pA -> TetR N-terminal in-frame CDS (60 bp, ATG..TAA, div by 3) -> Term
+        //   pB -> lambda cI N-terminal in-frame CDS (60 bp, ATG..TAA, div by 3) -> Term
+        //   pTet + pR tandem output promoters -> RBS -> GFP reporter
         let full_sequence = format!(
-            "{spacer}{pA}{rbs}{tet_placeholder}{term}{spacer2}{pB}{rbs2}{ci_placeholder}{term2}{spacer3}{pout}{rbs3}{gfp_start}",
-            spacer  = "AAAA",
+            "{spacer}{pA}{rbs}{tet_cds}{term}{spacer2}{pB}{rbs2}{ci_cds}{term2}{spacer3}{ptet}{pr}{rbs3}{gfp_start}",
+            spacer  = "AACT",
             pA      = promoter_a.sequence,
             rbs     = rbs_strong.sequence,
-            // Shortened TetR CDS (full is 657bp — represented here by first 60bp for synthesis planning)
-            tet_placeholder = "ATGAAACCCGGGTTTTTTCTCCCTTTTTTTTTTTTTTTTTCCCTTTTTTTTTTTTTTTTTT",
+            tet_cds = "ATGTCCAGATTAGATAAAAGTAAAGTGATTAACAGCGCATTAGAGCTGCTTAATGAGTAA",
             term    = terminator.sequence,
-            spacer2 = "AAAA",
+            spacer2 = "CGAT",
             pB      = promoter_b.sequence,
             rbs2    = rbs_strong.sequence,
-            ci_placeholder  = "ATGATGCAAAAACGTAAAAGCAGCAAAGCAAAAGCAGCAGCAGCAAAAGCAGCAGCAGCAA",
+            ci_cds  = "ATGAGCACAAAAAAGAAACCATTAACACAAGAGCAGCTTGAGGACGCACGTCGCCTTTAA",
             term2   = terminator.sequence,
-            spacer3 = "AAAA",
-            pout    = output_promoter.sequence,
+            spacer3 = "GTCA",
+            ptet    = output_ptet.sequence,
+            pr      = output_pr.sequence,
             rbs3    = rbs_strong.sequence,
-            gfp_start = gfp_start, // First up to 60bp of GFP CDS
+            gfp_start = gfp_start,
         );
 
-        self.build_gate("NAND", &full_sequence, output_promoter.expression_level, vec![
+        let exp = (output_ptet.expression_level + output_pr.expression_level) / 2.0;
+        self.build_gate("NAND", &full_sequence, exp, vec![
             promoter_a.id.to_string(),
             promoter_b.id.to_string(),
             rbs_strong.id.to_string(),
-            output_promoter.id.to_string(),
+            output_ptet.id.to_string(),
+            output_pr.id.to_string(),
             reporter.id.to_string(),
             terminator.id.to_string(),
         ])
@@ -621,7 +668,25 @@ impl GeneticScaffolder {
         parts: Vec<String>,
     ) -> CompiledLogicGate {
         let thermo = self.folder.analyze(sequence);
-        let toxicity = ToxicityPredictor::predict(&thermo, expression_level);
+        // Evaluate RBS blockage specifically over RBS ± 25 bp windows so intentional rho-independent
+        // terminator stem-loops (e.g. BBa_B0010) do not falsely penalize translation initiation.
+        let rbs_motif = "AAAGAGGAGAAA";
+        let mut rbs_max_stem = 0usize;
+        let mut search_from = 0usize;
+        while let Some(rel) = sequence[search_from..].find(rbs_motif) {
+            let pos = search_from + rel;
+            let win_start = pos.saturating_sub(25);
+            let win_end = (pos + rbs_motif.len() + 25).min(sequence.len());
+            let (_, stem) = self.folder.predict_hairpin(&sequence[win_start..win_end]);
+            rbs_max_stem = rbs_max_stem.max(stem);
+            search_from = pos + rbs_motif.len();
+        }
+        let mut tox_folding = thermo.clone();
+        if sequence.contains(rbs_motif) {
+            tox_folding.max_hairpin_stem_length = rbs_max_stem;
+            tox_folding.has_hairpin_risk = rbs_max_stem >= 4;
+        }
+        let toxicity = ToxicityPredictor::predict(&tox_folding, expression_level);
 
         let mut viability_notes = Vec::new();
         let mut is_viable = true;

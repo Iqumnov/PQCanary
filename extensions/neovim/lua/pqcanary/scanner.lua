@@ -112,7 +112,7 @@ function M.scan_lines(bufnr, lines, min_severity)
   end
 
   for line_idx, line in ipairs(lines) do
-    if #line > 0 and #line < 4096 then -- Skip excessively long minified lines for performance
+    if #line > 0 and #line < 65536 then -- Skip excessively long minified lines for performance
       for _, item in ipairs(compiled) do
         local rule = item.rule
         local sev_upper = string.upper(rule.severity or "MEDIUM")
@@ -123,6 +123,8 @@ function M.scan_lines(bufnr, lines, min_severity)
           or sev_upper == "MEDIUM"
         if is_actionable and sev_rank >= min_rank and not is_suppressed(line_idx, rule.id) then
           local regex = item.regex
+          local is_start_anchored = type(rule.vim_pattern) == "string"
+            and (rule.vim_pattern:match("^\\v%^") ~= nil or rule.vim_pattern:match("^\\c\\v%^") ~= nil or rule.vim_pattern:match("^%^") ~= nil)
 
           local s, e = regex:match_str(line)
           while s and e do
@@ -163,8 +165,8 @@ function M.scan_lines(bufnr, lines, min_severity)
               },
             })
 
-            -- Check for next match on the same line if end_col progressed
-            if end_col > start_col then
+            -- Check for next match on the same line if end_col progressed and pattern is not ^-anchored
+            if not is_start_anchored and end_col > start_col then
               local rest_line = string.sub(line, end_col + 1)
               local next_s, next_e = regex:match_str(rest_line)
               if next_s and next_e then
@@ -225,12 +227,15 @@ function M.scan_with_cli(bufnr, file_path, callback, min_severity)
       end
       if (exit_code == 0 or exit_code == 1) and #output > 0 then
         local raw_json = table.concat(output, "\n")
-        local ok, parsed = pcall(vim.fn.json_decode, raw_json)
-        local list = ok and parsed and (parsed.findings or parsed) or nil
-        if type(list) == "table" then
+        local json_start = raw_json:find("[%[{]")
+        local clean_json = json_start and raw_json:sub(json_start) or raw_json
+        local ok, parsed = pcall(vim.fn.json_decode, clean_json)
+        local list = ok and type(parsed) == "table" and (parsed.findings or parsed) or nil
+        if type(list) == "table" and (exit_code == 0 or #list > 0) then
           local diagnostics = {}
           local penalty = 0
           local counts = { CRITICAL = 0, HIGH = 0, MEDIUM = 0, LOW = 0, INFO = 0 }
+          local buf_lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
           for _, finding in ipairs(list) do
             if type(finding) == "table" and (finding.severity or finding.vulnerability_class or finding.rule_id) then
               local sev = string.upper(finding.severity or "MEDIUM")
@@ -245,23 +250,38 @@ function M.scan_with_cli(bufnr, file_path, callback, min_severity)
                 penalty = penalty + (SEVERITY_SCORES[sev] or 0)
                 local lnum = math.max(0, (finding.line_number or finding.line or 1) - 1)
                 local col = math.max(0, (finding.column_number or finding.column or 1) - 1)
+                local line_str = buf_lines[lnum + 1] or ""
+                local token_match = string.match(string.sub(line_str, col + 1), "^([A-Za-z0-9_%-]+)")
+                local end_col = token_match and (col + #token_match) or math.min(#line_str, col + 10)
+                local matched_text = string.sub(line_str, col + 1, end_col)
                 local title = finding.vulnerability_class or finding.rule_name or "Vulnerability"
+                local rem = finding.remediation or "Upgrade to Post-Quantum Standard (FIPS 203/204/205)"
                 table.insert(diagnostics, {
                   bufnr = bufnr,
                   lnum = lnum,
                   end_lnum = lnum,
                   col = col,
-                  end_col = col + 10,
+                  end_col = end_col,
                   severity = SEVERITY_MAP[sev] or vim.diagnostic.severity.WARN,
                   message = string.format(
                     "[%s] %s: %s\nRemediation: %s",
                     finding.rule_id or "PQCANARY",
                     title,
                     finding.description or "",
-                    finding.remediation or "Upgrade to Post-Quantum Standard (FIPS 203/204/205)"
+                    rem
                   ),
                   source = "PQCanary CLI",
                   code = finding.rule_id,
+                  user_data = {
+                    rule = {
+                      id = finding.rule_id or "PQCANARY",
+                      name = title,
+                      remediation = rem,
+                    },
+                    matched_text = matched_text,
+                    remediation = rem,
+                    quantum_risk = finding.quantum_risk or "Vulnerable",
+                  },
                 })
               end
             end

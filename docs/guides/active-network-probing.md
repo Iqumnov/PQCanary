@@ -28,12 +28,11 @@ PQCanary                                                          Remote Server
    | <--- TCP SYN-ACK ------------------------------------------------- |
    |                                                                    |
    | --- TLS 1.3 ClientHello -----------------------------------------> |
-   |     Supported Groups:                                              |
-   |       0x11ec (X25519MLKEM768 - NIST FIPS 203)                      |
-   |       0x6399 (X25519Kyber768 - Draft Hybrid)                       |
-   |       0x001d (X25519 - Classical ECDH)                            |
-   |       0x0017 (secp256r1 - Classical NIST P-256)                    |
-   |     Key Share: X25519MLKEM768 + X25519                             |
+   |     Supported Groups (11 offered):                                 |
+   |       0x11ec (X25519MLKEM768), 0x11eb (SecP256r1MLKEM768),         |
+   |       0x11ed (SecP384r1MLKEM1024), 0x0201/0x0202/0x0200 (ML-KEM),  |
+   |       0x6399/0x639a (Kyber768 Drafts), 0x001d/0x0017/0x0018        |
+   |     Key Share: X25519MLKEM768 (1216B) + X25519 (32B)               |
    |                                                                    |
    | <--- TLS 1.3 ServerHello ----------------------------------------- |
    |     Selected Group: 0x11ec (X25519MLKEM768)                        |
@@ -61,7 +60,7 @@ pqcanary probe-ssh github.com:22
 
 ### 2.2. SSH Protocol Exchange
 
-1. **Identification Exchange**: PQCanary opens a TCP connection to port 22 and transmits `SSH-2.0-PQCanary_0.1.1`.
+1. **Identification Exchange**: PQCanary opens a TCP connection to port 22 and transmits `SSH-2.0-PQCanary_0.1.2`.
 2. **KEXINIT Exchange**: Transmits a binary `SSH_MSG_KEXINIT` payload and parses the server's algorithm list.
 3. **Algorithm Inspection**:
    - Evaluates whether the server supports post-quantum hybrid key exchange:
@@ -77,5 +76,5 @@ pqcanary probe-ssh github.com:22
 
 When invoking `pqcanary probe` or `pqcanary probe-ssh` in multi-tenant environments or automated CI runners, PQCanary automatically enforces SSRF protections:
 - **Cloud Metadata Prohibition**: Unconditionally blocks requests targeting `169.254.169.254`, `fd00:ec2::254`, and cloud metadata endpoints.
-- **Strict Network Isolation**: When `PQCANARY_STRICT_NETWORK=1` is set, requests targeting RFC 1918 private subnets (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) or loopback (`127.0.0.1`, `localhost`) are rejected.
+- **Strict Network Isolation (`PQCANARY_STRICT_NETWORK`, enabled by default)**: Requests targeting RFC 1918 private subnets (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) or loopback (`127.0.0.1`, `localhost`) are rejected by default. Set `PQCANARY_STRICT_NETWORK=0` only when intentionally probing internal LAN hosts (cloud metadata endpoints remain unconditionally blocked).
 - **DNS Rebinding Prevention**: Validates resolved IP addresses before establishing TCP sockets.

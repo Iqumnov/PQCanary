@@ -74,13 +74,17 @@ impl HtmlReporter {
             .replace('\n', "\\n")
             .replace('\r', "\\r")
             .replace('<', "\\x3c")
-            .replace('>', "\\x3e");
+            .replace('>', "\\x3e")
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029");
 
         let findings_json = serde_json::to_string(findings)
             .unwrap_or_else(|_| "[]".to_string())
             .replace('<', "\\u003c")
             .replace('>', "\\u003e")
-            .replace('&', "\\u0026");
+            .replace('&', "\\u0026")
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029");
 
         format!(r##"<!DOCTYPE html>
 <html lang="en">
@@ -534,7 +538,12 @@ impl MarkdownReporter {
         let low = counts.get("LOW").copied().unwrap_or(0);
 
         let _ = writeln!(&mut md, "# PQCanary Post-Quantum Security Report\n");
-        let target_clean = target_path.replace('`', "'");
+        let target_clean = target_path
+            .replace(['\r', '\n'], " ")
+            .replace('`', "'")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('|', "\\|");
         let _ = writeln!(&mut md, "**Target:** `{}` &bull; **Total Findings:** {}\n", target_clean, total);
 
         md.push_str("### Executive Summary\n\n");
@@ -558,7 +567,12 @@ impl MarkdownReporter {
         md.push_str("| File | Line | Rule ID | Severity | Quantum Risk | Description |\n");
         md.push_str("| :--- | :---: | :--- | :---: | :---: | :--- |\n");
 
-        let esc_md = |s: &str| s.replace('|', "\\|").replace(['\r', '\n', '`'], " ");
+        let esc_md = |s: &str| {
+            s.replace('|', "\\|")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace(['\r', '\n', '`'], " ")
+        };
         for f in findings {
             let file_clean = esc_md(&f.file_path);
             let rule = esc_md(f.rule_id.as_deref().unwrap_or("-"));
@@ -614,9 +628,11 @@ impl CsvReporter {
     }
 
     fn escape_csv(val: &str) -> String {
-        let trimmed = val.trim_start_matches(' ');
-        // CSV Injection Defense (CWE-1236): Neutralize formula triggers before stripping tabs
+        let trimmed = val.trim_start();
+        // CSV Injection Defense (CWE-1236): Neutralize formula triggers after any leading whitespace/CR/LF/Tab
         let needs_prefix = val.starts_with('\t')
+            || val.starts_with('\r')
+            || val.starts_with('\n')
             || trimmed.starts_with('=')
             || trimmed.starts_with('+')
             || trimmed.starts_with('-')

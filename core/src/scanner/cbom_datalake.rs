@@ -2,7 +2,7 @@
 //!
 //! Provides relational (PostgreSQL / TimescaleDB) and columnar (ClickHouse) storage
 //! schemas, batch JSON ingestion processors, and enterprise SQL analytics queries
-//! for managing thousands of CycloneDX 1.6 Cryptographic Bills of Materials (CBOM)
+//! for managing thousands of CycloneDX 1.7 Cryptographic Bills of Materials (CBOM)
 //! across global fleet repositories.
 //!
 //! Enables CISOs to run fleet-wide SQL queries tracking quantum downgrade regressions,
@@ -44,34 +44,7 @@ impl CbomDatalakeEngine {
     /// Generates complete enterprise DDL, batch ingestion SQL, and analytics queries for a CBOM
     pub fn plan_datalake_integration(repository_id: &str, cbom_json_or_text: &str) -> CbomDatalakePlan {
         let mut records = Vec::new();
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let epoch_days = secs / 86400;
-        let secs_of_day = secs % 86400;
-        let hh = secs_of_day / 3600;
-        let mm = (secs_of_day % 3600) / 60;
-        let ss = secs_of_day % 60;
-        let mut y = 1970u64;
-        let mut d = epoch_days;
-        #[allow(clippy::manual_is_multiple_of)]
-        let is_leap_year = |year: u64| -> bool { (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 };
-        loop {
-            let days_in_year = if is_leap_year(y) { 366 } else { 365 };
-            if d < days_in_year { break; }
-            d -= days_in_year;
-            y += 1;
-        }
-        let month_days = [31u64, if is_leap_year(y) { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-        let mut month = 1u64;
-        for mdays in &month_days {
-            if d < *mdays { break; }
-            d -= mdays;
-            month += 1;
-        }
-        let day = d + 1;
-        let default_timestamp = format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", y, month, day, hh, mm, ss);
+        let default_timestamp = crate::current_iso8601_utc();
 
         // Parse CBOM components cleanly across both Synapse/cbom.rs schema (`algorithmProperties`) and simplified CBOM fields
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(cbom_json_or_text) {
@@ -101,9 +74,18 @@ impl CbomDatalakeEngine {
                         .and_then(|p| p.as_str())
                         .unwrap_or("cryptographic-primitive");
 
-                    let quantum_refinement = ap
-                        .and_then(|a| a.get("quantumRefinement"))
-                        .and_then(|q| q.as_str())
+                    let prop_val = |key: &str| -> Option<&str> {
+                        comp.get("properties")
+                            .and_then(|p| p.as_array())
+                            .and_then(|arr| {
+                                arr.iter().find(|entry| entry.get("name").and_then(|n| n.as_str()) == Some(key))
+                            })
+                            .and_then(|entry| entry.get("value"))
+                            .and_then(|val| val.as_str())
+                    };
+
+                    let quantum_refinement = prop_val("pqcanary:quantumRefinement")
+                        .or_else(|| ap.and_then(|a| a.get("quantumRefinement")).and_then(|q| q.as_str()))
                         .unwrap_or("");
                     let nist_q_lvl = ap
                         .and_then(|a| a.get("nistQuantumSecurityLevel"))
@@ -114,9 +96,8 @@ impl CbomDatalakeEngine {
                         .and_then(|n| n.as_u64())
                         .unwrap_or(0) as u32;
 
-                    let (file_path, line_no) = if let Some(loc) = ap
-                        .and_then(|a| a.get("executionLocation"))
-                        .and_then(|el| el.as_str())
+                    let (file_path, line_no) = if let Some(loc) = prop_val("pqcanary:location")
+                        .or_else(|| ap.and_then(|a| a.get("executionLocation")).and_then(|el| el.as_str()))
                     {
                         if let Some((f, l)) = loc.rsplit_once(":L") {
                             (f.to_string(), l.parse::<u32>().unwrap_or(1))
@@ -247,7 +228,7 @@ ORDER BY (quantum_risk, repository_id, algorithm_name, scan_timestamp);
                     esc_sql(&r.primitive_type),
                     r.key_size_bits,
                     esc_sql(&r.quantum_risk),
-                    if r.is_post_quantum { 1 } else { 0 },
+                    if r.is_post_quantum { "true" } else { "false" },
                     esc_sql(&r.location_file),
                     r.location_line,
                     if i + 1 == records.len() { ";" } else { ",\n" }

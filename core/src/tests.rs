@@ -200,9 +200,10 @@ fn test_cbom_generator_cyclonedx() {
     ];
 
     let cbom = CbomGenerator::generate_cbom(&findings, "src/crypto.js");
-    assert_eq!(cbom.spec_version, "1.6");
+    assert_eq!(cbom.spec_version, "1.7");
+    assert_eq!(cbom.schema, "http://cyclonedx.org/schema/bom-1.7.schema.json");
     assert_eq!(cbom.components.len(), 1);
-    assert_eq!(cbom.components[0].crypto_properties.algorithm_properties.quantum_refinement, "classically-broken");
+    assert_eq!(cbom.components[0].quantum_refinement(), "classically-broken");
 }
 
 #[test]
@@ -711,18 +712,18 @@ fn test_cbom_standards_and_policy_compliance_engine() {
     ];
 
     let cbom = CbomGenerator::generate_cbom(&findings, "test-target");
-    assert_eq!(cbom.spec_version, "1.6");
+    assert_eq!(cbom.spec_version, "1.7");
     assert_eq!(cbom.components.len(), 2);
 
     // Verify ML-KEM has correct OID and standards
     let mlkem_comp = &cbom.components[0];
     assert_eq!(mlkem_comp.crypto_properties.oid.as_deref(), Some("2.16.840.1.101.3.4.4.2"));
-    assert!(mlkem_comp.crypto_properties.standards.iter().any(|s| s.contains("NIPS FIPS 203") || s.contains("NIST FIPS 203")));
+    assert!(mlkem_comp.standards().iter().any(|s| s.contains("NIST FIPS 203")));
 
     // Verify RSA has correct OID and standards
     let rsa_comp = &cbom.components[1];
     assert_eq!(rsa_comp.crypto_properties.oid.as_deref(), Some("1.2.840.113549.1.1.1"));
-    assert!(rsa_comp.crypto_properties.standards.iter().any(|s| s.contains("NIST SP 800-53")));
+    assert!(rsa_comp.standards().iter().any(|s| s.contains("NIST SP 800-53")));
 
     // Verify Policy Evaluation
     let policy_report = CbomGenerator::evaluate_quantum_policy(&cbom);
@@ -759,6 +760,8 @@ fn test_network_ssh_probe_kexinit_parsing() {
     let ciphers = "chacha20-poly1305@openssh.com,aes256-gcm@openssh.com";
     payload.extend_from_slice(&(ciphers.len() as u32).to_be_bytes());
     payload.extend_from_slice(ciphers.as_bytes());
+    // RFC 4253 §6: append declared padding_length (8) random padding bytes
+    payload.extend_from_slice(&[0u8; 8]);
 
     let res = NetworkSshProbe::parse_kexinit_payload(
         &payload,
@@ -771,14 +774,33 @@ fn test_network_ssh_probe_kexinit_parsing() {
     assert_eq!(res.host, "git.example.com");
     assert_eq!(res.port, 22);
     assert_eq!(res.server_banner, "SSH-2.0-OpenSSH_9.6p1");
-    assert!(res.is_post_quantum_safe, "Server with sntrup761 must be classified as post-quantum safe");
+    assert!(!res.is_post_quantum_safe, "Server offering diffie-hellman-group1-sha1 alongside sntrup761 is downgradeable and must NOT be classified post-quantum safe");
     assert_eq!(res.pqc_kex_supported, vec!["sntrup761x25519-sha512@openssh.com"]);
     assert_eq!(res.weak_kex_detected, vec!["diffie-hellman-group1-sha1"]);
+    assert!(res.terrapin_vulnerable, "Server offering chacha20-poly1305 without kex-strict-s-v00@openssh.com must be flagged Terrapin vulnerable");
     assert_eq!(res.rtt_ms, 45);
 
     let findings = NetworkSshProbe::to_findings(&res);
     assert!(findings.iter().any(|f| f.vulnerability_class.contains("Post-Quantum Cryptographic SSH Transport")));
     assert!(findings.iter().any(|f| f.vulnerability_class.contains("Classically Broken SSH Key Exchange")));
+    assert!(findings.iter().any(|f| f.rule_id.as_deref() == Some("PQC-SSH-TERRAPIN-CVE-2023-48795")));
+
+    // Now verify hardened server (PQC KEX + strict KEX, no weak KEX) IS classified post-quantum safe
+    let mut clean_payload = vec![0x04, 20];
+    clean_payload.extend_from_slice(&[0xBB; 16]);
+    let clean_kex = "mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,kex-strict-s-v00@openssh.com";
+    clean_payload.extend_from_slice(&(clean_kex.len() as u32).to_be_bytes());
+    clean_payload.extend_from_slice(clean_kex.as_bytes());
+    clean_payload.extend_from_slice(&(host_keys.len() as u32).to_be_bytes());
+    clean_payload.extend_from_slice(host_keys.as_bytes());
+    clean_payload.extend_from_slice(&(ciphers.len() as u32).to_be_bytes());
+    clean_payload.extend_from_slice(ciphers.as_bytes());
+    // RFC 4253 §6: append declared padding_length (4) random padding bytes
+    clean_payload.extend_from_slice(&[0u8; 4]);
+    let clean_res = NetworkSshProbe::parse_kexinit_payload(&clean_payload, "git.example.com", 22, "SSH-2.0-OpenSSH_10.0", 20).unwrap();
+    assert!(clean_res.is_post_quantum_safe);
+    assert!(clean_res.supports_strict_kex);
+    assert!(!clean_res.terrapin_vulnerable);
 }
 
 #[test]
@@ -1069,9 +1091,12 @@ fn test_openssl_and_java_security_patterns() {
     assert!(openssl_md_pat.regex.is_match("default_md = md5"));
     assert!(openssl_md_pat.regex.is_match("default_md = sha1"));
 
-    // Test Java Security disabledAlgorithms
+    // Test Java Security disabledAlgorithms (hardened config must NOT false-positive; empty/weak config MUST fire)
     let java_sec_pat = ALL_PATTERNS.iter().find(|p| p.def.id == "PQC-CONF-JAVA-001").expect("PQC-CONF-JAVA-001 must exist");
-    assert!(java_sec_pat.regex.is_match("jdk.tls.disabledAlgorithms=SSLv3, TLSv1, TLSv1.1, RC4, DES"));
+    assert!(!java_sec_pat.regex.is_match("jdk.tls.disabledAlgorithms=SSLv3, TLSv1, TLSv1.1, RC4, DES"));
+    assert!(java_sec_pat.regex.is_match("jdk.tls.disabledAlgorithms="));
+    assert!(java_sec_pat.regex.is_match("jdk.tls.disabledAlgorithms=RSA keySize < 512"));
+    assert!(java_sec_pat.regex.is_match("jdk.tls.legacyAlgorithms=RC4, DES"));
 }
 
 #[test]
@@ -1356,10 +1381,12 @@ fn test_quantum_vulnerability_research_detection() {
 fn test_bleeding_edge_cryptographic_research_detection() {
     use crate::scanner::patterns::ALL_PATTERNS;
 
-    // 1. Psychic Signatures (CVE-2022-21449)
+    // 1. Psychic Signatures (CVE-2022-21449): standard Java 21+ ECDSA call must NOT false-positive
     let psychic_pat = ALL_PATTERNS.iter().find(|p| p.def.id == "CVE-PSYCHIC-SIG-001").expect("CVE-PSYCHIC-SIG-001");
-    assert!(psychic_pat.regex.is_match("Signature.getInstance(\"SHA256withECDSA\")"));
+    assert!(!psychic_pat.regex.is_match("Signature.getInstance(\"SHA256withECDSA\")"));
     assert!(psychic_pat.regex.is_match("ecdsa.Verify(pub, hash, 0, 0)"));
+    assert!(psychic_pat.regex.is_match("CVE-2022-21449"));
+    assert!(psychic_pat.regex.is_match("JDK 17.0.2"));
 
     // 2. OpenSSL BN_mod_sqrt DoS (CVE-2022-0778)
     let modsqrt_pat = ALL_PATTERNS.iter().find(|p| p.def.id == "CVE-OPENSSL-MODSQRT-001").expect("CVE-OPENSSL-MODSQRT-001");
@@ -2188,9 +2215,9 @@ fn test_qkd_safety_guards() {
     let mut bob_empty = Vec::new();
     assert!(bb84.cascade_reconcile(&[], &mut bob_empty, 0.02).is_ok());
 
-    // 2. Mismatched length in calculate_qber must not panic
+    // 2. Mismatched length in calculate_qber must fail closed (QBER = 1.0, never 0.0)
     let qber = bb84.calculate_qber(&[1, 0, 1], &[1, 0]);
-    assert_eq!(qber, 0.0);
+    assert_eq!(qber, 1.0);
 
     // 3. NaN QBER in privacy_amplification must return empty Vec
     let pa = bb84.privacy_amplification(&[1, 0, 1, 1], f64::NAN);
@@ -2987,9 +3014,9 @@ fn test_hott_classify_algorithm_case_insensitivity() {
         _ => panic!("Expected PostQuantumSafe for ML-DSA-44"),
     }
 
-    // AES-128 uppercase -> QuantumVulnerable
+    // AES-128 uppercase -> QuantumVulnerable (Jaques et al. EUROCRYPT 2020: 2953 logical qubits)
     match prover.classify_algorithm("AES-128") {
-        AlgorithmClassification::QuantumVulnerable { broken_at_qubits, .. } => assert_eq!(broken_at_qubits, 3000),
+        AlgorithmClassification::QuantumVulnerable { broken_at_qubits, .. } => assert_eq!(broken_at_qubits, 2953),
         _ => panic!("Expected QuantumVulnerable for AES-128"),
     }
 
@@ -3186,15 +3213,22 @@ fn test_ebpf_sniffer_handshake_parsing() {
     let classical_info = EbpfSniffer::classify_group(GROUP_X25519);
     assert!(!classical_info.is_post_quantum);
 
-    // Test synthetic TLS ClientHello with ML-KEM-768 group ID
+    // Test synthetic TLS ClientHello (offer only — not yet negotiated, so !is_quantum_safe)
     let mut payload = vec![0x16, 0x03, 0x03, 0x00, 0x20, 0x01, 0x00, 0x00, 0x1c];
     payload.extend_from_slice(&[0x11, 0xec]); // 0x11ec = X25519MLKEM768
     payload.extend_from_slice(&[0x00, 0x1d]); // 0x001d = X25519
 
     let analysis = EbpfSniffer::parse_handshake_bytes(&payload, "192.168.1.50:44320", "10.0.0.1:443").unwrap();
     assert!(analysis.has_post_quantum_capability);
-    assert!(analysis.is_quantum_safe);
+    assert!(!analysis.is_quantum_safe, "ClientHello is only a client offer until ServerHello negotiates PQC");
     assert!(analysis.offered_groups.iter().any(|g| g.group_id == 0x11ec));
+
+    // Test synthetic TLS ServerHello selecting 0x11ec (negotiated -> is_quantum_safe)
+    let mut sh_payload = vec![0x16, 0x03, 0x03, 0x00, 0x20, 0x02, 0x00, 0x00, 0x1c];
+    sh_payload.extend_from_slice(&[0x11, 0xec]);
+    let sh_analysis = EbpfSniffer::parse_handshake_bytes(&sh_payload, "10.0.0.1:443", "192.168.1.50:44320").unwrap();
+    assert!(sh_analysis.has_post_quantum_capability);
+    assert!(sh_analysis.is_quantum_safe, "ServerHello negotiating 0x11ec must be marked quantum-safe");
 
     let bpf_src = EbpfSniffer::generate_bpf_c_source();
     assert!(bpf_src.contains("pqcanary_sniff_tls"));
@@ -3322,8 +3356,10 @@ fn test_autonomous_bot_push_event_remediation() {
 
     let pr = AutonomousBotEngine::process_event(&evt, &findings).expect("Should synthesize PR");
     assert!(pr.title.contains("Autonomous Post-Quantum Migration"));
-    assert!(pr.quality_gate_passed);
-    assert!(pr.lean4_formal_proof.contains("LatticeParameterSet"));
+    assert!(pr.quality_gate_passed, "Concrete patch generated should pass quality gate");
+    assert!(pr.lean4_formal_proof.contains("theorem"));
+    assert!(!pr.lean4_formal_proof.contains("import Mathlib"));
+    assert!(!pr.lean4_formal_proof.contains("sorry"));
     assert!(pr.github_api_payload_json.contains("maintainer_can_modify"));
 }
 
@@ -3399,14 +3435,21 @@ fn test_acvp_kat_verification() {
 fn test_composite_cert_validation() {
     use crate::scanner::composite_cert::CompositeCertValidator;
 
-    let comp_report = CompositeCertValidator::audit_certificate("gateway.corp", "COMPOSITE 1.3.6.1.4.1.2.267.1.6.5 (ML-DSA-65)");
-    assert_eq!(comp_report.overall_composite_readiness, "RFC_9758_COMPOSITE_CERTIFIED");
+    // Standard IETF RFC 10073 composite signature OID (id-MLDSA65-ECDSA-P256-SHA512)
+    let comp_report = CompositeCertValidator::audit_certificate("gateway.corp", "COMPOSITE 1.3.6.1.5.5.7.6.45 (ML-DSA-65 + ECDSA-P256)");
+    assert_eq!(comp_report.overall_composite_readiness, "RFC_10073_COMPOSITE_CERTIFIED");
     assert_eq!(comp_report.certificates[0].components.len(), 2);
     assert!(comp_report.certificates[0].has_dual_signature);
+    assert!(comp_report.certificates[0].is_rfc10073_compliant);
 
-    let classical_report = CompositeCertValidator::audit_certificate("legacy.corp", "BEGIN CERTIFICATE RSA-2048");
-    assert_eq!(classical_report.overall_composite_readiness, "CLASSICAL_SINGLE_KEY_OBSOLETE");
-    assert!(!classical_report.certificates[0].has_dual_signature);
+    // Legacy prototype OID must prompt upgrade rather than certifying RFC 10073
+    let proto_report = CompositeCertValidator::audit_certificate("prototype.corp", "COMPOSITE 1.3.6.1.4.1.2.267.1.6.5 (ML-DSA-65)");
+    assert_eq!(proto_report.overall_composite_readiness, "PROTOTYPE_COMPOSITE_UPGRADE_REQUIRED");
+
+    // Unparseable non-PEM text must NOT fabricate a fake RSA-2048 certificate
+    let unparsed_report = CompositeCertValidator::audit_certificate("invalid.corp", "BEGIN CERTIFICATE RSA-2048");
+    assert_eq!(unparsed_report.overall_composite_readiness, "NO_CERTIFICATE_DETECTED");
+    assert!(unparsed_report.certificates.is_empty());
 
     let md = CompositeCertValidator::format_markdown(&comp_report);
     assert!(md.contains("Hybrid & Dual-Key X.509 Composite Certificate Report"));
@@ -3635,21 +3678,28 @@ fn test_kerberos_pkinit_auditor() {
 fn test_binary_patcher_pe_and_elf() {
     use crate::scanner::binary_patcher::{BinaryPatcher, BinaryFormat};
 
-    // Synthetic minimal 64-bit Windows PE buffer
+    // Synthetic minimal 64-bit Windows PE buffer with valid .idata section header
     let mut pe_bytes = vec![0u8; 1024];
     pe_bytes[0] = b'M';
     pe_bytes[1] = b'Z';
     // e_lfanew at offset 60 points to 128
     pe_bytes[60] = 128;
     // PE signature at 128
-    pe_bytes[128] = b'P';
-    pe_bytes[129] = b'E';
-    pe_bytes[130] = 0;
-    pe_bytes[131] = 0;
+    pe_bytes[128..132].copy_from_slice(b"PE\0\0");
     // Machine = 0x8664 (x86_64) at 128 + 4 = 132
-    pe_bytes[132] = 0x64;
-    pe_bytes[133] = 0x86;
-    // Embed target symbol to patch
+    pe_bytes[132..134].copy_from_slice(&0x8664u16.to_le_bytes());
+    // NumberOfSections = 1 at 128 + 6
+    pe_bytes[134..136].copy_from_slice(&1u16.to_le_bytes());
+    // SizeOfOptionalHeader = 240 at 128 + 20
+    pe_bytes[148..150].copy_from_slice(&240u16.to_le_bytes());
+    // Section header table starts at 128 + 24 + 240 = 392
+    let sec_off = 392;
+    pe_bytes[sec_off..sec_off + 6].copy_from_slice(b".idata");
+    pe_bytes[sec_off + 8..sec_off + 12].copy_from_slice(&0x200u32.to_le_bytes());  // VirtualSize
+    pe_bytes[sec_off + 12..sec_off + 16].copy_from_slice(&0x2000u32.to_le_bytes()); // VirtualAddress
+    pe_bytes[sec_off + 16..sec_off + 20].copy_from_slice(&0x200u32.to_le_bytes()); // SizeOfRawData
+    pe_bytes[sec_off + 20..sec_off + 24].copy_from_slice(&480u32.to_le_bytes());   // PointerToRawData (480..992)
+    // Embed target symbol inside .idata (480..992)
     let target = b"RSA_generate_key_ex\0";
     pe_bytes[500..500 + target.len()].copy_from_slice(target);
 
@@ -3662,13 +3712,17 @@ fn test_binary_patcher_pe_and_elf() {
     assert!(res_pe.companion_forwarder_c_source.contains("PQC_MLKEM_keygen_ex"));
     assert!(!patched_pe.windows(target.len()).any(|w| w == target));
 
-    // Synthetic minimal 64-bit Linux ELF buffer
+    // Synthetic minimal 64-bit Linux ELF buffer with valid SHT_STRTAB section header
     let mut elf_bytes = vec![0u8; 512];
-    elf_bytes[0] = 0x7f;
-    elf_bytes[1] = b'E';
-    elf_bytes[2] = b'L';
-    elf_bytes[3] = b'F';
-    elf_bytes[4] = 2; // 64-bit
+    elf_bytes[0..6].copy_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1]); // ELF64 LE
+    elf_bytes[40..48].copy_from_slice(&320u64.to_le_bytes()); // e_shoff = 320
+    elf_bytes[58..60].copy_from_slice(&64u16.to_le_bytes());  // e_shentsize = 64
+    elf_bytes[60..62].copy_from_slice(&1u16.to_le_bytes());   // e_shnum = 1
+    elf_bytes[62..64].copy_from_slice(&0xFFFFu16.to_le_bytes()); // e_shstrndx != 0
+    // Section 0 at offset 320: sh_type = SHT_STRTAB (3), sh_offset = 128, sh_size = 160
+    elf_bytes[320 + 4..320 + 8].copy_from_slice(&3u32.to_le_bytes());
+    elf_bytes[320 + 24..320 + 32].copy_from_slice(&128u64.to_le_bytes());
+    elf_bytes[320 + 32..320 + 40].copy_from_slice(&160u64.to_le_bytes());
     let elf_target = b"RSA_generate_key\0";
     elf_bytes[200..200 + elf_target.len()].copy_from_slice(elf_target);
 
@@ -3679,12 +3733,15 @@ fn test_binary_patcher_pe_and_elf() {
     assert!(res_elf.is_successful);
     assert_eq!(res_elf.patched_symbols_count, 1);
 
-    // Synthetic minimal 64-bit Apple Mach-O buffer
+    // Synthetic minimal 64-bit Apple Mach-O buffer with valid LC_SYMTAB load command
     let mut macho_bytes = vec![0u8; 512];
-    macho_bytes[0] = 0xcf;
-    macho_bytes[1] = 0xfa;
-    macho_bytes[2] = 0xed;
-    macho_bytes[3] = 0xfe;
+    macho_bytes[0..4].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]);
+    macho_bytes[16..20].copy_from_slice(&1u32.to_le_bytes()); // ncmds = 1
+    // LC_SYMTAB (0x2), cmdsize = 24, stroff = 128, strsize = 128
+    macho_bytes[32..36].copy_from_slice(&2u32.to_le_bytes());
+    macho_bytes[36..40].copy_from_slice(&24u32.to_le_bytes());
+    macho_bytes[48..52].copy_from_slice(&128u32.to_le_bytes());
+    macho_bytes[52..56].copy_from_slice(&128u32.to_le_bytes());
     let macho_target = b"RSA_generate_key\0";
     macho_bytes[150..150 + macho_target.len()].copy_from_slice(macho_target);
 
@@ -3784,8 +3841,11 @@ fn test_dynamic_symbol_interceptor() {
     assert_eq!(rep.vulnerable_symbols_count, 2);
     assert_eq!(rep.posix_dlsym_count, 1);
     assert_eq!(rep.win32_getprocaddress_count, 1);
-    assert!(rep.generated_ld_preload_c_hook.contains("pqc_shim_RSA_generate_key"));
+    assert!(rep.generated_ld_preload_c_hook.contains("RSA_generate_key"));
+    assert!(rep.generated_ld_preload_c_hook.contains("PQCANARY_BLOCK_CLASSICAL_DLSYM"));
+    assert!(!rep.generated_ld_preload_c_hook.contains("(void*)1"), "C hook must never return invalid pointer (void*)1");
     assert!(rep.generated_win32_detours_c_hook.contains("Detour_GetProcAddress"));
+    assert!(!rep.generated_win32_detours_c_hook.contains("(FARPROC)1"), "Win32 hook must never return invalid pointer (FARPROC)1");
     assert_eq!(rep.occurrences[0].loader_api, DynamicLoaderApi::PosixDlsym);
 
     let md = DynamicSymbolInterceptor::format_markdown(&rep);
@@ -3847,11 +3907,11 @@ fn test_qrng_entropy_evaluator() {
 fn test_cmvp_firmware_registry() {
     use crate::scanner::cmvp_firmware_registry::CmvpFirmwareRegistry;
 
-    let rep = CmvpFirmwareRegistry::attest_module("Luna", "7.8.1");
+    let rep = CmvpFirmwareRegistry::attest_module("Luna", "7.7.3");
     assert!(rep.is_cmvp_validated);
     assert!(rep.is_fips140_3_compliant);
     assert_eq!(rep.security_level, 3);
-    assert!(rep.matched_certificate.is_some());
+    assert_eq!(rep.matched_certificate.as_ref().map(|c| c.certificate_number), Some(4962));
 
     let rep_unknown = CmvpFirmwareRegistry::attest_module("UnknownNonExistentModule", "1.0.0");
     assert!(!rep_unknown.is_cmvp_validated);
@@ -4036,7 +4096,7 @@ fn test_pass4_final_audit_regressions() {
     assert!((z0_c.re + 1.0).abs() < 1e-10, "Site 0 |1> Z expected -1, got {:?}", z0_c);
     assert!(x1_c.re.abs() < 1e-10, "Site 1 |+y> X expected 0, got {:?}", x1_c);
 
-    // 2. Maurer finite-sample compression estimator should approach ~1.0 (not cap at 0.898) on IID bytes
+    // 2. NIST SP 800-90B §6.3.4 exact 6-bit Maurer Compression inversion + §3.1.2 IID track selection
     let mut prng = Vec::with_capacity(4096);
     let mut state: u64 = 0x1234_5678_9abc_def0;
     for _ in 0..4096 {
@@ -4044,8 +4104,10 @@ fn test_pass4_final_audit_regressions() {
         prng.push((state >> 56) as u8);
     }
     let rep_prng = QrngEntropyEvaluator::evaluate_sample("PCG64_Uniform", &prng);
-    assert!(rep_prng.compression_min_entropy_per_bit >= 0.96,
-        "Compression estimator failed to normalize IID Maurer expectation: {}", rep_prng.compression_min_entropy_per_bit);
+    assert!(rep_prng.compression_min_entropy_per_bit >= 0.75,
+        "SP 800-90B §6.3.4 compression estimator too low on 4096 uniform bytes: {}", rep_prng.compression_min_entropy_per_bit);
+    assert!(rep_prng.iid_hypothesis_passed && rep_prng.composite_min_entropy_h_inf >= 0.95 && rep_prng.is_fips203_seed_safe,
+        "SP 800-90B §3.1.2 IID track must pass uniform PRNG: iid={} h_inf={}", rep_prng.iid_hypothesis_passed, rep_prng.composite_min_entropy_h_inf);
     // Sequential ramp [0, 1, 2, ...] has constant difference 1 -> must fail Markov delta
     let ramp: Vec<u8> = (0..1024).map(|i| (i & 0xFF) as u8).collect();
     let rep_ramp = QrngEntropyEvaluator::evaluate_sample("Linear_Ramp", &ramp);
@@ -4529,9 +4591,16 @@ conn legacy-site
     assert_eq!(vpn_rep.quantum_safe_tunnels_count, 1);
     assert_eq!(vpn_rep.classical_vulnerable_count, 1);
 
-    // Ensure substring neighbors like `my_RSA_generate_key` and `RSA_generate_key_wrapper` are NOT corrupted
+    // Ensure substring neighbors like `my_RSA_generate_key` and `RSA_generate_key_wrapper` inside SHT_STRTAB are NOT corrupted
     let mut elf = vec![0u8; 512];
-    elf[0..5].copy_from_slice(&[0x7f, b'E', b'L', b'F', 2]);
+    elf[0..6].copy_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1]);
+    elf[40..48].copy_from_slice(&320u64.to_le_bytes()); // e_shoff
+    elf[58..60].copy_from_slice(&64u16.to_le_bytes());  // e_shentsize
+    elf[60..62].copy_from_slice(&1u16.to_le_bytes());   // e_shnum
+    elf[62..64].copy_from_slice(&0xFFFFu16.to_le_bytes());
+    elf[320 + 4..320 + 8].copy_from_slice(&3u32.to_le_bytes()); // SHT_STRTAB
+    elf[320 + 24..320 + 32].copy_from_slice(&96u64.to_le_bytes());  // sh_offset
+    elf[320 + 32..320 + 40].copy_from_slice(&180u64.to_le_bytes()); // sh_size (96..276)
     let s1 = b"my_RSA_generate_key\0";
     let s2 = b"RSA_generate_key_wrapper\0";
     let s3 = b"RSA_generate_key\0";
@@ -4806,9 +4875,15 @@ fn test_pass5_tensor_zero_dim_and_thermodynamics_asymmetric_bits() {
 fn test_pass5_neuromorphic_poisson_range_and_inhibitory_synapse() {
     use crate::omega::neuromorphic::{decode_spike_rate, poisson_spike_train, LifNeuron, SnnCompiler};
 
-    let train = poisson_spike_train(500.0, 4000.0, 1.0);
-    let measured_hz = decode_spike_rate(&train, 1.0);
-    assert!(measured_hz > 400.0 && measured_hz < 600.0, "500 Hz Poisson rate drifted (RNG bias): got {} Hz", measured_hz);
+    // Exact homogeneous Poisson process in binary bins: P(>=1 spike in dt) = 1 - exp(-rate * dt / 1000).
+    // At 500 Hz and dt=1.0 ms: expected binary rate = 1000*(1 - e^-0.5) ≈ 393.5 Hz.
+    // At 500 Hz and dt=0.1 ms: expected binary rate = 10000*(1 - e^-0.05) ≈ 487.7 Hz.
+    let train_coarse = poisson_spike_train(500.0, 4000.0, 1.0);
+    let measured_coarse = decode_spike_rate(&train_coarse, 1.0);
+    assert!(measured_coarse > 330.0 && measured_coarse < 460.0, "500 Hz Poisson (dt=1ms) expected ~393.5 Hz, got {} Hz", measured_coarse);
+    let train_fine = poisson_spike_train(500.0, 4000.0, 0.1);
+    let measured_fine = decode_spike_rate(&train_fine, 0.1);
+    assert!(measured_fine > 420.0 && measured_fine < 560.0, "500 Hz Poisson (dt=0.1ms) expected ~487.7 Hz, got {} Hz", measured_fine);
 
     let mut snn = SnnCompiler::new(1.0);
     let pre = snn.add_neuron();
@@ -4879,21 +4954,26 @@ fn test_pass6_adversarial_audit_fixes() {
     pe_trunc[sec_off..sec_off + 6].copy_from_slice(b".rdata");
     pe_trunc[sec_off + 8..sec_off + 12].copy_from_slice(&0x2000u32.to_le_bytes());
     pe_trunc[sec_off + 12..sec_off + 16].copy_from_slice(&0x1000u32.to_le_bytes());
-    pe_trunc[sec_off + 16..sec_off + 20].copy_from_slice(&0x40u32.to_le_bytes());
+    pe_trunc[sec_off + 16..sec_off + 20].copy_from_slice(&0xA0u32.to_le_bytes());
     pe_trunc[sec_off + 20..sec_off + 24].copy_from_slice(&0x1B0u32.to_le_bytes());
-    // Write non-zero import name_rva = 0x2500 (maps past EOF!) and a matching target symbol in data
+    // Write non-zero import name_rva = 0x2500 (maps past EOF!) and a matching target symbol inside .rdata (0x1B0..0x250)
     pe_trunc[0x1B0 + 12..0x1B0 + 16].copy_from_slice(&0x2500u32.to_le_bytes());
     pe_trunc[0x220..0x220 + 19].copy_from_slice(b"RSA_generate_key_ex");
     let (pe_res, _) = BinaryPatcher::patch_binary("trunc.exe", &pe_trunc, None);
     assert_eq!(pe_res.format, BinaryFormat::Pe64Windows);
     assert!(pe_res.is_successful);
 
-    let mut macho = vec![0u8; 96];
+    let mut macho = vec![0u8; 128];
     macho[0..4].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]);
-    macho[40..57].copy_from_slice(b"_RSA_generate_key");
+    macho[16..20].copy_from_slice(&1u32.to_le_bytes()); // ncmds = 1
+    macho[32..36].copy_from_slice(&2u32.to_le_bytes()); // LC_SYMTAB
+    macho[36..40].copy_from_slice(&24u32.to_le_bytes());
+    macho[48..52].copy_from_slice(&64u32.to_le_bytes()); // stroff = 64
+    macho[52..56].copy_from_slice(&48u32.to_le_bytes()); // strsize = 48 (64..112)
+    macho[72..89].copy_from_slice(b"_RSA_generate_key");
     let (macho_res, macho_patched) = BinaryPatcher::patch_binary("libfoo.dylib", &macho, None);
     assert!(macho_res.is_successful);
-    assert_eq!(&macho_patched[40..57], b"_PQC_MLKEM_keygen");
+    assert_eq!(&macho_patched[72..89], b"_PQC_MLKEM_keygen");
 
     // 3. BinaryTranslationValidator: ELF64 e_entry & PT_LOAD PF_X rejection + AUFBV / bvult SMT
     let mut elf = vec![0u8; 256];
@@ -4928,11 +5008,11 @@ fn test_pass6_adversarial_audit_fixes() {
         assert!(est.min_entropy_bits_per_bit.to_bits() != (-0.0f64).to_bits());
     }
 
-    // 5. QKD Karatsuba Toeplitz matches naive reference bit-for-bit
+    // 5. QKD Karatsuba Toeplitz matches naive reference bit-for-bit on explicit seed,
+    // and CSPRNG privacy_amplification produces valid length keys
     let bb84 = Bb84Protocol::new();
     for len in [31usize, 64, 130, 513] {
         let sifted: Vec<u8> = (0..len).map(|i| ((i * 7 + 3) % 2) as u8).collect();
-        let out = bb84.privacy_amplification(&sifted, 0.02);
         let h2 = -0.02f64 * 0.02f64.log2() - 0.98f64 * 0.98f64.log2();
         let m = (len as f64 * (1.0 - 2.0 * h2)) as usize;
         let mut expected = vec![0u8; m.div_ceil(8)];
@@ -4946,6 +5026,7 @@ fn test_pass6_adversarial_audit_fixes() {
             z ^= z >> 31;
             seed.push(((z >> 63) & 1) as u8);
         }
+        let out = bb84.toeplitz_extract_with_seed(&sifted, &seed, m);
         for i in 0..m {
             let mut acc = 0u8;
             for j in 0..len {
@@ -4954,6 +5035,8 @@ fn test_pass6_adversarial_audit_fixes() {
             expected[i / 8] |= acc << (i % 8);
         }
         assert_eq!(out, expected, "Toeplitz Karatsuba mismatch at len={}", len);
+        let csprng_out = bb84.privacy_amplification(&sifted, 0.02);
+        assert_eq!(csprng_out.len(), m.div_ceil(8));
     }
 
     // 6. SemanticPatcher handles valid match after false prefix match on the same line
@@ -5069,7 +5152,7 @@ fn test_pass6_adversarial_audit_fixes() {
     let oscal = OscalExporter::evaluate_compliance("test-proj", std::slice::from_ref(&fo_finding));
     assert!(oscal.non_compliant_controls_count >= 1);
     let cbom = CbomGenerator::generate_cbom(std::slice::from_ref(&fo_finding), "test-proj");
-    let has_safe_comp = cbom.components.iter().any(|c| c.crypto_properties.algorithm_properties.quantum_refinement == "post-quantum-safe");
+    let has_safe_comp = cbom.components.iter().any(|c| c.quantum_refinement() == "post-quantum-safe");
     assert!(!has_safe_comp, "CRITICAL FO skip flaw must not be labeled post-quantum-safe in CBOM");
     let qramm = QrammEngine::calculate_score(&[fo_finding]);
     assert_eq!(qramm.safe_count, 0);
@@ -5162,15 +5245,2505 @@ fn test_deep_audit_v011_regressions() {
     let sim = qpu.simulate_statevector(3, "|101>", 100);
     assert!(*sim.probabilities.get("101").unwrap_or(&0.0) > 0.9);
 
-    // 10. Runtime shim enforces PQC groups on SSL_CTX_set1_groups_list & crate version is 0.1.1
+    // 10. Runtime shim enforces PQC groups on SSL_CTX_set1_groups_list & crate version is 0.1.2
     use crate::scanner::runtime_shim::{RuntimeShimGenerator, ShimInterceptionMode, RuntimeShimConfig};
     let shim = RuntimeShimGenerator::generate_linux_c_shim(&RuntimeShimConfig {
         mode: ShimInterceptionMode::ActiveEnforcementAndPqcUpgrade,
         ..Default::default()
     });
     assert!(shim.contains("Overriding groups") && shim.contains("X25519MLKEM768"));
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.1.1");
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.1.2");
 }
+
+#[test]
+fn test_pass8_protocol_cmvp_and_oid_verification() {
+    use crate::scanner::network_tls::NetworkTlsProbe;
+    use crate::scanner::pqc_acme_enrollment::PqcAcmeEnrollmentEngine;
+    use crate::scanner::cmvp_firmware_registry::CmvpFirmwareRegistry;
+
+    // 1. Verify ClientHello carries valid 1216-byte 0x11ec X25519MLKEM768 key_share entry
+    let ch = NetworkTlsProbe::build_pqc_client_hello("cloudflare.com");
+    let ks_marker = [0x11u8, 0xec, 0x04, 0xc0]; // group 0x11ec, key_exchange len 1216 (0x04c0)
+    let pos = ch.windows(4).position(|w| w == ks_marker)
+        .expect("ClientHello key_share must include 1216-byte 0x11ec entry");
+    let mlkem_ek = &ch[pos + 4..pos + 4 + 1152];
+    for chunk in mlkem_ek.as_chunks::<3>().0 {
+        let d0 = (chunk[0] as u16) | (((chunk[1] & 0x0F) as u16) << 8);
+        let d1 = ((chunk[1] >> 4) as u16) | ((chunk[2] as u16) << 4);
+        assert!(d0 < 3329 && d1 < 3329, "FIPS 203 coeff out of range: {}, {}", d0, d1);
+    }
+
+    // 2. Verify ServerHello parser detects RFC 8446 HelloRetryRequest magic random with 0x11ec group
+    let mut hrr = vec![0x16, 0x03, 0x03, 0x00, 0x38, 0x02, 0x00, 0x00, 0x34, 0x03, 0x03];
+    hrr.extend_from_slice(&[
+        0xCF, 0x21, 0xAD, 0x74, 0xE5, 0x9A, 0x61, 0x11,
+        0xBE, 0x1D, 0x8C, 0x02, 0x1E, 0x65, 0xB8, 0x91,
+        0xC2, 0xA2, 0x11, 0x16, 0x7A, 0xBB, 0x8C, 0x5E,
+        0x07, 0x9E, 0x09, 0xE2, 0xC8, 0xA8, 0x33, 0x9C,
+    ]);
+    hrr.extend_from_slice(&[0x00, 0x13, 0x02, 0x00, 0x00, 0x0c, 0x00, 0x2b, 0x00, 0x02, 0x03, 0x04, 0x00, 0x33, 0x00, 0x02, 0x11, 0xec]);
+    let parsed_hrr = NetworkTlsProbe::parse_server_hello(&hrr, "example.com", 443, 10).unwrap();
+    assert!(parsed_hrr.tls_version.contains("HelloRetryRequest"), "HRR must be identified: {:?}", parsed_hrr.tls_version);
+    assert!(parsed_hrr.is_post_quantum_safe, "HRR selecting 0x11ec must report PQC support");
+
+    // 3. Verify finalized NIST FIPS 204 OID (2.16.840.1.101.3.4.3.18) in ACME PKCS#10 DER CSR
+    let plan = PqcAcmeEnrollmentEngine::plan_enrollment("api.example.com", "ML-DSA-65", "https://acme.example/dir", "dns-01");
+    let der_b64: String = plan.generated_pkcs10_csr_pem
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .collect();
+    let der = crate::api::decode_strict_base64(&der_b64).expect("Valid Base64 CSR PEM");
+    let ml_dsa_65_oid = [0x06u8, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12];
+    assert!(der.windows(ml_dsa_65_oid.len()).any(|w| w == ml_dsa_65_oid), "CSR DER must embed official FIPS 204 ML-DSA-65 OID");
+
+    // 4. Verify real CMVP certificate catalog matches verified entries (#4985 OpenSSL 3.1.2, #4745 nShield 5s)
+    let openssl312 = CmvpFirmwareRegistry::attest_module("OpenSSL FIPS Provider", "3.1.2");
+    assert_eq!(openssl312.matched_certificate.map(|c| c.certificate_number), Some(4985));
+    let nshield = CmvpFirmwareRegistry::attest_module("nShield 5s", "13.2.4");
+    assert_eq!(nshield.matched_certificate.map(|c| c.certificate_number), Some(4745));
+}
+
+#[test]
+fn test_pass9_dec2026_mtc_diversity_and_ct_stability() {
+    use crate::scanner::cbom::CbomGenerator;
+    use crate::scanner::certificate_scanner::CertificateScanner;
+    use crate::scanner::constant_time::{ConstantTimeVerifier, TimingLeakageVerdict};
+    use crate::scanner::hndl_advisor::HndlAdvisor;
+    use crate::scanner::orchestrator::ComprehensiveFinding;
+    use crate::scanner::patterns::ALL_PATTERNS;
+
+    // 1. MTC Proof OID (1.3.6.1.4.1.44363.47.0) must be recognized as post-quantum hash-based
+    // and NIST DSA OID (2.16.840.1.101.3.4.3.2) must NOT be mislabeled SLH-DSA
+    let wrap_tlv = |tag: u8, data: &[u8]| -> Vec<u8> {
+        let mut out = vec![tag];
+        if data.len() < 128 {
+            out.push(data.len() as u8);
+        } else {
+            out.push(0x81);
+            out.push(data.len() as u8);
+        }
+        out.extend_from_slice(data);
+        out
+    };
+    let mtc_oid_body = [0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0xda, 0x4b, 0x2f, 0x00];
+    let mtc_alg_id = wrap_tlv(0x30, &wrap_tlv(0x06, &mtc_oid_body));
+    let mut spki_body = mtc_alg_id.clone();
+    spki_body.extend_from_slice(&wrap_tlv(0x03, &[0x00, 0xde, 0xad, 0xbe, 0xef]));
+    let spki = wrap_tlv(0x30, &spki_body);
+    let mut tbs_body = Vec::new();
+    tbs_body.extend_from_slice(&wrap_tlv(0x02, &[0x01]));
+    tbs_body.extend_from_slice(&mtc_alg_id);
+    tbs_body.extend_from_slice(&wrap_tlv(0x30, &[]));
+    let mut val_body = Vec::new();
+    val_body.extend_from_slice(&wrap_tlv(0x17, b"261203000000Z"));
+    val_body.extend_from_slice(&wrap_tlv(0x17, b"281203000000Z"));
+    tbs_body.extend_from_slice(&wrap_tlv(0x30, &val_body));
+    tbs_body.extend_from_slice(&wrap_tlv(0x30, &[]));
+    tbs_body.extend_from_slice(&spki);
+    let tbs = wrap_tlv(0x30, &tbs_body);
+    let mut cert_body = tbs;
+    cert_body.extend_from_slice(&mtc_alg_id);
+    cert_body.extend_from_slice(&wrap_tlv(0x03, &[0x00, 0x01]));
+    let mtc_der = wrap_tlv(0x30, &cert_body);
+    let parsed_mtc = CertificateScanner::parse_der_bytes(&mtc_der).expect("Valid MTC DER cert");
+    assert!(parsed_mtc.is_quantum_safe);
+    assert_eq!(parsed_mtc.signature_oid, "1.3.6.1.4.1.44363.47.0");
+    assert!(parsed_mtc.public_key_algorithm.contains("Merkle Tree Certificate"));
+
+    // 2. CBOM lattice-monoculture advisory when only lattice PQC exists vs verified diversity with MTC/SLH-DSA
+    let mut f_mlkem = ComprehensiveFinding::new("tls.rs", "ML-KEM-768", "FIPS 203 ML-KEM-768", "INFO", 1, "keep");
+    f_mlkem.rule_id = Some("PQC-MLKEM-001".to_string());
+    f_mlkem.quantum_risk = Some("SAFE".to_string());
+    let cbom_mono = CbomGenerator::generate_cbom(&[f_mlkem.clone()], "repo");
+    let pol_mono = CbomGenerator::evaluate_quantum_policy(&cbom_mono);
+    assert_eq!(pol_mono.status, "PASSED");
+    assert!(!pol_mono.has_non_lattice_diversity);
+    assert!(!pol_mono.advisories.is_empty());
+
+    let mut f_mtc = ComprehensiveFinding::new("ca.rs", "IETF PLANTS Merkle Tree Certificate", "MTCProof 1.3.6.1.4.1.44363.47.0", "INFO", 2, "keep");
+    f_mtc.rule_id = Some("PQC-MTC-001".to_string());
+    f_mtc.quantum_risk = Some("SAFE".to_string());
+    let cbom_div = CbomGenerator::generate_cbom(&[f_mlkem, f_mtc], "repo");
+    let pol_div = CbomGenerator::evaluate_quantum_policy(&cbom_div);
+    assert!(pol_div.has_non_lattice_diversity);
+    assert!(pol_div.advisories.is_empty());
+
+    // 3. New Dec 2026 rules match as expected
+    let mtc_rule = ALL_PATTERNS.iter().find(|p| p.def.id == "PQC-MTC-001").unwrap();
+    assert!(mtc_rule.regex.is_match("oid = \"1.3.6.1.4.1.44363.47.0\""));
+    let mono_rule = ALL_PATTERNS.iter().find(|p| p.def.id == "PQC-LATTICE-MONOCULTURE-001").unwrap();
+    assert!(mono_rule.regex.is_match("policy = { disable_slh_dsa: true }"));
+
+    // 4. HNDL Advisor reflects Cloudflare Dec 3, 2026 Project Quantum Leap (2027 MTC rollout)
+    let hndl = HndlAdvisor::evaluate_risk(None, None, None);
+    assert!(hndl.regulatory_timelines.iter().any(|t| t.standard_name.contains("Merkle Tree Certificates")));
+
+    // 5. ConstantTimeVerifier remains stable under repeated checks
+    for _ in 0..3 {
+        let ct = ConstantTimeVerifier::evaluate_routine("mlkem768_decaps_inner", 10_000);
+        assert_eq!(ct.verdict, TimingLeakageVerdict::ConstantTimePass);
+        assert!(ct.t_statistic < 4.5);
+    }
+}
+
+#[test]
+fn test_fips202_fips203_pure_rust_and_security_hardening() {
+    use crate::scanner::pqc_crypto::{self, mlkem768, validate_mlkem_ek_modulus};
+    use crate::scanner::acvp_validator::AcvpValidator;
+    use crate::scanner::mesh::FleetMeshState;
+
+    // 1. Official NIST FIPS 202 SHA3-256("") and SHAKE128("", 32) KATs
+    let empty_sha3 = pqc_crypto::sha3_256(b"");
+    let empty_sha3_hex: String = empty_sha3.iter().map(|b| format!("{:02x}", b)).collect();
+    assert_eq!(empty_sha3_hex, "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a");
+
+    let empty_shake = pqc_crypto::shake128(b"", 32);
+    let empty_shake_hex: String = empty_shake.iter().map(|b| format!("{:02x}", b)).collect();
+    assert_eq!(empty_shake_hex, "7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef26");
+
+    // 2. Full NIST FIPS 203 ML-KEM-768 KeyGen -> Encaps -> Decaps + Implicit Rejection
+    let d = [0x42u8; 32];
+    let z = [0x99u8; 32];
+    let m = [0x17u8; 32];
+    let (ek, dk) = mlkem768::keygen_internal(&d, &z);
+    assert_eq!(ek.len(), 1184);
+    assert_eq!(dk.len(), 2400);
+    assert!(validate_mlkem_ek_modulus(&ek, 3).is_ok(), "Generated ML-KEM-768 ek must pass FIPS 203 Sec 7.2 modulus check");
+
+    let (mut ct, ss_enc) = mlkem768::encaps_internal(&ek, &m).expect("Valid ek must encapsulate");
+    assert_eq!(ct.len(), 1088);
+    let ss_dec = mlkem768::decaps_internal(&dk, &ct).expect("Valid dk/ct must decapsulate");
+    assert_eq!(ss_enc, ss_dec, "ML-KEM-768 decapsulation must recover exact shared secret");
+
+    // Tamper 1 bit in ciphertext -> Fujisaki-Okamoto implicit rejection must yield distinct deterministic secret
+    ct[0] ^= 0x01;
+    let ss_rej = mlkem768::decaps_internal(&dk, &ct).expect("Implicit rejection returns deterministic key");
+    assert_ne!(ss_rej, ss_enc, "Tampered ciphertext must trigger FO implicit rejection");
+
+    // 3. FIPS 203 Sec 7.2 modulus validation rejects out-of-range 12-bit coefficient (0xFFF >= 3329)
+    let mut bad_ek = ek;
+    bad_ek[0] = 0xFF;
+    bad_ek[1] = 0xFF;
+    assert!(validate_mlkem_ek_modulus(&bad_ek, 3).is_err());
+    let bad_ek_hex: String = bad_ek.iter().map(|b| format!("{:02x}", b)).collect();
+    let bad_pkg = serde_json::json!({
+        "vsId": 1,
+        "algorithm": "ML-KEM",
+        "testGroups": [{
+            "tgId": 1,
+            "algorithm": "ML-KEM",
+            "mode": "encapDecap",
+            "parameterSet": "ML-KEM-768",
+            "tests": [{
+                "tcId": 99,
+                "testType": "AFT",
+                "ek": bad_ek_hex
+            }]
+        }]
+    })
+    .to_string();
+    let val_rep = AcvpValidator::validate_package(&bad_pkg).expect("Package parses cleanly");
+    assert_eq!(val_rep.total_vectors_failed, 1, "AcvpValidator must reject out-of-modulus ML-KEM encapsulation key");
+
+    // 4. Default-ON SSRF protection blocks loopback and AWS IPv6 IMDS (fd00:ec2::254)
+    assert!(crate::api::validate_network_target("http://127.0.0.1:8080/health").is_err());
+    assert!(crate::api::validate_network_target("http://[fd00:ec2::254]/latest/meta-data").is_err());
+
+    // 5. FleetMeshState does NOT fabricate a phantom node-api-daemon before daemon startup
+    let fresh_mesh = FleetMeshState::default();
+    assert!(fresh_mesh.nodes.is_empty(), "Fresh FleetMeshState must not contain fabricated nodes");
+
+    // 6. Every single pattern definition in patterns.rs MUST compile into ALL_PATTERNS with zero failures
+    let all_defs = crate::scanner::patterns::get_all_pattern_definitions();
+    assert_eq!(
+        crate::scanner::patterns::ALL_PATTERNS.len(),
+        all_defs.len(),
+        "Every pattern definition must compile cleanly in Rust regex"
+    );
+    let slh_pat = crate::scanner::patterns::ALL_PATTERNS
+        .iter()
+        .find(|p| p.def.id == "PQC-SLHDSA-001")
+        .expect("PQC-SLHDSA-001 must compile");
+    assert!(slh_pat.regex.is_match("SPHINCS+"));
+    assert!(slh_pat.regex.is_match("SLH-DSA-256f"));
+    assert!(slh_pat.regex.is_match("SLH-DSA-SHA2-128f"));
+    assert!(slh_pat.regex.is_match("SLH-DSA-SHAKE-256s"));
+}
+
+#[test]
+fn test_pass10_adversarial_math_crypto_security_regressions() {
+    use crate::scanner::pqc_crypto::{barrett_reduce_q, compress_d, mlkem768, shake256, MLKEM_Q};
+    use crate::scanner::qrng_entropy_evaluator::QrngEntropyEvaluator;
+    use crate::scanner::reporters::{CsvReporter, MarkdownReporter};
+    use crate::scanner::kmip_wire_protocol::KmipWireProtocol;
+    use crate::scanner::certificate_scanner::CertificateScanner;
+    use crate::scanner::qramm::QrammEngine;
+    use crate::scanner::oscal_exporter::OscalExporter;
+    use crate::scanner::orchestrator::ComprehensiveFinding;
+    use crate::omega::qpu_offload::QpuOffloadEngine;
+
+    // 1. Exhaustive constant-time Barrett reduction across boundaries & extremes
+    for x in [i32::MIN, i32::MIN + 1, -1_000_000, -3330, -3329, -1, 0, 1, 3328, 3329, 3330, 11_082_241, i32::MAX - 1, i32::MAX] {
+        let r = barrett_reduce_q(x) as i32;
+        assert!((0..MLKEM_Q).contains(&r), "Barrett out of range for {}: {}", x, r);
+        assert_eq!(r, x.rem_euclid(MLKEM_Q), "Barrett mismatch for {}", x);
+    }
+    for x in -50_000..=50_000 {
+        assert_eq!(barrett_reduce_q(x) as i32, x.rem_euclid(MLKEM_Q));
+    }
+
+    // 2. Exhaustive constant-time compress_d vs exact integer division over ALL 3329 * 11 pairs (KyberSlash-free)
+    for d in 1u32..=11u32 {
+        let mask = (1u64 << d) - 1;
+        for x in 0..MLKEM_Q {
+            let exact = ((((x as u64) << d) + 1664) / 3329) & mask;
+            assert_eq!(compress_d(x as i16, d) as u64, exact, "compress_d mismatch at x={} d={}", x, d);
+        }
+    }
+
+    // 3. Exact FIPS 203 Alg 18 implicit rejection + Section 7.3 dk hash corruption rejection
+    let d_seed = [0x11u8; 32];
+    let z_seed = [0x22u8; 32];
+    let m_seed = [0x33u8; 32];
+    let (ek, dk) = mlkem768::keygen_internal(&d_seed, &z_seed);
+    let (ct, ss_enc) = mlkem768::encaps_internal(&ek, &m_seed).expect("Valid ek must encapsulate");
+    let ss_dec = mlkem768::decaps_internal(&dk, &ct).expect("Valid dk must decapsulate");
+    assert_eq!(ss_enc, ss_dec, "ML-KEM-768 encaps/decaps shared secret mismatch");
+
+    let mut bad_ct = ct;
+    bad_ct[0] ^= 0x01;
+    let ss_rej = mlkem768::decaps_internal(&dk, &bad_ct).expect("Implicit rejection must return Ok(K_bar)");
+    let mut z_ct = Vec::with_capacity(32 + bad_ct.len());
+    z_ct.extend_from_slice(&dk[2368..2400]);
+    z_ct.extend_from_slice(&bad_ct);
+    let expected_rej = shake256(&z_ct, 32);
+    assert_eq!(&ss_rej[..], &expected_rej[..], "Implicit rejection MUST equal SHAKE256(z || ct, 32)");
+    assert_ne!(ss_rej, ss_enc);
+
+    let mut bad_dk = dk;
+    bad_dk[2350] ^= 0x80; // Corrupt H(ek) inside dk[2336..2368]
+    assert!(mlkem768::decaps_internal(&bad_dk, &ct).is_err(), "FIPS 203 §7.3 must reject corrupted H(ek) in dk");
+
+    // 3b. Cross-verify pure-Rust FIPS 203 ML-KEM-768 byte-for-byte against system OpenSSL 3.5+ if available
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Ok(ver_out) = std::process::Command::new("/usr/bin/openssl").arg("version").output() {
+        let ver_str = String::from_utf8_lossy(&ver_out.stdout);
+        if ver_out.status.success() && (ver_str.contains("OpenSSL 3.5") || ver_str.contains("OpenSSL 3.6") || ver_str.contains("OpenSSL 3.7") || ver_str.contains("OpenSSL 4.")) {
+            let tmp_dir = std::env::temp_dir().join(format!("pqcanary_mlkem_interop_{}", std::process::id()));
+            let _ = std::fs::create_dir_all(&tmp_dir);
+            let priv_pem = tmp_dir.join("sk.pem");
+            let pub_der = tmp_dir.join("pk.der");
+            let ct_path = tmp_dir.join("ct.bin");
+            let ss_path = tmp_dir.join("ss.bin");
+            let gen_ok = std::process::Command::new("/usr/bin/openssl")
+                .args(["genpkey", "-algorithm", "ML-KEM-768", "-out", priv_pem.to_str().unwrap()])
+                .status()
+                .is_ok_and(|s| s.success());
+            let pub_ok = gen_ok && std::process::Command::new("/usr/bin/openssl")
+                .args(["pkey", "-in", priv_pem.to_str().unwrap(), "-pubout", "-outform", "DER", "-out", pub_der.to_str().unwrap()])
+                .status()
+                .is_ok_and(|s| s.success());
+            if pub_ok {
+                let spki = std::fs::read(&pub_der).expect("Read OpenSSL ML-KEM-768 SPKI DER");
+                assert!(spki.len() >= mlkem768::EK_LEN, "OpenSSL SPKI too short");
+                let mut ossl_ek = [0u8; mlkem768::EK_LEN];
+                ossl_ek.copy_from_slice(&spki[spki.len() - mlkem768::EK_LEN..]);
+                let (rust_ct, rust_ss) = mlkem768::encaps_internal(&ossl_ek, &[0xA5u8; 32]).expect("Pure-Rust encaps on OpenSSL ek");
+                std::fs::write(&ct_path, rust_ct).expect("Write Rust ciphertext");
+                let decap_ok = std::process::Command::new("/usr/bin/openssl")
+                    .args([
+                        "pkeyutl", "-decap",
+                        "-inkey", priv_pem.to_str().unwrap(),
+                        "-in", ct_path.to_str().unwrap(),
+                        "-out", ss_path.to_str().unwrap(),
+                    ])
+                    .status()
+                    .is_ok_and(|s| s.success());
+                assert!(decap_ok, "OpenSSL 3.5+ must decapsulate pure-Rust FIPS 203 ML-KEM-768 ciphertext");
+                let ossl_ss = std::fs::read(&ss_path).expect("Read OpenSSL shared secret");
+                assert_eq!(&ossl_ss[..], &rust_ss[..], "Pure-Rust FIPS 203 ML-KEM-768 shared secret MUST match OpenSSL byte-for-byte!");
+            }
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+    }
+
+    // 4. SP 800-90B IID live OS CSPRNG passes & 50% biased 6-bit stream fails Compression Estimator
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut os_buf = vec![0u8; 65_536];
+        getrandom::getrandom(&mut os_buf).expect("OS CSPRNG");
+        let os_rep = QrngEntropyEvaluator::evaluate_sample("OS_CSPRNG_64K", &os_buf);
+        assert!(os_rep.iid_hypothesis_passed, "64 KiB OS CSPRNG must pass SP 800-90B §5.1 IID test");
+        assert!(os_rep.is_fips203_seed_safe, "64 KiB OS CSPRNG must pass FIPS 203 seed evaluation: {}", os_rep.composite_min_entropy_h_inf);
+    }
+    let biased_6bit: Vec<u8> = (0u32..6000).map(|i| if i % 2 == 0 { 0x00 } else { (i.wrapping_mul(37) & 0xFF) as u8 }).collect();
+    let biased_rep = QrngEntropyEvaluator::evaluate_sample("Biased_6Bit", &biased_6bit);
+    assert!(biased_rep.compression_min_entropy_per_bit <= 0.35, "Biased stream must score low on compression: {}", biased_rep.compression_min_entropy_per_bit);
+    assert!(!biased_rep.is_fips203_seed_safe);
+
+    // 5. CSV formula injection with leading CR/LF/whitespace & Markdown XSS/pipe escaping
+    let hostile = ComprehensiveFinding {
+        file_path: "src/<script>alert(1)</script>|evil.rs".to_string(),
+        vulnerability_class: "\r=CMD|' /C calc'!A0".to_string(),
+        description: "desc\nwith|pipe`tick".to_string(),
+        severity: "HIGH".to_string(),
+        line_number: 1,
+        remediation: "\t+2+3".to_string(),
+        rule_id: Some("TEST-001".to_string()),
+        quantum_risk: Some("VULNERABLE".to_string()),
+        confidence: Some("HIGH".to_string()),
+        snippet: None,
+        column_number: None,
+        fingerprint: None,
+    };
+    let csv = CsvReporter::generate(std::slice::from_ref(&hostile));
+    assert!(csv.contains("'\r=CMD") || csv.contains("'=CMD"), "CSV must neutralize leading-whitespace/CR formula: {}", csv);
+    let md = MarkdownReporter::generate(&[hostile], "repo");
+    assert!(!md.contains("<script>"), "Markdown report must escape HTML tags: {}", md);
+
+    // 6. Extended SSRF protection: 0.0.0.0/8, IPv4-compatible ::127.0.0.1, 6to4 2002::/16, Alibaba metadata 100.100.100.200
+    assert!(crate::api::validate_network_target("http://0.0.0.0:8080").is_err());
+    assert!(crate::api::validate_network_target("http://[::127.0.0.1]:8080").is_err());
+    assert!(crate::api::validate_network_target("http://[2002:7f00:0001::1]/").is_err());
+    assert!(crate::api::validate_network_target("http://100.100.100.200/latest/meta-data").is_err());
+
+    // 7. KMIP ECDSA vs DSA vs ML-DSA TTLV wire enum codes (Tag 0x420028, Type 0x05, Len 4)
+    let find_kmip_algo = |frame: &[u8]| -> Option<u32> {
+        frame.windows(12).find_map(|w| {
+            if w[0..8] == [0x42, 0x00, 0x28, 0x05, 0x00, 0x00, 0x00, 0x04] {
+                Some(u32::from_be_bytes([w[8], w[9], w[10], w[11]]))
+            } else {
+                None
+            }
+        })
+    };
+    let kmip_ecdsa = KmipWireProtocol::encode_create_key_pair_request("ECDSA", 256);
+    assert_eq!(find_kmip_algo(&kmip_ecdsa), Some(0x06), "KMIP ECDSA must map to 0x06 (not DSA 0x05)");
+    let kmip_dsa = KmipWireProtocol::encode_create_key_pair_request("DSA", 2048);
+    assert_eq!(find_kmip_algo(&kmip_dsa), Some(0x05));
+    let kmip_mldsa = KmipWireProtocol::encode_create_key_pair_request("ML-DSA-65", 65);
+    assert_eq!(find_kmip_algo(&kmip_mldsa), Some(0x3D));
+
+    // 8. X.509 OID prefix fix: classical DSA-with-SHA256 (2.16.840.1.101.3.4.3.2) must NOT classify as PQC ML-DSA!
+    let der_tlv = |tag: u8, val: &[u8]| -> Vec<u8> {
+        let mut out = vec![tag];
+        if val.len() < 128 {
+            out.push(val.len() as u8);
+        } else if val.len() < 256 {
+            out.push(0x81);
+            out.push(val.len() as u8);
+        } else {
+            out.push(0x82);
+            out.push((val.len() >> 8) as u8);
+            out.push((val.len() & 0xFF) as u8);
+        }
+        out.extend_from_slice(val);
+        out
+    };
+    let dsa_sha256_oid = [0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x02];
+    let dsa_sig_alg = der_tlv(0x30, &dsa_sha256_oid);
+    let rsa_spki = der_tlv(0x30, &[
+        0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00,
+        0x03, 0x04, 0x00, 0x30, 0x01, 0x00,
+    ]);
+    let validity = der_tlv(0x30, &[
+        0x17, 0x0d, b'2', b'5', b'0', b'1', b'0', b'1', b'0', b'0', b'0', b'0', b'0', b'0', b'Z',
+        0x17, 0x0d, b'3', b'0', b'0', b'1', b'0', b'1', b'0', b'0', b'0', b'0', b'0', b'0', b'Z',
+    ]);
+    let cn = der_tlv(0x30, &der_tlv(0x31, &der_tlv(0x30, &[0x06, 0x03, 0x55, 0x04, 0x03, 0x0c, 0x04, b'T', b'e', b's', b't'])));
+    let mut tbs = Vec::new();
+    tbs.extend(der_tlv(0xa0, &[0x02, 0x01, 0x02]));
+    tbs.extend(der_tlv(0x02, &[0x01]));
+    tbs.extend(&dsa_sig_alg);
+    tbs.extend(&cn);
+    tbs.extend(&validity);
+    tbs.extend(&cn);
+    tbs.extend(&rsa_spki);
+    let mut cert_body = der_tlv(0x30, &tbs);
+    cert_body.extend(&dsa_sig_alg);
+    cert_body.extend(der_tlv(0x03, &[0x00, 0x01]));
+    let dsa_cert_der = der_tlv(0x30, &cert_body);
+    let parsed_dsa = CertificateScanner::parse_der_bytes(&dsa_cert_der).expect("DSA-SHA256 cert must parse");
+    assert!(!parsed_dsa.is_quantum_safe, "Classical DSA-with-SHA256 OID 2.16.840.1.101.3.4.3.2 must NEVER be classified quantum-safe!");
+
+    // 9. QRAMM critical finding posture cap + OSCAL word-boundary check ("description" != "des")
+    let crit_f = ComprehensiveFinding {
+        file_path: "auth.rs".to_string(),
+        vulnerability_class: "Broken RSA-1024 key".to_string(),
+        description: "description of authentication metadata".to_string(),
+        severity: "CRITICAL".to_string(),
+        line_number: 10,
+        remediation: "Upgrade".to_string(),
+        rule_id: Some("RSA-1024".to_string()),
+        quantum_risk: Some("VULNERABLE".to_string()),
+        confidence: Some("HIGH".to_string()),
+        snippet: None,
+        column_number: None,
+        fingerprint: None,
+    };
+    let mut mix = vec![crit_f];
+    for i in 0..20 {
+        mix.push(ComprehensiveFinding {
+            file_path: format!("pqc_{}.rs", i),
+            vulnerability_class: "ML-KEM-768".to_string(),
+            description: "Safe ML-KEM-768".to_string(),
+            severity: "INFO".to_string(),
+            line_number: 1,
+            remediation: "Keep".to_string(),
+            rule_id: Some("PQC-MLKEM-001".to_string()),
+            quantum_risk: Some("SAFE".to_string()),
+            confidence: Some("HIGH".to_string()),
+            snippet: None,
+            column_number: None,
+            fingerprint: None,
+        });
+    }
+    let qramm = QrammEngine::calculate_score(&mix);
+    assert!(qramm.readiness_score < 50.0 && qramm.posture_level == "AT_RISK",
+        "Presence of CRITICAL vulnerable finding must cap QRAMM below 50% AT_RISK: score={} posture={}", qramm.readiness_score, qramm.posture_level);
+    let empty_qramm = QrammEngine::calculate_score(&[]);
+    assert_eq!(empty_qramm.posture_level, "NO_CRYPTO_DETECTED");
+
+    let safe_desc_only = ComprehensiveFinding {
+        file_path: "safe.rs".to_string(),
+        vulnerability_class: "ML-KEM-768".to_string(),
+        description: "description of safe ML-KEM-768 key encapsulation".to_string(),
+        severity: "INFO".to_string(),
+        line_number: 1,
+        remediation: "Maintain".to_string(),
+        rule_id: Some("PQC-MLKEM-001".to_string()),
+        quantum_risk: Some("SAFE".to_string()),
+        confidence: Some("HIGH".to_string()),
+        snippet: None,
+        column_number: None,
+        fingerprint: None,
+    };
+    let oscal = OscalExporter::evaluate_compliance("Test", &[safe_desc_only]);
+    assert_eq!(oscal.non_compliant_controls_count, 0, "Substring 'des' inside 'description' must NOT fail OSCAL compliance: {:?}", oscal.assessed_controls);
+    assert_eq!(oscal.overall_audit_verdict, "PASSED");
+
+    // 10. OpenQASM little-endian bit order check in oracle pre-MCZ X layer
+    let qasm_0101 = QpuOffloadEngine::generate_grover_oracle_qasm(4, "0101");
+    let oracle_pre_mcz = qasm_0101.split("ccx q[0], q[1], anc[0];").next().unwrap_or("");
+    assert!(oracle_pre_mcz.contains("x q[3];") && oracle_pre_mcz.contains("x q[1];"),
+        "Little-endian '0101' (q[3]=0, q[2]=1, q[1]=0, q[0]=1) must flip q[3] and q[1] in oracle: {}", oracle_pre_mcz);
+    assert!(!oracle_pre_mcz.contains("x q[0];") && !oracle_pre_mcz.contains("x q[2];"),
+        "Oracle for '0101' must NOT flip q[0]=1 or q[2]=1: {}", oracle_pre_mcz);
+}
+
+#[test]
+fn test_pass11_full_fips203_204_205_and_mtc_live_interop() {
+    use crate::scanner::pqc_crypto::{mlkem, mlkem512, mlkem1024};
+    use crate::scanner::pqc_signatures::{mldsa, slhdsa};
+    use crate::scanner::mtc_verifier::MtcVerifier;
+    use crate::scanner::acvp_validator::AcvpValidator;
+
+    // 1. Self-contained ML-KEM-512 & ML-KEM-1024 keygen/encaps/decaps + implicit rejection
+    let (ek512, dk512) = mlkem512::keygen_internal(&[0x41; 32], &[0x42; 32]);
+    let (ct512, ss512_e) = mlkem512::encaps_internal(&ek512, &[0x43; 32]).unwrap();
+    let ss512_d = mlkem512::decaps_internal(&dk512, &ct512).unwrap();
+    assert_eq!(ss512_e, ss512_d, "ML-KEM-512 roundtrip failed");
+    let mut bad_ct512 = ct512;
+    bad_ct512[5] ^= 0x80;
+    assert_ne!(mlkem512::decaps_internal(&dk512, &bad_ct512).unwrap(), ss512_e);
+
+    let (ek1024, dk1024) = mlkem1024::keygen_internal(&[0x51; 32], &[0x52; 32]);
+    let (ct1024, ss1024_e) = mlkem1024::encaps_internal(&ek1024, &[0x53; 32]).unwrap();
+    let ss1024_d = mlkem1024::decaps_internal(&dk1024, &ct1024).unwrap();
+    assert_eq!(ss1024_e, ss1024_d, "ML-KEM-1024 roundtrip failed");
+
+    // 2. ML-DSA NTT <-> InvNTT roundtrip mod q = 8380417
+    let mut poly = [0i64; 256];
+    for i in 0..256 {
+        poly[i] = ((i as i64) * 31337 + 17) % mldsa::Q;
+    }
+    let rt = mldsa::inv_ntt(&mldsa::ntt(&poly));
+    assert_eq!(rt, poly, "FIPS 204 ML-DSA NTT/InvNTT roundtrip failed");
+
+    // 3. Live OpenSSL 3.5+ byte-for-byte cross-verification across ALL 3 ML-KEM, ALL 3 ML-DSA, and SHA2/SHAKE SLH-DSA!
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Ok(ver_out) = std::process::Command::new("/usr/bin/openssl").arg("version").output() {
+        let ver_str = String::from_utf8_lossy(&ver_out.stdout);
+        if ver_out.status.success() && (ver_str.contains("OpenSSL 3.5") || ver_str.contains("OpenSSL 3.6") || ver_str.contains("OpenSSL 3.7") || ver_str.contains("OpenSSL 4.")) {
+            let tmp_dir = std::env::temp_dir().join(format!("pqcanary_pqc_full_interop_{}", std::process::id()));
+            let _ = std::fs::create_dir_all(&tmp_dir);
+            let msg_path = tmp_dir.join("msg.bin");
+            let msg_bytes = b"PQCanary Dec 2026 FIPS 203/204/205 Interop Verification Message";
+            std::fs::write(&msg_path, msg_bytes).unwrap();
+            let to_hex = |b: &[u8]| -> String { b.iter().map(|x| format!("{:02x}", x)).collect() };
+
+            // 3a. ML-KEM-512, ML-KEM-768, ML-KEM-1024
+            for p in [mlkem::ML_KEM_512, mlkem::ML_KEM_768, mlkem::ML_KEM_1024] {
+                let sk = tmp_dir.join(format!("{}.pem", p.name));
+                let pk = tmp_dir.join(format!("{}.der", p.name));
+                let ct = tmp_dir.join(format!("{}.ct", p.name));
+                let ss = tmp_dir.join(format!("{}.ss", p.name));
+                assert!(std::process::Command::new("/usr/bin/openssl")
+                    .args(["genpkey", "-algorithm", p.name, "-out", sk.to_str().unwrap()])
+                    .status().unwrap().success());
+                assert!(std::process::Command::new("/usr/bin/openssl")
+                    .args(["pkey", "-in", sk.to_str().unwrap(), "-pubout", "-outform", "DER", "-out", pk.to_str().unwrap()])
+                    .status().unwrap().success());
+                let spki = std::fs::read(&pk).unwrap();
+                let raw_ek = &spki[spki.len() - p.ek_len..];
+                let (rust_ct, rust_ss) = mlkem::encaps_internal(p, raw_ek, &[0x7Au8; 32]).unwrap();
+                std::fs::write(&ct, &rust_ct).unwrap();
+                assert!(std::process::Command::new("/usr/bin/openssl")
+                    .args(["pkeyutl", "-decap", "-inkey", sk.to_str().unwrap(), "-in", ct.to_str().unwrap(), "-out", ss.to_str().unwrap()])
+                    .status().unwrap().success());
+                let ossl_ss = std::fs::read(&ss).unwrap();
+                assert_eq!(ossl_ss.as_slice(), rust_ss.as_slice(), "{} OpenSSL interop mismatch!", p.name);
+            }
+
+            // 3b. ML-DSA-44, ML-DSA-65, ML-DSA-87 (valid + tampered + AcvpValidator)
+            for p in [mldsa::ML_DSA_44, mldsa::ML_DSA_65, mldsa::ML_DSA_87] {
+                let sk = tmp_dir.join(format!("{}.pem", p.name));
+                let pk = tmp_dir.join(format!("{}.der", p.name));
+                let sig = tmp_dir.join(format!("{}.sig", p.name));
+                assert!(std::process::Command::new("/usr/bin/openssl")
+                    .args(["genpkey", "-algorithm", p.name, "-out", sk.to_str().unwrap()])
+                    .status().unwrap().success());
+                assert!(std::process::Command::new("/usr/bin/openssl")
+                    .args(["pkey", "-in", sk.to_str().unwrap(), "-pubout", "-outform", "DER", "-out", pk.to_str().unwrap()])
+                    .status().unwrap().success());
+                assert!(std::process::Command::new("/usr/bin/openssl")
+                    .args(["pkeyutl", "-sign", "-inkey", sk.to_str().unwrap(), "-in", msg_path.to_str().unwrap(), "-out", sig.to_str().unwrap()])
+                    .status().unwrap().success());
+                let spki = std::fs::read(&pk).unwrap();
+                let raw_pk = &spki[spki.len() - p.pk_len..];
+                let raw_sig = std::fs::read(&sig).unwrap();
+                assert!(mldsa::verify(p, raw_pk, msg_bytes, &raw_sig, b"").unwrap(), "{} MUST verify authentic OpenSSL signature!", p.name);
+                let mut tampered = raw_sig.clone();
+                tampered[0] ^= 0x01;
+                assert!(!mldsa::verify(p, raw_pk, msg_bytes, &tampered, b"").unwrap(), "{} MUST reject tampered signature!", p.name);
+
+                // Validate through AcvpValidator too
+                let acvp_json = serde_json::json!({
+                    "vsId": 204,
+                    "algorithm": p.name,
+                    "testGroups": [{
+                        "tgId": 1,
+                        "algorithm": p.name,
+                        "mode": "sigVer",
+                        "parameterSet": p.name,
+                        "signatureInterface": "external",
+                        "tests": [
+                            {"tcId": 1, "testType": "AFT", "pk": to_hex(raw_pk), "msg": to_hex(msg_bytes), "sig": to_hex(&raw_sig), "testPassed": true},
+                            {"tcId": 2, "testType": "AFT", "pk": to_hex(raw_pk), "msg": to_hex(msg_bytes), "sig": to_hex(&tampered), "testPassed": false}
+                        ]
+                    }]
+                }).to_string();
+                let rep = AcvpValidator::validate_package(&acvp_json).unwrap();
+                assert_eq!(rep.total_vectors_passed, 2, "{} ACVP sigVer failed: {:?}", p.name, rep.failure_details);
+            }
+
+            // 3c. SLH-DSA across ALL 3 security categories (n=16, 24, 32), BOTH SHA2 & SHAKE, and BOTH f & s variants
+            for name in [
+                "SLH-DSA-SHA2-128s",
+                "SLH-DSA-SHAKE-128s",
+                "SLH-DSA-SHA2-128f",
+                "SLH-DSA-SHAKE-128f",
+                "SLH-DSA-SHA2-192f",
+                "SLH-DSA-SHAKE-192f",
+                "SLH-DSA-SHA2-256f",
+                "SLH-DSA-SHAKE-256f",
+            ] {
+                let p = slhdsa::params_from_name(name).unwrap();
+                let sk = tmp_dir.join(format!("{}.pem", name));
+                let pk = tmp_dir.join(format!("{}.der", name));
+                let sig = tmp_dir.join(format!("{}.sig", name));
+                assert!(std::process::Command::new("/usr/bin/openssl")
+                    .args(["genpkey", "-algorithm", name, "-out", sk.to_str().unwrap()])
+                    .status().unwrap().success());
+                assert!(std::process::Command::new("/usr/bin/openssl")
+                    .args(["pkey", "-in", sk.to_str().unwrap(), "-pubout", "-outform", "DER", "-out", pk.to_str().unwrap()])
+                    .status().unwrap().success());
+                assert!(std::process::Command::new("/usr/bin/openssl")
+                    .args(["pkeyutl", "-sign", "-inkey", sk.to_str().unwrap(), "-in", msg_path.to_str().unwrap(), "-out", sig.to_str().unwrap()])
+                    .status().unwrap().success());
+                let spki = std::fs::read(&pk).unwrap();
+                let raw_pk = &spki[spki.len() - p.pk_len()..];
+                let raw_sig = std::fs::read(&sig).unwrap();
+                assert!(slhdsa::verify(p, raw_pk, msg_bytes, &raw_sig, b"").unwrap(), "{} MUST verify authentic OpenSSL signature!", name);
+                let mut tampered = raw_sig.clone();
+                tampered[p.n + 3] ^= 0x40;
+                assert!(!slhdsa::verify(p, raw_pk, msg_bytes, &tampered, b"").unwrap(), "{} MUST reject tampered signature!", name);
+            }
+
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+    }
+
+    // 4. IETF PLANTS Merkle Tree Certificate (MTC) inclusion + consistency proof verification
+    let entries: Vec<&[u8]> = vec![
+        b"mtc:leaf0:cloudflare.com",
+        b"mtc:leaf1:nist.gov",
+        b"mtc:leaf2:pqcanary.iqumnov.com",
+        b"mtc:leaf3:ietf.org",
+        b"mtc:leaf4:kernel.org",
+        b"mtc:leaf5:rust-lang.org",
+        b"mtc:leaf6:openssl.org",
+    ];
+    let now = crate::current_unix_secs();
+    for leaf_idx in 0..entries.len() {
+        let proof = MtcVerifier::generate_inclusion_proof(
+            "pqcanary.iqumnov.com",
+            &entries,
+            leaf_idx,
+            Some(now.saturating_sub(3600)),
+            Some(now + 86_400),
+        ).unwrap();
+        let res = MtcVerifier::verify_inclusion_proof(&proof).unwrap();
+        assert!(res.verified, "MTC inclusion failed for leaf {}: {}", leaf_idx, res.details);
+
+        // Tamper entry byte -> MUST fail verification
+        let mut bad_proof = proof.clone();
+        bad_proof.entry_hex = format!("ff{}", &bad_proof.entry_hex[2..]);
+        let bad_res = MtcVerifier::verify_inclusion_proof(&bad_proof).unwrap();
+        assert!(!bad_res.verified, "Tampered MTC leaf must fail verification");
+    }
+
+    // Expired Landmark window -> MUST fail verification even with valid hash
+    let expired_proof = MtcVerifier::generate_inclusion_proof("expired.example", &entries, 2, Some(1000), Some(2000)).unwrap();
+    let exp_res = MtcVerifier::verify_inclusion_proof(&expired_proof).unwrap();
+    assert!(!exp_res.verified && !exp_res.landmark_window_valid);
+
+    // Consistency proofs across power-of-2 & non-power-of-2 Landmark tree sizes
+    for first_sz in 1..=entries.len() {
+        let cproof = MtcVerifier::generate_consistency_proof(&entries, first_sz).unwrap();
+        let cres = MtcVerifier::verify_consistency_proof(&cproof).unwrap();
+        assert!(cres.verified, "MTC consistency proof failed for {}->{}: {}", first_sz, entries.len(), cres.details);
+    }
+}
+
+#[test]
+fn test_pass12_interprocedural_dataflow_all_8_languages_and_guards() {
+    use crate::scanner::dataflow_engine::InterproceduralDataflowEngine;
+
+    // 1. Java: 3-file cross-file parameter taint (`App.java -> CryptoService.java -> CipherFactory.java`)
+    let java_files = vec![
+        (
+            "src/App.java".to_string(),
+            r#"
+            public class App {
+                public static final String LEGACY_CIPHER = "DES/ECB/PKCS5Padding";
+                public void run() {
+                    String chosen = LEGACY_CIPHER;
+                    CryptoService.encryptPayload(chosen);
+                }
+            }
+            "#
+            .to_string(),
+        ),
+        (
+            "src/CryptoService.java".to_string(),
+            r#"
+            public class CryptoService {
+                public static void encryptPayload(String transform) {
+                    CipherFactory.buildCipher(transform);
+                }
+            }
+            "#
+            .to_string(),
+        ),
+        (
+            "src/CipherFactory.java".to_string(),
+            r#"
+            public class CipherFactory {
+                public static void buildCipher(String mode) throws Exception {
+                    Cipher c = Cipher.getInstance(mode);
+                }
+            }
+            "#
+            .to_string(),
+        ),
+    ];
+    let java_rep = InterproceduralDataflowEngine::analyze_files(&java_files);
+    assert!(
+        java_rep.findings.iter().any(|f| {
+            f.sink_file == "src/CipherFactory.java"
+                && f.sink_api.contains("Cipher.getInstance")
+                && f.hops >= 2
+                && f.taint_label.contains("DES")
+        }),
+        "Java 3-file cross-file taint must reach Cipher.getInstance across >=2 hops; got: {:?}",
+        java_rep.findings
+    );
+
+    // 2. Go: 3-file cross-file return-value + key-size taint (`cfg.go -> svc.go -> keygen.go`)
+    let go_files = vec![
+        (
+            "pkg/cfg.go".to_string(),
+            r#"
+            package pkg
+            func DefaultRsaBits() int {
+                return 1024
+            }
+            "#
+            .to_string(),
+        ),
+        (
+            "pkg/svc.go".to_string(),
+            r#"
+            package pkg
+            func ProvisionTls() {
+                bits := DefaultRsaBits()
+                GenerateSigningKey(bits)
+            }
+            "#
+            .to_string(),
+        ),
+        (
+            "pkg/keygen.go".to_string(),
+            r#"
+            package pkg
+            func GenerateSigningKey(keyBits int) {
+                rsa.GenerateKey(rand.Reader, keyBits)
+            }
+            "#
+            .to_string(),
+        ),
+    ];
+    let go_rep = InterproceduralDataflowEngine::analyze_files(&go_files);
+    assert!(
+        go_rep.findings.iter().any(|f| {
+            f.sink_file == "pkg/keygen.go"
+                && f.sink_api.contains("rsa.GenerateKey")
+                && f.taint_label.contains("1024-bit")
+        }),
+        "Go 3-file return+param key-size taint must reach rsa.GenerateKey; got: {:?}",
+        go_rep.findings
+    );
+
+    // 3. C/C++: #define macro + multi-hop EVP_MD_fetch & RSA_generate_key_ex
+    let cpp_files = vec![
+        (
+            "include/crypto_cfg.h".to_string(),
+            r#"
+            #define LEGACY_DIGEST "MD5"
+            #define LEGACY_RSA_BITS 1024
+            "#
+            .to_string(),
+        ),
+        (
+            "src/init.cpp".to_string(),
+            r#"
+            void bootstrap_crypto() {
+                init_digest(LEGACY_DIGEST);
+                init_rsa(LEGACY_RSA_BITS);
+            }
+            "#
+            .to_string(),
+        ),
+        (
+            "src/openssl_wrap.c".to_string(),
+            r#"
+            void init_digest(const char *alg_name) {
+                EVP_MD_fetch(NULL, alg_name, NULL);
+            }
+            void init_rsa(int bits) {
+                RSA_generate_key_ex(rsa, bits, e, NULL);
+            }
+            "#
+            .to_string(),
+        ),
+    ];
+    let cpp_rep = InterproceduralDataflowEngine::analyze_files(&cpp_files);
+    assert!(
+        cpp_rep.findings.iter().any(|f| f.sink_api.contains("EVP_MD_fetch") && f.taint_label.contains("MD5")),
+        "C/C++ #define taint must reach EVP_MD_fetch; got: {:?}",
+        cpp_rep.findings
+    );
+    assert!(
+        cpp_rep.findings.iter().any(|f| f.sink_api.contains("RSA_generate_key_ex") && f.taint_label.contains("1024-bit")),
+        "C/C++ #define key bits must reach RSA_generate_key_ex; got: {:?}",
+        cpp_rep.findings
+    );
+
+    // 4. Rust + TypeScript + Python cross-file taint
+    let polyglot_files = vec![
+        ("a.ts".to_string(), "export const WEAK_CIPHER = \"rc4\";\nfunction start() { applyCipher(WEAK_CIPHER); }\n".to_string()),
+        ("b.js".to_string(), "function applyCipher(alg) { crypto.createCipheriv(alg, key, iv); }\n".to_string()),
+        ("cfg.py".to_string(), "HASH_ALG = \"sha1\"\ndef run_hash():\n    do_digest(HASH_ALG)\n".to_string()),
+        ("sink.py".to_string(), "def do_digest(name):\n    hashlib.new(name)\n".to_string()),
+        ("policy.rs".to_string(), "pub const LEGACY_HASH: &str = \"SHA1\";\npub fn boot() { dispatch_hash(LEGACY_HASH); }\n".to_string()),
+        ("engine.rs".to_string(), "pub fn dispatch_hash(alg: &str) { openssl::hash::MessageDigest::from_name(alg); }\n".to_string()),
+    ];
+    let poly_rep = InterproceduralDataflowEngine::analyze_files(&polyglot_files);
+    assert!(poly_rep.findings.iter().any(|f| f.sink_file == "b.js" && f.taint_label.contains("RC4")), "TS->JS taint missed: {:?}", poly_rep.findings);
+    assert!(poly_rep.findings.iter().any(|f| f.sink_file == "sink.py" && f.taint_label.contains("SHA-1")), "Python taint missed: {:?}", poly_rep.findings);
+    assert!(poly_rep.findings.iter().any(|f| f.sink_file == "engine.rs" && f.taint_label.contains("SHA-1")), "Rust taint missed: {:?}", poly_rep.findings);
+
+    // 5. Guard / Sanitizer Suppression: defensive rejection MUST NOT produce a finding
+    let guarded_files = vec![
+        (
+            "src/Guard.java".to_string(),
+            r#"
+            public class Guard {
+                public static void entry() {
+                    safeCreate("MD5");
+                }
+                public static void safeCreate(String alg) throws Exception {
+                    if (alg.equals("MD5")) {
+                        throw new IllegalArgumentException("forbidden");
+                    }
+                    Cipher.getInstance(alg);
+                }
+            }
+            "#
+            .to_string(),
+        ),
+        (
+            "src/guard.rs".to_string(),
+            r#"
+            fn caller() {
+                validated_hash("MD5");
+            }
+            fn validated_hash(alg: &str) -> Result<(), &'static str> {
+                if alg == "MD5" {
+                    return Err("rejected");
+                }
+                let _ = MessageDigest::from_name(alg);
+                Ok(())
+            }
+            "#
+            .to_string(),
+        ),
+    ];
+    let guard_rep = InterproceduralDataflowEngine::analyze_files(&guarded_files);
+    assert!(
+        guard_rep.findings.is_empty(),
+        "Guarded sinks rejecting MD5 must be suppressed; got false positives: {:?}",
+        guard_rep.findings
+    );
+
+    // 6. Flow-sensitive safe reassignment MUST clear prior taint, while `this.field` class-field taint MUST be caught
+    let flow_files = vec![
+        (
+            "src/reassigned.rs".to_string(),
+            r#"
+            fn safe_override() {
+                let mut alg = "MD5";
+                alg = "SHA-384";
+                let _ = openssl::hash::MessageDigest::from_name(alg);
+            }
+            "#
+            .to_string(),
+        ),
+        (
+            "src/FieldLeak.java".to_string(),
+            r#"
+            public class FieldLeak {
+                private String activeCipher;
+                public FieldLeak() {
+                    this.activeCipher = "DES/ECB/PKCS5Padding";
+                }
+                public void seal() throws Exception {
+                    Cipher.getInstance(this.activeCipher);
+                }
+            }
+            "#
+            .to_string(),
+        ),
+    ];
+    let flow_rep = InterproceduralDataflowEngine::analyze_files(&flow_files);
+    assert!(
+        !flow_rep.findings.iter().any(|f| f.sink_file == "src/reassigned.rs"),
+        "Safe reassignment alg = \"SHA-384\" must clear prior MD5 taint; got: {:?}",
+        flow_rep.findings
+    );
+    assert!(
+        flow_rep.findings.iter().any(|f| f.sink_file == "src/FieldLeak.java" && f.taint_label.contains("DES")),
+        "Cross-method this.activeCipher field taint must reach Cipher.getInstance; got: {:?}",
+        flow_rep.findings
+    );
+}
+
+#[test]
+fn test_pass14_dataflow_virtual_dispatch_flow_sensitivity_and_reflection() {
+    use crate::scanner::dataflow_engine::InterproceduralDataflowEngine;
+
+    // 1. Java OOP: concrete SafeProvider MUST NOT bleed from sibling LegacyProvider,
+    //    while polymorphic interface HashProvider MUST catch LegacyProvider via CHA virtual dispatch,
+    //    and 3-level inheritance GrandBase -> Mid -> Leaf MUST resolve inherited method!
+    let oop_files = vec![
+        (
+            "src/Providers.java".to_string(),
+            r#"
+            public interface HashProvider {
+                String algo();
+            }
+            public class SafeProvider implements HashProvider {
+                public String algo() { return "SHA-384"; }
+            }
+            public class LegacyProvider implements HashProvider {
+                public String algo() { return "MD5"; }
+            }
+            public class GrandBase {
+                public String cipherMode() { return "DES/ECB/PKCS5Padding"; }
+            }
+            public class Mid extends GrandBase {}
+            public class Leaf extends Mid {}
+            "#
+            .to_string(),
+        ),
+        (
+            "src/SafeCaller.java".to_string(),
+            r#"
+            public class SafeCaller {
+                public void runSafe() throws Exception {
+                    HashProvider p = new SafeProvider();
+                    MessageDigest.getInstance(p.algo());
+                }
+            }
+            "#
+            .to_string(),
+        ),
+        (
+            "src/PolyCaller.java".to_string(),
+            r#"
+            public class PolyCaller {
+                public void runAny(HashProvider provider) throws Exception {
+                    MessageDigest.getInstance(provider.algo());
+                }
+            }
+            "#
+            .to_string(),
+        ),
+        (
+            "src/InheritCaller.java".to_string(),
+            r#"
+            public class InheritCaller {
+                public void runDeep() throws Exception {
+                    Leaf leaf = new Leaf();
+                    Cipher.getInstance(leaf.cipherMode());
+                }
+            }
+            "#
+            .to_string(),
+        ),
+    ];
+    let oop_rep = InterproceduralDataflowEngine::analyze_files(&oop_files);
+    assert!(oop_rep.types_indexed >= 6, "Expected >=6 indexed types, got {}", oop_rep.types_indexed);
+    assert!(
+        !oop_rep.findings.iter().any(|f| f.sink_file == "src/SafeCaller.java"),
+        "Concrete SafeProvider MUST NOT false-positive from sibling LegacyProvider; got: {:?}",
+        oop_rep.findings
+    );
+    assert!(
+        oop_rep.findings.iter().any(|f| f.sink_file == "src/PolyCaller.java" && f.taint_label.contains("MD5")),
+        "Polymorphic HashProvider interface MUST catch LegacyProvider via CHA virtual dispatch; got: {:?}",
+        oop_rep.findings
+    );
+    assert!(
+        oop_rep.findings.iter().any(|f| f.sink_file == "src/InheritCaller.java" && f.taint_label.contains("DES")),
+        "3-level inheritance Leaf -> Mid -> GrandBase::cipherMode must propagate; got: {:?}",
+        oop_rep.findings
+    );
+
+    // 2. Point-in-time flow sensitivity: sink BEFORE safe overwrite MUST be caught; sink AFTER MUST be clean
+    let pit_files = vec![(
+        "src/order.rs".to_string(),
+        r#"
+        fn order_test() {
+            let mut alg = "MD5";
+            let _ = openssl::hash::MessageDigest::from_name(alg);
+            alg = "SHA-384";
+            let _ = openssl::hash::MessageDigest::from_name(alg);
+        }
+        "#
+        .to_string(),
+    )];
+    let pit_rep = InterproceduralDataflowEngine::analyze_files(&pit_files);
+    assert_eq!(
+        pit_rep.findings.len(),
+        1,
+        "Expected exactly 1 finding (line before overwrite, not line after); got: {:?}",
+        pit_rep.findings
+    );
+    assert_eq!(pit_rep.findings[0].sink_line, 4);
+
+    // 3. Reflection & dynamic dispatch across Python, Java, JS, and C
+    let refl_files = vec![
+        (
+            "py_refl.py".to_string(),
+            "ALG = \"md5\"\ndef run():\n    fn = getattr(hashlib, ALG)\n".to_string(),
+        ),
+        (
+            "JavaRefl.java".to_string(),
+            r#"
+            public class JavaRefl {
+                public void run() throws Exception {
+                    String alg = "RC4";
+                    Class<?> cls = Class.forName("javax.crypto.Cipher");
+                    cls.getMethod("getInstance", String.class).invoke(null, alg);
+                }
+            }
+            "#
+            .to_string(),
+        ),
+        (
+            "js_refl.js".to_string(),
+            "function run(m) { const a = \"des\"; crypto[m](a); }\n".to_string(),
+        ),
+        (
+            "c_dlsym.c".to_string(),
+            "void load(void *h) { const char *sym = \"EVP_md5\"; dlsym(h, sym); }\n".to_string(),
+        ),
+    ];
+    let refl_rep = InterproceduralDataflowEngine::analyze_files(&refl_files);
+    assert!(refl_rep.findings.iter().any(|f| f.sink_file == "py_refl.py"), "Python getattr reflection missed: {:?}", refl_rep.findings);
+    assert!(refl_rep.findings.iter().any(|f| f.sink_file == "JavaRefl.java"), "Java Method.invoke reflection missed: {:?}", refl_rep.findings);
+    assert!(refl_rep.findings.iter().any(|f| f.sink_file == "js_refl.js"), "JS crypto[m] dynamic dispatch missed: {:?}", refl_rep.findings);
+    assert!(refl_rep.findings.iter().any(|f| f.sink_file == "c_dlsym.c"), "C dlsym(h, \"EVP_md5\") missed: {:?}", refl_rep.findings);
+}
+
+#[test]
+fn test_pass15_multitenant_fleet_persistence_acme_jws_and_standalone_lean4() {
+    use crate::omega::hott_prover::HottProver;
+    use crate::scanner::mesh::{FleetMeshBus, MeshNode, MeshNodeStatus, OperationalMedium};
+    use crate::scanner::orchestrator::ComprehensiveFinding;
+    use crate::scanner::pqc_acme_enrollment::PqcAcmeEnrollmentEngine;
+
+    // 1. Multi-Tenant Persistent Fleet Control Plane isolation + atomic snapshot persistence + SSE broadcast
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let mut rx_alpha = FleetMeshBus::subscribe_for_tenant("tenant-alpha").await;
+        FleetMeshBus::register_or_heartbeat_for_tenant(
+            "tenant-alpha",
+            MeshNode {
+                node_id: "alpha-edge-1".to_string(),
+                medium: OperationalMedium::KubernetesDaemonSet,
+                label: "Alpha Edge K8s".to_string(),
+                version: "0.1.2".to_string(),
+                endpoint: None,
+                status: MeshNodeStatus::Online,
+                registered_at_epoch: 0,
+                last_heartbeat_epoch: 0,
+                active_context: None,
+                findings_count: 0,
+                scans_count: 0,
+                patches_applied: 0,
+            },
+        )
+        .await;
+        let evt = rx_alpha.try_recv().expect("SSE subscriber must receive tenant-alpha join event");
+        assert_eq!(evt.source_node_id, "alpha-edge-1");
+
+        FleetMeshBus::ingest_findings_for_tenant(
+            "tenant-alpha",
+            "alpha-edge-1",
+            OperationalMedium::KubernetesDaemonSet,
+            vec![ComprehensiveFinding::new("runtime://openssl", "Broken Crypto", "MD5 in prod", "CRITICAL", 1, "Use SHA-384")],
+        )
+        .await;
+
+        let alpha_sum = FleetMeshBus::get_summary_for_tenant("tenant-alpha").await;
+        let beta_sum = FleetMeshBus::get_summary_for_tenant("tenant-beta").await;
+        assert_eq!(alpha_sum.total_fleet_findings, 1);
+        assert_eq!(beta_sum.total_fleet_findings, 0, "tenant-beta MUST be strictly isolated from tenant-alpha");
+
+        let snap_path = std::env::temp_dir().join(format!("pqcanary_tenant_alpha_{}.json", std::process::id()));
+        FleetMeshBus::save_tenant_snapshot_to_path("tenant-alpha", &snap_path).await.unwrap();
+        let restored = FleetMeshBus::load_tenant_snapshot_from_path("tenant-alpha-restored", &snap_path).await.unwrap();
+        assert_eq!(restored, 1);
+        let restored_sum = FleetMeshBus::get_summary_for_tenant("tenant-alpha-restored").await;
+        assert_eq!(restored_sum.total_fleet_findings, 1);
+        let _ = std::fs::remove_file(&snap_path);
+    });
+
+    // 2. Real OpenSSL ES256 ACME Account Key + RFC 7638 JWK Thumbprint + RFC 8555 HTTP-01/DNS-01 + RFC 7515 JWS Verify
+    let acct = PqcAcmeEnrollmentEngine::generate_es256_account_key()
+        .expect("OpenSSL must generate real ES256 P-256 ACME account key");
+    assert_eq!(acct.alg, "ES256");
+    assert!(!acct.jwk_thumbprint_sha256.is_empty());
+    assert!(acct.canonical_jwk_json.starts_with("{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\""));
+
+    let http01 = PqcAcmeEnrollmentEngine::compute_http01_key_authorization("tok123", &acct.jwk_thumbprint_sha256);
+    assert_eq!(http01, format!("tok123.{}", acct.jwk_thumbprint_sha256));
+    let dns01 = PqcAcmeEnrollmentEngine::compute_dns01_txt_value("tok123", &acct.jwk_thumbprint_sha256);
+    assert_eq!(dns01.len(), 43, "SHA-256 base64url digest without padding must be exactly 43 chars");
+
+    // Sign RFC 7515 Flattened JWS (newAccount with jwk, AND authenticated newOrder with kid, AND POST-as-GET empty payload)
+    let jws_acct = PqcAcmeEnrollmentEngine::sign_flattened_jws_es256(
+        &acct,
+        "https://acme.example.org/acme/new-acct",
+        "nonce-abc-123",
+        None,
+        r#"{"termsOfServiceAgreed":true}"#,
+    )
+    .unwrap();
+    assert!(PqcAcmeEnrollmentEngine::verify_flattened_jws_es256(&acct, &jws_acct).unwrap(), "Valid ES256 JWS must verify");
+
+    let jws_kid = PqcAcmeEnrollmentEngine::sign_flattened_jws_es256(
+        &acct,
+        "https://acme.example.org/acme/order/1",
+        "nonce-xyz-456",
+        Some("https://acme.example.org/acme/acct/42"),
+        "",
+    )
+    .unwrap();
+    assert!(PqcAcmeEnrollmentEngine::verify_flattened_jws_es256(&acct, &jws_kid).unwrap(), "Valid POST-as-GET JWS must verify");
+
+    // Tamper payload -> MUST fail cryptographic verification
+    let mut bad_val: serde_json::Value = serde_json::from_str(&jws_acct).unwrap();
+    bad_val["payload"] = serde_json::Value::String(PqcAcmeEnrollmentEngine::base64url_encode(b"{\"tampered\":true}"));
+    assert!(
+        !PqcAcmeEnrollmentEngine::verify_flattened_jws_es256(&acct, &bad_val.to_string()).unwrap(),
+        "Tampered ES256 JWS MUST fail cryptographic verification"
+    );
+
+    // 3. Standalone Zero-Mathlib, Zero-sorry, Zero-axiom Lean 4 proofs
+    let lean = HottProver::new().export_lean_proof("ML-KEM-768");
+    assert!(!lean.contains("import Mathlib"), "Lean 4 output must have zero Mathlib imports");
+    assert!(!lean.contains("sorry"), "Lean 4 output must have zero sorry");
+    assert!(!lean.contains("axiom "), "Lean 4 output must have zero axioms");
+    assert!(lean.contains("instance : Inhabited ML_KEM_768.Key"));
+    assert!(lean.contains("Nat.le_trans"));
+    assert!(lean.contains("BitVec.xor_zero"));
+}
+
+#[test]
+fn test_pass13_runtime_telemetry_real_acme_csr_and_zero_sorry_hott() {
+    use crate::omega::hott_prover::HottProver;
+    use crate::scanner::cbom::CbomGenerator;
+    use crate::scanner::pqc_acme_enrollment::PqcAcmeEnrollmentEngine;
+    use crate::scanner::qramm::QrammEngine;
+    use crate::scanner::runtime_telemetry::{RuntimeClassification, RuntimeTelemetryEngine};
+
+    // 1. Live Runtime Telemetry JSONL ingestion (native-preload + jvm-agent + enforce override + SCSV + malformed line)
+    let jsonl = r#"
+{"ts_unix_ms":1796843203404,"pid":79,"comm":"openssl","agent":"native-preload","api":"EVP_MD_fetch","algorithm":"md5","provider":"openssl-default","mode":"observe","enforced_override":null}
+{"ts_unix_ms":1796843203411,"pid":80,"comm":"openssl","agent":"native-preload","api":"EVP_PKEY_CTX_new_from_name","algorithm":"ML-KEM-768","provider":"openssl-default","mode":"observe","enforced_override":null}
+{"ts_unix_ms":1796843203419,"pid":81,"comm":"openssl","agent":"native-preload","api":"EVP_PKEY_CTX_new_from_name","algorithm":"ML-DSA-65","provider":"openssl-default","mode":"observe","enforced_override":null}
+{"ts_unix_ms":1796843203428,"pid":82,"comm":"openssl","agent":"native-preload","api":"EVP_PKEY_CTX_new_from_name","algorithm":"RSA","provider":"openssl-default","mode":"observe","enforced_override":null}
+{"ts_unix_ms":1796843203450,"pid":83,"comm":"nginx","agent":"native-preload","api":"SSL_CTX_set1_groups_list","algorithm":"X25519:P-256","provider":"libssl","mode":"enforce","enforced_override":"X25519MLKEM768:X25519"}
+{"ts_unix_ms":1796843203500,"pid":84,"comm":"java","agent":"jvm-agent","api":"SSLContext.defaultCipherSuite","algorithm":"TLS_EMPTY_RENEGOTIATION_INFO_SCSV","provider":"SunJSSE","mode":"observe","enforced_override":null}
+not-valid-json-line
+"#;
+    let rt_report = RuntimeTelemetryEngine::ingest_jsonl(jsonl);
+    assert_eq!(rt_report.total_events_ingested, 6);
+    assert_eq!(rt_report.malformed_lines_skipped, 1);
+    assert_eq!(rt_report.broken_classical_count, 1);
+    assert_eq!(rt_report.classical_quantum_vulnerable_count, 1);
+    assert_eq!(rt_report.safe_pqc_count, 2);
+    assert_eq!(rt_report.hybrid_pqc_count, 1);
+    assert_eq!(rt_report.enforced_overrides_count, 1);
+    assert_eq!(rt_report.informational_count, 1);
+    assert!(rt_report.usages.iter().any(|u| u.algorithm == "ML-KEM-768" && u.classification == RuntimeClassification::SafePqc));
+    assert!(rt_report.usages.iter().any(|u| u.comm == "nginx" && u.classification == RuntimeClassification::HybridPqc));
+
+    let rt_findings = RuntimeTelemetryEngine::to_comprehensive_findings(&rt_report);
+    assert_eq!(rt_findings.len(), 5, "Expected 1 broken + 1 classical vuln + 2 safe PQC + 1 hybrid PQC");
+    let cbom = CbomGenerator::generate_cbom(&rt_findings, "runtime-fleet");
+    assert!(!cbom.components.is_empty());
+    let qramm = QrammEngine::calculate_score(&rt_findings);
+    assert!(qramm.readiness_score < 100.0, "Runtime MD5 + RSA must lower QRAMM readiness score");
+
+    // 2. Real OpenSSL 3.5+ ML-DSA PKCS#10 CSR + RFC 8555 / RFC 9773 ARI parser
+    let plan = PqcAcmeEnrollmentEngine::plan_enrollment(
+        "edge.cloudflare-demo.example",
+        "ML-DSA-65",
+        "https://acme-v02.api.letsencrypt.org/directory",
+        "dns-01",
+    );
+    assert!(plan.cnsa20_compliance_status.starts_with("CRYPTOGRAPHICALLY_SIGNED_FIPS204_CSR"), "Got: {}", plan.cnsa20_compliance_status);
+    assert!(plan.generated_pkcs10_csr_pem.len() > 2000, "Real signed ML-DSA-65 CSR PEM must contain full SPKI + 3309B signature");
+
+    let real87 = PqcAcmeEnrollmentEngine::generate_real_pqc_csr("root.gov.example", "ML-DSA-87", None)
+        .expect("OpenSSL 3.5+ must generate and self-verify ML-DSA-87 CSR");
+    assert!(real87.signature_verified);
+    assert_eq!(real87.algorithm, "ML-DSA-87");
+
+    let acme_dir_json = r#"{
+        "newNonce": "https://acme.example.org/acme/new-nonce",
+        "newAccount": "https://acme.example.org/acme/new-acct",
+        "newOrder": "https://acme.example.org/acme/new-order",
+        "revokeCert": "https://acme.example.org/acme/revoke-cert",
+        "renewalInfo": "https://acme.example.org/draft-ietf-acme-ari-03/renewalInfo",
+        "meta": {
+            "caaIdentities": ["acme.example.org"],
+            "profiles": {
+                "classic": "Default classical profile",
+                "shortlived": "Short-lived 6-day profile",
+                "pqc-mldsa65": "NIST FIPS 204 ML-DSA-65 post-quantum profile"
+            }
+        }
+    }"#;
+    let parsed_dir = PqcAcmeEnrollmentEngine::parse_acme_directory_json(
+        "https://acme.example.org/directory",
+        200,
+        acme_dir_json,
+        true,
+    )
+    .unwrap();
+    assert!(parsed_dir.reachable);
+    assert!(parsed_dir.ari_rfc9773_supported);
+    assert!(parsed_dir.replay_nonce_verified);
+    assert_eq!(parsed_dir.pqc_or_shortlived_profiles.len(), 2);
+
+    // 3. Zero-sorry Lean 4 HoTT formal proofs
+    let prover = HottProver::new();
+    for alg in ["ML-KEM-768", "AES-256-GCM", "Kyber512"] {
+        let lean = prover.export_lean_proof(alg);
+        assert!(
+            !lean.contains("sorry"),
+            "Generated Lean 4 module for {} MUST contain zero `sorry` placeholders!\n{}",
+            alg,
+            lean
+        );
+        assert!(lean.contains("BijectiveSpec"));
+        assert!(lean.contains("Eq.trans"));
+        assert!(lean.contains("congrArg"));
+        assert!(lean.contains("BitVec.xor_assoc"));
+        assert!(lean.contains("ctSelect"));
+        assert!(lean.contains("HardnessReduction"));
+        assert!(lean.contains("le_trans"));
+    }
+}
+
+#[test]
+fn test_pass16_zero_mock_empirical_hardening() {
+    use crate::scanner::autonomous_bot::{AutonomousBotEngine, GitPlatformProvider, GitWebhookPushEvent};
+    use crate::scanner::constant_time::{ConstantTimeVerifier, TimingLeakageVerdict};
+    use crate::scanner::ebpf_sniffer::EbpfSniffer;
+    use crate::scanner::orchestrator::ComprehensiveFinding;
+    use crate::scanner::pqc_latency_profiler::PqcLatencyProfiler;
+
+    // 1. External JSON and CSV timing traces in ConstantTimeVerifier
+    let ct_json = r#"{"class0":[100,101,99,100,102,98,100,101,99,100,101,99,100,102,98,100,101,99,100,101],"class1":[100,99,101,100,98,102,100,99,101,100,99,101,100,98,102,100,99,101,100,99]}"#;
+    let eval_ct = ConstantTimeVerifier::evaluate_samples_from_text("external_mlkem_decaps", ct_json)
+        .expect("JSON timing trace must parse");
+    assert_eq!(eval_ct.verdict, TimingLeakageVerdict::ConstantTimePass);
+
+    let leak_csv = "class,cycles\n0,100\n1,250\n0,101\n1,248\n0,99\n1,252\n0,100\n1,251\n0,102\n1,249\n0,98\n1,253\n0,100\n1,250\n0,101\n1,247\n0,99\n1,255\n0,100\n1,251\n";
+    let eval_leak = ConstantTimeVerifier::evaluate_samples_from_text("external_leaky_div", leak_csv)
+        .expect("CSV timing trace must parse");
+    assert_eq!(eval_leak.verdict, TimingLeakageVerdict::DefiniteTimingLeak);
+
+    // 2. Real FIPS 203 ML-KEM-768 FO implicit rejection decapsulation timing test
+    let fo_eval = ConstantTimeVerifier::evaluate_routine("ML-KEM-768: FO Implicit-Rejection Decapsulation", 40);
+    assert_eq!(fo_eval.verdict, TimingLeakageVerdict::ConstantTimePass);
+
+    // 3. Real FIPS 203 ML-KEM-1024 TLS 1.3 ClientHello wire framing
+    let ch1024 = PqcLatencyProfiler::build_mlkem1024_client_hello("pq.example.org");
+    assert!(ch1024.len() > 1600, "ML-KEM-1024 ClientHello must carry full 1568B encapsulation key");
+    let parsed_ch = EbpfSniffer::parse_handshake_bytes(&ch1024, "127.0.0.1:50000", "127.0.0.1:443")
+        .expect("valid ML-KEM-1024 ClientHello");
+    assert!(parsed_ch.has_post_quantum_capability, "ClientHello must advertise ML-KEM-1024 / SecP384r1MLKEM1024");
+    assert_eq!(parsed_ch.sni_host.as_deref(), Some("pq.example.org"));
+
+    // 4. AutonomousBotEngine quality_gate_passed = false when 0 concrete patches generated
+    let evt = GitWebhookPushEvent {
+        provider: GitPlatformProvider::GitHub,
+        repository_name: "org/app".to_string(),
+        default_branch: "main".to_string(),
+        commit_sha: "abcdef123456".to_string(),
+        author_name: "sec".to_string(),
+        modified_files: vec!["notes.txt".to_string()],
+    };
+    let advisory_only = vec![ComprehensiveFinding {
+        file_path: "notes.txt".to_string(),
+        vulnerability_class: "Policy Advisory".to_string(),
+        description: "Manual migration required".to_string(),
+        severity: "HIGH".to_string(),
+        line_number: 1,
+        remediation: "Rotate manually".to_string(),
+        rule_id: None,
+        quantum_risk: Some("VULNERABLE".to_string()),
+        confidence: Some("HIGH".to_string()),
+        snippet: Some("// non-patchable comment only".to_string()),
+        column_number: None,
+        fingerprint: None,
+    }];
+    let pr = AutonomousBotEngine::process_event(&evt, &advisory_only).expect("Draft PR synthesized");
+    assert!(!pr.quality_gate_passed, "Advisory-only PR must not report quality_gate_passed=true");
+    assert!(!pr.lean4_formal_proof.contains("import Mathlib"));
+    assert!(!pr.lean4_formal_proof.contains("sorry"));
+
+    // 5. Lean 4 HoTT prover generates algorithm-appropriate proofs across KEM/Cipher, Signature, and Broken classes
+    use crate::omega::hott_prover::HottProver;
+    let prover = HottProver::new();
+    let kem_lean = prover.export_lean_proof("ML-KEM-768");
+    assert!(kem_lean.contains("ML_KEM_768_meets_cnsa20_floor"));
+    assert!(kem_lean.contains("ML_KEM_768.BijectiveSpec"));
+    assert!(!kem_lean.contains("import Mathlib") && !kem_lean.contains("sorry"));
+
+    let sig_lean = prover.export_lean_proof("SLH-DSA-128s");
+    assert!(sig_lean.contains("SLH_DSA_128s.SignatureSpec"));
+    assert!(sig_lean.contains("SLH_DSA_128s_euf_cma_unforgeable"));
+    assert!(sig_lean.contains("EufCmaAdvantage"), "Signature EUF-CMA reduction must use EufCmaAdvantage, not IndCpaAdvantage");
+    assert!(sig_lean.contains("SLH_DSA_128s_meets_cnsa20_floor"));
+    assert!(!sig_lean.contains(".Encrypt"), "Signature scheme must not emit Encrypt/Decrypt spec");
+    assert!(!sig_lean.contains("import Mathlib") && !sig_lean.contains("sorry"));
+
+    let rsa_lean = prover.export_lean_proof("RSA-2048");
+    assert!(rsa_lean.contains("RSA_2048_fails_cnsa20_floor"));
+    assert!(rsa_lean.contains("RSA_2048_requires_pqc_migration"));
+    assert!(!rsa_lean.contains("ind_cpa_secure"), "Quantum-broken RSA-2048 must NOT emit ind_cpa_secure theorem");
+    assert!(!rsa_lean.contains("import Mathlib") && !rsa_lean.contains("sorry"));
+
+    let md5_lean = prover.export_lean_proof("MD5");
+    assert!(md5_lean.contains("MD5_fails_cnsa20_floor"));
+    assert!(md5_lean.contains("MD5_requires_pqc_migration"));
+    assert!(!md5_lean.contains("ind_cpa_secure"));
+}
+
+#[test]
+fn test_pass17_adversarial_security_ebpf_dataflow_regressions() {
+    use crate::api::validate_network_target;
+    use crate::scanner::dataflow_engine::InterproceduralDataflowEngine;
+    use crate::scanner::ebpf_sniffer::EbpfSniffer;
+    use crate::scanner::qrng_entropy_evaluator::QrngEntropyEvaluator;
+
+    // 1. SSRF bypass regressions: backslash authority confusion, case-insensitive schemes, SIIT IPv6
+    assert!(validate_network_target("https://127.0.0.1\\@example.com/").is_err());
+    assert!(validate_network_target("HTTP://127.0.0.1/repo.git").is_err());
+    assert!(validate_network_target("http://[::ffff:0:127.0.0.1]/").is_err());
+    assert!(validate_network_target("http://127.0.0.1./").is_err());
+
+    // 2. Truncated classical ServerHello starting with [0x02, 0x00] must NOT false-positive as ML-KEM-512 (0x0200)
+    let truncated_classical_sh: [u8; 11] = [
+        0x16, 0x03, 0x03, 0x00, 0x20, // TLS record header
+        0x02, 0x00, 0x00, 0x1c,       // Handshake: ServerHello (0x02), len=0x00001c -> bytes [5..7] == 0x0200!
+        0x03, 0x03,                   // Server version TLS 1.2
+    ];
+    let parsed_sh = EbpfSniffer::parse_handshake_bytes(&truncated_classical_sh, "10.0.0.1:443", "10.0.0.2:55555")
+        .expect("truncated ServerHello should still parse");
+    assert!(
+        !parsed_sh.has_post_quantum_capability,
+        "ServerHello header bytes [0x02, 0x00] must never be misclassified as ML-KEM-512 (0x0200)"
+    );
+
+    // 3. eBPF generated C source uses verifier-safe flat bpf_skb_load_bytes architecture
+    let bpf_src = EbpfSniffer::generate_bpf_c_source();
+    assert!(bpf_src.contains("bpf_skb_load_bytes"));
+    assert!(bpf_src.contains("0x11EC") || bpf_src.contains("0x11ec"));
+
+    // 4. Dataflow engine: deep unary recursion does not overflow stack
+    let deep_expr = format!("fn f() {{ let x = {}\"MD5\"; hashlib::new(x); }}", "&".repeat(512));
+    let _deep_rep = InterproceduralDataflowEngine::analyze_files(&[("deep.rs".to_string(), deep_expr)]);
+
+    // 5. Dataflow engine: value-specific guard on MD5 must NOT suppress SHA-1; Python kwargs caught; Locale.getInstance ignored
+    let guard_src = r#"
+function runHash(alg) {
+    if (alg == "MD5") { return null; }
+    return crypto.createHash(alg);
+}
+function caller() {
+    runHash("MD5");
+    runHash("SHA-1");
+}
+"#.to_string();
+    let guard_rep = InterproceduralDataflowEngine::analyze_files(&[("guard.js".to_string(), guard_src)]);
+    assert!(
+        guard_rep.findings.iter().any(|f| f.taint_label.contains("SHA-1")),
+        "Guarding MD5 must NOT suppress SHA-1 reaching crypto.createHash: {:?}",
+        guard_rep.findings
+    );
+    assert!(
+        !guard_rep.findings.iter().any(|f| f.taint_label.contains("MD5")),
+        "Guarded MD5 should remain suppressed: {:?}",
+        guard_rep.findings
+    );
+
+    let py_kw_src = r#"
+import hashlib
+def digest_data(data):
+    alg = "md5"
+    return hashlib.new(name=alg, data=data)
+"#.to_string();
+    let py_rep = InterproceduralDataflowEngine::analyze_files(&[("kw.py".to_string(), py_kw_src)]);
+    assert!(
+        !py_rep.findings.is_empty(),
+        "Python hashlib.new(name=alg) keyword argument must be detected"
+    );
+
+    let java_fp_src = r#"
+class UiHelper {
+    void fmt() {
+        String code = "md5";
+        Locale.getInstance(code);
+    }
+}
+"#.to_string();
+    let java_rep = InterproceduralDataflowEngine::analyze_files(&[("UiHelper.java".to_string(), java_fp_src)]);
+    assert!(
+        java_rep.findings.is_empty(),
+        "Non-crypto Locale.getInstance must not trigger crypto sink false positive: {:?}",
+        java_rep.findings
+    );
+
+    // 6. QRNG evaluator rejects 7-bit uniform ASCII stream (distinct byte occupancy < 200)
+    let ascii_7bit: Vec<u8> = (0..4096).map(|i| (i % 128) as u8).collect();
+    let qrng_7bit = QrngEntropyEvaluator::evaluate_sample("ascii-7bit", &ascii_7bit);
+    assert!(
+        !qrng_7bit.is_fips203_seed_safe,
+        "7-bit ASCII stream (only 128 distinct byte values) must fail full 8-bit entropy occupancy floor"
+    );
+
+    // 7. Lean 4 signature proofs use dedicated EufCmaAdvantage (never IndCpaAdvantage)
+    let slh_lean = crate::omega::hott_prover::HottProver::new().export_lean_proof("SLH-DSA-128s");
+    assert!(slh_lean.contains("opaque EufCmaAdvantage"));
+    assert!(slh_lean.contains("EufCmaAdvantage A lambda ≤ UnderlyingHardnessAdvantage lambda"));
+    assert!(!slh_lean.contains("IndCpaAdvantage A lambda"));
+
+    // 8. BinaryPatcher must not panic on malicious ELF with overflowing section header offset
+    let mut bad_elf = vec![0u8; 64];
+    bad_elf[0..4].copy_from_slice(b"\x7fELF");
+    bad_elf[4] = 2; // ELF64
+    bad_elf[5] = 1; // Little-endian
+    bad_elf[40..48].copy_from_slice(&u64::MAX.to_le_bytes());
+    bad_elf[58..60].copy_from_slice(&64u16.to_le_bytes());
+    bad_elf[60..62].copy_from_slice(&10u16.to_le_bytes());
+    let (patch_res, _) = crate::scanner::binary_patcher::BinaryPatcher::patch_binary("malformed.elf", &bad_elf, None);
+    assert_eq!(patch_res.patched_symbols_count, 0);
+}
+
+#[test]
+fn test_pass18_cpp_java_templates_virtual_dispatch_and_andersen_points_to() {
+    use crate::scanner::dataflow_engine::InterproceduralDataflowEngine;
+
+    // 1. C++ Class Template Policy Monomorphization + Precision Isolation (WeakPolicy vs SafePolicy)
+    let cpp_tpl_weak = vec![(
+        "engine_weak.cpp".to_string(),
+        r#"
+        struct WeakPolicy { static const char* algo() { return "MD5"; } };
+        struct SafePolicy { static const char* algo() { return "SHA-384"; } };
+
+        template<typename Policy>
+        class DigestEngine {
+        public:
+            void run() {
+                const char* a = Policy::algo();
+                EVP_get_digestbyname(a);
+            }
+        };
+
+        void entry() {
+            DigestEngine<WeakPolicy> eng;
+            eng.run();
+        }
+        "#
+        .to_string(),
+    )];
+    let rep_tpl_weak = InterproceduralDataflowEngine::analyze_files(&cpp_tpl_weak);
+    assert!(
+        rep_tpl_weak.templates_instantiated >= 1,
+        "Expected template instantiation count >= 1, got {}",
+        rep_tpl_weak.templates_instantiated
+    );
+    assert!(
+        rep_tpl_weak.findings.iter().any(|f| f.sink_api == "EVP_get_digestbyname" && f.taint_label.contains("MD5")),
+        "DigestEngine<WeakPolicy>::run() must propagate MD5 into EVP_get_digestbyname; got: {:?}",
+        rep_tpl_weak.findings
+    );
+
+    // Negative precision check: instantiating ONLY DigestEngine<SafePolicy> must produce 0 findings!
+    let cpp_tpl_safe = vec![(
+        "engine_safe.cpp".to_string(),
+        r#"
+        struct WeakPolicy { static const char* algo() { return "MD5"; } };
+        struct SafePolicy { static const char* algo() { return "SHA-384"; } };
+
+        template<typename Policy>
+        class DigestEngine {
+        public:
+            void run() {
+                const char* a = Policy::algo();
+                EVP_get_digestbyname(a);
+            }
+        };
+
+        void entry() {
+            DigestEngine<SafePolicy> eng;
+            eng.run();
+        }
+        "#
+        .to_string(),
+    )];
+    let rep_tpl_safe = InterproceduralDataflowEngine::analyze_files(&cpp_tpl_safe);
+    assert!(
+        rep_tpl_safe.findings.is_empty(),
+        "DigestEngine<SafePolicy> must NOT false-positive from unused WeakPolicy; got: {:?}",
+        rep_tpl_safe.findings
+    );
+
+    // 2. C++ Non-Type Integer Template Parameter (`template<int KeyBits>`) + Negative Check
+    let cpp_nttp = vec![(
+        "keygen_tpl.cpp".to_string(),
+        r#"
+        template<int KeyBits>
+        void make_key() {
+            RSA_generate_key(KeyBits, 65537, nullptr, nullptr);
+        }
+        void boot() {
+            make_key<1024>();
+        }
+        "#
+        .to_string(),
+    )];
+    let rep_nttp = InterproceduralDataflowEngine::analyze_files(&cpp_nttp);
+    assert!(
+        rep_nttp.findings.iter().any(|f| f.taint_label.contains("1024")),
+        "Non-type template make_key<1024>() must detect 1024-bit RSA key; got: {:?}",
+        rep_nttp.findings
+    );
+    let cpp_nttp_safe = vec![(
+        "keygen_safe.cpp".to_string(),
+        r#"
+        template<int KeyBits>
+        void make_key() {
+            RSA_generate_key(KeyBits, 65537, nullptr, nullptr);
+        }
+        void boot() {
+            make_key<4096>();
+        }
+        "#
+        .to_string(),
+    )];
+    let rep_nttp_safe = InterproceduralDataflowEngine::analyze_files(&cpp_nttp_safe);
+    assert!(
+        rep_nttp_safe.findings.is_empty(),
+        "Non-type template make_key<4096>() must produce 0 findings; got: {:?}",
+        rep_nttp_safe.findings
+    );
+
+    // 3. C++ Generic Base Inheritance (`class LegacyDerived : public DigestEngine<WeakPolicy>`)
+    let cpp_gen_base = vec![(
+        "derived_tpl.cpp".to_string(),
+        r#"
+        struct WeakPolicy { static const char* algo() { return "RC4"; } };
+        template<typename Policy>
+        class BaseEngine {
+        public:
+            void run() { EVP_get_cipherbyname(Policy::algo()); }
+        };
+        class LegacyDerived : public BaseEngine<WeakPolicy> {};
+        void start() {
+            LegacyDerived d;
+            d.run();
+        }
+        "#
+        .to_string(),
+    )];
+    let rep_gen_base = InterproceduralDataflowEngine::analyze_files(&cpp_gen_base);
+    assert!(
+        rep_gen_base.findings.iter().any(|f| f.taint_label.contains("RC4")),
+        "Generic base inheritance LegacyDerived : BaseEngine<WeakPolicy> must catch RC4; got: {:?}",
+        rep_gen_base.findings
+    );
+
+    // 4. C++ Deep Multi-Level Virtual Inheritance + Smart Pointer (`unique_ptr<BaseCipher>`) + `&obj` Devirtualization
+    let cpp_virt = vec![
+        (
+            "ciphers.hpp".to_string(),
+            r#"
+            class BaseCipher { public: virtual const char* mode() = 0; };
+            class MidCipher : public virtual BaseCipher {};
+            class LegacyCipher : public MidCipher { public: const char* mode() { return "DES-CBC"; } };
+            class SafeCipher : public MidCipher { public: const char* mode() { return "AES-256-GCM"; } };
+            "#
+            .to_string(),
+        ),
+        (
+            "safe_use.cpp".to_string(),
+            r#"
+            void run_safe() {
+                auto s = std::make_unique<SafeCipher>();
+                EVP_get_cipherbyname(s->mode());
+            }
+            "#
+            .to_string(),
+        ),
+        (
+            "addr_use.cpp".to_string(),
+            r#"
+            void run_addr() {
+                LegacyCipher lc;
+                BaseCipher* bp = &lc;
+                EVP_get_cipherbyname(bp->mode());
+            }
+            "#
+            .to_string(),
+        ),
+        (
+            "poly_use.cpp".to_string(),
+            r#"
+            void run_poly(const std::unique_ptr<BaseCipher>& p) {
+                EVP_get_cipherbyname(p->mode());
+            }
+            "#
+            .to_string(),
+        ),
+    ];
+    let rep_virt = InterproceduralDataflowEngine::analyze_files(&cpp_virt);
+    assert!(
+        !rep_virt.findings.iter().any(|f| f.sink_file == "safe_use.cpp"),
+        "std::make_unique<SafeCipher>() MUST NOT false-positive from LegacyCipher; got: {:?}",
+        rep_virt.findings
+    );
+    assert!(
+        rep_virt.findings.iter().any(|f| f.sink_file == "addr_use.cpp" && f.taint_label.contains("DES")),
+        "BaseCipher* bp = &lc must devirtualize to LegacyCipher and catch DES-CBC; got: {:?}",
+        rep_virt.findings
+    );
+    assert!(
+        rep_virt.findings.iter().any(|f| f.sink_file == "poly_use.cpp" && f.taint_label.contains("DES")),
+        "Polymorphic const std::unique_ptr<BaseCipher>& must unwrap and catch LegacyCipher via virtual dispatch; got: {:?}",
+        rep_virt.findings
+    );
+
+    // 5. Java Generic Class + Implicit `this` Field + Diamond `<>` Precision (WeakDesPolicy vs SafeAesPolicy)
+    let java_gen_weak = vec![(
+        "CryptoRunnerWeak.java".to_string(),
+        r#"
+        interface CipherPolicy { String algorithm(); }
+        class WeakDesPolicy implements CipherPolicy { public String algorithm() { return "DES"; } }
+        class SafeAesPolicy implements CipherPolicy { public String algorithm() { return "AES-256-GCM"; } }
+        class CryptoRunner<T extends CipherPolicy> {
+            private final T policy;
+            CryptoRunner(T p) { this.policy = p; }
+            void execute() throws Exception {
+                Cipher.getInstance(policy.algorithm());
+            }
+        }
+        class Boot {
+            void main() throws Exception {
+                CryptoRunner<WeakDesPolicy> r = new CryptoRunner<>(new WeakDesPolicy());
+                r.execute();
+            }
+        }
+        "#
+        .to_string(),
+    )];
+    let rep_jgen_weak = InterproceduralDataflowEngine::analyze_files(&java_gen_weak);
+    assert!(
+        rep_jgen_weak.findings.iter().any(|f| f.taint_label.contains("DES")),
+        "Java CryptoRunner<WeakDesPolicy> must catch DES via generic field substitution; got: {:?}",
+        rep_jgen_weak.findings
+    );
+
+    let java_gen_safe = vec![(
+        "CryptoRunnerSafe.java".to_string(),
+        r#"
+        interface CipherPolicy { String algorithm(); }
+        class WeakDesPolicy implements CipherPolicy { public String algorithm() { return "DES"; } }
+        class SafeAesPolicy implements CipherPolicy { public String algorithm() { return "AES-256-GCM"; } }
+        class CryptoRunner<T extends CipherPolicy> {
+            private final T policy;
+            CryptoRunner(T p) { this.policy = p; }
+            void execute() throws Exception {
+                Cipher.getInstance(policy.algorithm());
+            }
+        }
+        class Boot {
+            void main() throws Exception {
+                CryptoRunner<SafeAesPolicy> r = new CryptoRunner<>(new SafeAesPolicy());
+                r.execute();
+            }
+        }
+        "#
+        .to_string(),
+    )];
+    let rep_jgen_safe = InterproceduralDataflowEngine::analyze_files(&java_gen_safe);
+    assert!(
+        rep_jgen_safe.findings.is_empty(),
+        "Java CryptoRunner<SafeAesPolicy> must NOT false-positive from WeakDesPolicy; got: {:?}",
+        rep_jgen_safe.findings
+    );
+
+    // 6. Go Implicit Structural Interface Satisfaction (zero `implements` keywords)
+    let go_struct_iface = vec![(
+        "hasher.go".to_string(),
+        r#"
+        type Hasher interface {
+            Alg() string
+        }
+        type LegacyHasher struct{}
+        func (h LegacyHasher) Alg() string {
+            return "MD5"
+        }
+        func dispatch(h Hasher) {
+            a := h.Alg()
+            createHash(a)
+        }
+        "#
+        .to_string(),
+    )];
+    let rep_go_iface = InterproceduralDataflowEngine::analyze_files(&go_struct_iface);
+    assert!(
+        rep_go_iface.findings.iter().any(|f| f.taint_label.contains("MD5")),
+        "Go implicit structural interface Hasher -> LegacyHasher must resolve MD5; got: {:?}",
+        rep_go_iface.findings
+    );
+
+    // 7. C Multi-Level Pointer Aliasing (`**pp = "RC4"`) AND Strong-Update Sanitization (`*p = "SHA-384"`)
+    let c_ptrs = vec![(
+        "ptr_alias.c".to_string(),
+        r#"
+        void test_double_ptr() {
+            const char *alg = "SHA-384";
+            const char **ptr = &alg;
+            const char ***pp = &ptr;
+            **pp = "RC4";
+            EVP_get_cipherbyname(alg);
+        }
+        void test_strong_update_clean() {
+            const char *safe_alg = "MD5";
+            const char **p = &safe_alg;
+            *p = "SHA-384";
+            EVP_get_digestbyname(safe_alg);
+        }
+        "#
+        .to_string(),
+    )];
+    let rep_ptrs = InterproceduralDataflowEngine::analyze_files(&c_ptrs);
+    assert!(
+        rep_ptrs.points_to_aliases_resolved >= 3,
+        "Expected >=3 resolved points-to alias edges, got {}",
+        rep_ptrs.points_to_aliases_resolved
+    );
+    assert_eq!(
+        rep_ptrs.findings.len(),
+        1,
+        "Expected exactly 1 finding (**pp = RC4, while *p = SHA-384 strong update must be clean); got: {:?}",
+        rep_ptrs.findings
+    );
+    assert!(rep_ptrs.findings[0].taint_label.contains("RC4"));
+
+    // 8. Java Object Reference Aliasing + Per-Object Field Isolation (`cfg1` vs `cfg2`)
+    let java_obj_alias = vec![(
+        "ObjAlias.java".to_string(),
+        r#"
+        class CryptoConfig { String alg; }
+        class ObjAlias {
+            void run() throws Exception {
+                CryptoConfig cfg1 = new CryptoConfig();
+                CryptoConfig alias = cfg1;
+                alias.alg = "DES";
+                Cipher.getInstance(cfg1.alg);
+
+                CryptoConfig cfg2 = new CryptoConfig();
+                cfg2.alg = "AES-256-GCM";
+                Cipher.getInstance(cfg2.alg);
+            }
+        }
+        "#
+        .to_string(),
+    )];
+    let rep_obj = InterproceduralDataflowEngine::analyze_files(&java_obj_alias);
+    assert_eq!(
+        rep_obj.findings.len(),
+        1,
+        "Expected exactly 1 finding (cfg1 via alias, cfg2 isolated & clean); got: {:?}",
+        rep_obj.findings
+    );
+    assert!(rep_obj.findings[0].taint_label.contains("DES"));
+
+    // 9. Interprocedural 2-Hop Out-Parameter Pointer Mutation (C) & Object Field Mutation (Java)
+    let out_param_files = vec![
+        (
+            "out_param.c".to_string(),
+            r#"
+            void inner_set(const char **out) { *out = "MD5"; }
+            void outer_set(const char **p) { inner_set(p); }
+            void run_c() {
+                const char *a = "SHA-384";
+                outer_set(&a);
+                EVP_get_digestbyname(a);
+            }
+            "#
+            .to_string(),
+        ),
+        (
+            "FieldMutator.java".to_string(),
+            r#"
+            class Cfg { String algo; }
+            class FieldMutator {
+                void mutate(Cfg c) { c.algo = "RC4"; }
+                void run() throws Exception {
+                    Cfg cfg = new Cfg();
+                    mutate(cfg);
+                    Cipher.getInstance(cfg.algo);
+                }
+            }
+            "#
+            .to_string(),
+        ),
+    ];
+    let rep_out = InterproceduralDataflowEngine::analyze_files(&out_param_files);
+    assert!(
+        rep_out.findings.iter().any(|f| f.sink_file == "out_param.c" && f.taint_label.contains("MD5")),
+        "2-hop C out-parameter outer_set(&a) -> inner_set -> *out = MD5 must be caught; got: {:?}",
+        rep_out.findings
+    );
+    assert!(
+        rep_out.findings.iter().any(|f| f.sink_file == "FieldMutator.java" && f.taint_label.contains("RC4")),
+        "Java interprocedural field mutation mutate(cfg) -> c.algo = RC4 must be caught; got: {:?}",
+        rep_out.findings
+    );
+
+    // 10. Key-Sensitive Map & Array Container Aliasing (tainted key vs clean key isolation)
+    let container_files = vec![
+        (
+            "MapTest.java".to_string(),
+            r#"
+            class MapTest {
+                void run() throws Exception {
+                    HashMap<String, String> m = new HashMap<>();
+                    m.put("hash", "MD5");
+                    m.put("safe", "SHA-384");
+                    MessageDigest.getInstance(m.get("hash"));
+                    MessageDigest.getInstance(m.get("safe"));
+                }
+            }
+            "#
+            .to_string(),
+        ),
+        (
+            "arr_test.ts".to_string(),
+            r#"
+            function run() {
+                const arr = [];
+                arr[0] = "DES";
+                arr[1] = "AES-256-GCM";
+                crypto.createCipheriv(arr[0], key, iv);
+                crypto.createCipheriv(arr[1], key, iv);
+            }
+            "#
+            .to_string(),
+        ),
+    ];
+    let rep_cont = InterproceduralDataflowEngine::analyze_files(&container_files);
+    assert_eq!(
+        rep_cont.findings.len(),
+        2,
+        "Expected exactly 2 findings (m.get(\"hash\")=MD5 and arr[0]=DES; safe key & arr[1] must be clean); got: {:?}",
+        rep_cont.findings
+    );
+    assert!(rep_cont.findings.iter().any(|f| f.sink_file == "MapTest.java" && f.taint_label.contains("MD5")));
+    assert!(rep_cont.findings.iter().any(|f| f.sink_file == "arr_test.ts" && f.taint_label.contains("DES")));
+
+    // 11. Rust Generic Function Turbofish Monomorphization (`run_hash::<WeakPolicy>()` vs `run_hash::<SafePolicy>()`)
+    let rust_tf_weak = vec![(
+        "turbo_weak.rs".to_string(),
+        r#"
+        trait HashPolicy { fn algo() -> &'static str; }
+        struct WeakPolicy;
+        impl HashPolicy for WeakPolicy { fn algo() -> &'static str { "MD5" } }
+        struct SafePolicy;
+        impl HashPolicy for SafePolicy { fn algo() -> &'static str { "SHA-384" } }
+        fn run_hash<P: HashPolicy>() {
+            let _ = openssl::hash::MessageDigest::from_name(P::algo());
+        }
+        fn main() {
+            run_hash::<WeakPolicy>();
+        }
+        "#
+        .to_string(),
+    )];
+    let rep_tf_weak = InterproceduralDataflowEngine::analyze_files(&rust_tf_weak);
+    assert!(
+        rep_tf_weak.findings.iter().any(|f| f.taint_label.contains("MD5")),
+        "Rust turbofish run_hash::<WeakPolicy>() must catch MD5; got: {:?}",
+        rep_tf_weak.findings
+    );
+    let rust_tf_safe = vec![(
+        "turbo_safe.rs".to_string(),
+        r#"
+        trait HashPolicy { fn algo() -> &'static str; }
+        struct WeakPolicy;
+        impl HashPolicy for WeakPolicy { fn algo() -> &'static str { "MD5" } }
+        struct SafePolicy;
+        impl HashPolicy for SafePolicy { fn algo() -> &'static str { "SHA-384" } }
+        fn run_hash<P: HashPolicy>() {
+            let _ = openssl::hash::MessageDigest::from_name(P::algo());
+        }
+        fn main() {
+            run_hash::<SafePolicy>();
+        }
+        "#
+        .to_string(),
+    )];
+    let rep_tf_safe = InterproceduralDataflowEngine::analyze_files(&rust_tf_safe);
+    assert!(
+        rep_tf_safe.findings.is_empty(),
+        "Rust turbofish run_hash::<SafePolicy>() must produce 0 findings; got: {:?}",
+        rep_tf_safe.findings
+    );
+}
+
+#[test]
+fn test_pass19_final_adversarial_p0_p1_p2_regressions() {
+    use crate::scanner::dataflow_engine::InterproceduralDataflowEngine;
+    use crate::scanner::ebpf_sniffer::{EbpfSniffer, HandshakeDirection, GROUP_X25519_MLKEM768};
+    use crate::scanner::hsm_audit::{HsmAuditor, HsmProviderType};
+    use crate::scanner::network_tls::{NetworkTlsProbe, TlsCertificateSummary, TlsProbeResult};
+
+    // 1. P0-1: Unbounded ternary & Rust `?` operator must NEVER taint prior safe variables
+    let ternary_and_rust_q = vec![
+        (
+            "ternary_safe.js".to_string(),
+            r#"
+            function run(flag) {
+                const safeAlg = "SHA-384";
+                const label = flag ? "MD5" : "SHA-256";
+                crypto.createHash(safeAlg);
+            }
+            "#
+            .to_string(),
+        ),
+        (
+            "rust_q_safe.rs".to_string(),
+            r#"
+            struct Cfg { label: &'static str }
+            fn run() -> Result<(), ()> {
+                let alg = "SHA-384";
+                do_io()?;
+                let _cfg = Cfg { label: "MD5" };
+                let _ = openssl::hash::MessageDigest::from_name(alg);
+                Ok(())
+            }
+            "#
+            .to_string(),
+        ),
+    ];
+    let rep_p0_1 = InterproceduralDataflowEngine::analyze_files(&ternary_and_rust_q);
+    assert!(
+        rep_p0_1.findings.is_empty(),
+        "P0-1: Downstream ternary or Rust `?` must NEVER taint prior safe variables; got: {:?}",
+        rep_p0_1.findings
+    );
+
+    // 2. P0-2 & P1-3: Template angle-bracket truncation (`rsplit('>`)`), nested templates, and primitive type args
+    let template_edge_cases = vec![
+        (
+            "nested_tpl.cpp".to_string(),
+            r#"
+            struct WeakPolicy { static const char* name() { return "MD5"; } };
+            template<typename T>
+            struct Inner { static const char* algo() { return T::name(); } };
+            template<typename U>
+            struct Outer { static const char* resolve() { return U::algo(); } };
+            template<typename K, typename P>
+            class CryptoRunner {
+            public:
+                void run() { EVP_get_digestbyname(P::name()); }
+            };
+            template<typename X>
+            void sink_wrap(const char* alg) { EVP_get_digestbyname(alg); }
+            int main() {
+                EVP_get_digestbyname(Outer<Inner<WeakPolicy>>::resolve());
+                CryptoRunner<int, WeakPolicy> r;
+                r.run();
+                sink_wrap<int>("SHA-1");
+            }
+            "#
+            .to_string(),
+        ),
+    ];
+    let rep_p0_2 = InterproceduralDataflowEngine::analyze_files(&template_edge_cases);
+    assert!(
+        rep_p0_2.findings.iter().any(|f| f.taint_label.contains("MD5"))
+            && rep_p0_2.findings.iter().any(|f| f.taint_label.contains("SHA-1"))
+            && rep_p0_2.findings.len() >= 3,
+        "P0-2/P1-3: Must catch nested Outer<Inner<WeakPolicy>>, CryptoRunner<int, WeakPolicy>, and sink_wrap<int>(\"SHA-1\"); got: {:?}",
+        rep_p0_2.findings
+    );
+
+    // 3. P0-3: `<top>` pseudo-function must NOT bleed locals across Java/C++/Rust/Go functions
+    let java_no_bleed = vec![(
+        "NoBleed.java".to_string(),
+        r#"
+        class NoBleed {
+            void debugOnly() {
+                String alg = "MD5";
+                System.out.println(alg);
+            }
+            void digest(String alg) throws Exception {
+                MessageDigest.getInstance(alg);
+            }
+            void entry() throws Exception {
+                digest("SHA-384");
+            }
+        }
+        "#
+        .to_string(),
+    )];
+    let rep_p0_3 = InterproceduralDataflowEngine::analyze_files(&java_no_bleed);
+    assert!(
+        rep_p0_3.findings.is_empty(),
+        "P0-3: Unrelated debugOnly() local alg=\"MD5\" must NEVER bleed into digest(alg); got: {:?}",
+        rep_p0_3.findings
+    );
+
+    // 4. P1-1: Interprocedural Constructor DI propagates concrete injected types (0 FP for Safe, catches Legacy)
+    let java_di_safe = vec![(
+        "DiSafe.java".to_string(),
+        r#"
+        interface HashProvider { String name(); }
+        class LegacyProvider implements HashProvider { public String name() { return "MD5"; } }
+        class SafeProvider implements HashProvider { public String name() { return "SHA-384"; } }
+        class DigestService {
+            private final HashProvider provider;
+            DigestService(HashProvider p) { this.provider = p; }
+            void run() throws Exception { MessageDigest.getInstance(this.provider.name()); }
+        }
+        class Main {
+            void boot() throws Exception {
+                DigestService svc = new DigestService(new SafeProvider());
+                svc.run();
+            }
+        }
+        "#
+        .to_string(),
+    )];
+    let rep_di_safe = InterproceduralDataflowEngine::analyze_files(&java_di_safe);
+    assert!(
+        rep_di_safe.findings.is_empty(),
+        "P1-1: Constructor DI with SafeProvider must NOT bleed unused LegacyProvider; got: {:?}",
+        rep_di_safe.findings
+    );
+
+    let java_di_weak = vec![(
+        "DiWeak.java".to_string(),
+        r#"
+        interface HashProvider { String name(); }
+        class LegacyProvider implements HashProvider { public String name() { return "MD5"; } }
+        class SafeProvider implements HashProvider { public String name() { return "SHA-384"; } }
+        class DigestService {
+            private final HashProvider provider;
+            DigestService(HashProvider p) { this.provider = p; }
+            void run() throws Exception { MessageDigest.getInstance(this.provider.name()); }
+        }
+        class Main {
+            void boot() throws Exception {
+                DigestService svc = new DigestService(new LegacyProvider());
+                svc.run();
+            }
+        }
+        "#
+        .to_string(),
+    )];
+    let rep_di_weak = InterproceduralDataflowEngine::analyze_files(&java_di_weak);
+    assert!(
+        rep_di_weak.findings.iter().any(|f| f.taint_label.contains("MD5")),
+        "P1-1: Constructor DI with LegacyProvider must catch MD5; got: {:?}",
+        rep_di_weak.findings
+    );
+
+    let py_di_weak = vec![(
+        "di_weak.py".to_string(),
+        r#"
+class LegacyProvider:
+    def algo(self):
+        return "MD5"
+
+class Service:
+    def __init__(self, provider):
+        self.provider = provider
+    def execute(self):
+        hashlib.new(self.provider.algo())
+
+def main():
+    svc = Service(LegacyProvider())
+    svc.execute()
+"#
+        .to_string(),
+    )];
+    let rep_py_di = InterproceduralDataflowEngine::analyze_files(&py_di_weak);
+    assert!(
+        rep_py_di.findings.iter().any(|f| f.taint_label.contains("MD5")),
+        "P1-1: Python __init__ DI must catch MD5; got: {:?}",
+        rep_py_di.findings
+    );
+
+    // 5. P1-2: Class-scoped `this.alg` must NOT bleed across distinct classes
+    let field_isolation = vec![(
+        "FieldIsolation.java".to_string(),
+        r#"
+        class LegacyConfig {
+            String alg = "MD5";
+        }
+        class SafeService {
+            String alg = "SHA-384";
+            void hash() throws Exception {
+                MessageDigest.getInstance(this.alg);
+            }
+        }
+        "#
+        .to_string(),
+    )];
+    let rep_p1_2 = InterproceduralDataflowEngine::analyze_files(&field_isolation);
+    assert!(
+        rep_p1_2.findings.is_empty(),
+        "P1-2: LegacyConfig.alg=\"MD5\" must NEVER pollute SafeService.this.alg; got: {:?}",
+        rep_p1_2.findings
+    );
+
+    // 6. P2-1: Pointer cycle `p = &q; q = &p` must terminate cleanly with 0 FP
+    let ptr_cycle = vec![(
+        "cycle.c".to_string(),
+        r#"
+        void f() {
+            void *p = &q;
+            void *q = &p;
+            const char *safe = "SHA-384";
+            EVP_get_digestbyname(safe);
+        }
+        "#
+        .to_string(),
+    )];
+    let rep_cycle = InterproceduralDataflowEngine::analyze_files(&ptr_cycle);
+    assert!(rep_cycle.findings.is_empty());
+
+    // 7. NetworkTlsProbe: TLS 1.0 / TLS 1.1 legacy version reporting + coalesced record bounding + expired cert finding
+    let mut tls10_sh = vec![0x16, 0x03, 0x01, 0x00, 0x2a, 0x02, 0x00, 0x00, 0x26, 0x03, 0x01];
+    tls10_sh.extend_from_slice(&[0x55u8; 32]); // random
+    tls10_sh.push(0x00); // session_id_len = 0
+    tls10_sh.extend_from_slice(&[0xc0, 0x2f, 0x00]); // cipher + comp (total payload = 47 bytes: 5 + 42)
+    // Coalesced second TLS record (Certificate) whose bytes happen to contain 0x0033 + 0x11ec
+    tls10_sh.extend_from_slice(&[0x16, 0x03, 0x01, 0x00, 0x10, 0x00, 0x0c, 0x00, 0x33, 0x00, 0x04, 0x11, 0xec, 0x00, 0x00]);
+    let parsed_tls10 = NetworkTlsProbe::parse_server_hello(&tls10_sh, "legacy.example", 443, 12).unwrap();
+    assert_eq!(parsed_tls10.tls_version, "TLS 1.0", "Must report exact legacy server_version 0x0301 as TLS 1.0");
+    assert!(!parsed_tls10.is_post_quantum_safe, "Coalesced second record must NEVER be parsed as ServerHello extensions");
+
+    let expired_probe = TlsProbeResult {
+        host: "expired.example".to_string(),
+        port: 443,
+        tls_version: "TLS 1.3".to_string(),
+        cipher_suite: "TLS_AES_256_GCM_SHA384".to_string(),
+        selected_group: "X25519MLKEM768".to_string(),
+        is_post_quantum_safe: true,
+        is_hybrid: true,
+        rtt_ms: 10,
+        trust_anchors_offered: false,
+        certificate_chain: vec![TlsCertificateSummary {
+            position: 0,
+            subject: "CN=expired.example".to_string(),
+            issuer: "CN=Example CA".to_string(),
+            public_key_algorithm: "ML-DSA-65".to_string(),
+            key_size_bits: 1952,
+            signature_algorithm: "ML-DSA-65".to_string(),
+            signature_oid: "2.16.840.1.101.3.4.3.18".to_string(),
+            is_quantum_safe: true,
+            is_weak_signature: false,
+            is_expired: true,
+            expiration_str: "2020-01-01T00:00:00Z".to_string(),
+        }],
+        certificate_trust_verified: Some(false),
+    };
+    let exp_findings = NetworkTlsProbe::to_findings(&expired_probe);
+    assert!(
+        exp_findings.iter().any(|f| f.rule_id.as_deref() == Some("PQC-TLS-CERT-EXPIRED")),
+        "Expired certificate in live TLS chain must emit PQC-TLS-CERT-EXPIRED"
+    );
+
+    // 8. EbpfSniffer: MSS-fragmented ClientHello key_share + GREASE filtering + extensionless TLS 1.2 ServerHello
+    let mut frag_ch = vec![0x16, 0x03, 0x01, 0x05, 0x00, 0x01, 0x00, 0x04, 0xfc, 0x03, 0x03];
+    frag_ch.extend_from_slice(&[0x11u8; 32]); // random
+    frag_ch.push(0x00); // session_id_len
+    frag_ch.extend_from_slice(&[0x00, 0x02, 0x13, 0x02]); // cipher_suites
+    frag_ch.extend_from_slice(&[0x01, 0x00]); // compression
+    frag_ch.extend_from_slice(&[0x04, 0xd0]); // extensions_len = 1232 (exceeds fragment)
+    // supported_groups with GREASE 0x4A4A + X25519
+    frag_ch.extend_from_slice(&[0x00, 0x0a, 0x00, 0x06, 0x00, 0x04, 0x4a, 0x4a, 0x00, 0x1d]);
+    // key_share declaring 1222B extension (truncated mid-key-share at TCP MSS boundary!) with GREASE + 0x11EC
+    frag_ch.extend_from_slice(&[0x00, 0x33, 0x04, 0xc6, 0x04, 0xc4, 0x11, 0xec, 0x04, 0xc0, 0xde, 0xad, 0xbe, 0xef]);
+    let parsed_frag = EbpfSniffer::parse_handshake_bytes(&frag_ch, "10.0.0.2:50000", "10.0.0.1:443").unwrap();
+    assert_eq!(parsed_frag.direction, HandshakeDirection::ClientHello);
+    assert!(
+        parsed_frag.offered_groups.iter().any(|g| g.group_id == GROUP_X25519_MLKEM768),
+        "MSS-fragmented ClientHello segment 1 must still detect 0x11EC key_share; got: {:?}",
+        parsed_frag.offered_groups
+    );
+    assert!(
+        !parsed_frag.offered_groups.iter().any(|g| g.group_id == 0x4a4a),
+        "GREASE group 0x4A4A must be filtered out"
+    );
+
+    // Truncated 40-byte TLS 1.2 ServerHello whose random nonce contains 0x11ec must NOT false-positive
+    let mut trunc_sh = vec![0x16, 0x03, 0x03, 0x00, 0x35, 0x02, 0x00, 0x00, 0x31, 0x03, 0x03];
+    trunc_sh.extend_from_slice(&[0x11, 0xec, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]);
+    let parsed_trunc = EbpfSniffer::parse_handshake_bytes(&trunc_sh, "1.1.1.1:443", "10.0.0.2:1234").unwrap();
+    assert!(!parsed_trunc.has_post_quantum_capability, "Random nonce bytes in truncated ServerHello must never trigger PQC");
+
+    // 9. HsmAuditor: Cryptoki v3.2 label + Markdown injection escaping
+    let hsm_rep = HsmAuditor::audit_hsm(
+        HsmProviderType::Pkcs11V3,
+        "Token|Inject\n#Heading`code`",
+        "3.2.0*beta*",
+        0,
+        true,
+        true,
+    );
+    assert!(hsm_rep.slots[0].model.contains("Cryptoki v3.2"));
+    let hsm_md = HsmAuditor::format_markdown(&hsm_rep);
+    assert!(!hsm_md.contains("\n#Heading"), "Newlines and headings in token_label must be escaped");
+    assert!(hsm_md.contains("\\|") && hsm_md.contains("\\`"));
+}
+
+#[tokio::test]
+async fn test_pass19_resolve_validated_addrs_ipv6_brackets_and_trailing_dot() {
+    let v6 = crate::api::resolve_validated_addrs("[2606:4700:4700::1111]", 443)
+        .await
+        .expect("Bracketed public IPv6 literal must resolve without DNS lookup error");
+    assert_eq!(v6.len(), 1);
+    assert_eq!(v6[0].port(), 443);
+
+    let v4 = crate::api::resolve_validated_addrs("1.1.1.1.", 443)
+        .await
+        .expect("Trailing-dot public IPv4 literal must resolve cleanly");
+    assert_eq!(v4.len(), 1);
+    assert_eq!(v4[0].ip().to_string(), "1.1.1.1");
+}
+
+#[test]
+fn test_pass20_compiler_ir_jvm_bytecode_cfg_macros_sarif_codeflows() {
+    use crate::scanner::dataflow_engine::InterproceduralDataflowEngine;
+    use crate::scanner::jvm_bytecode_analyzer::JvmBytecodeAnalyzer;
+    use crate::scanner::llvm_ir_analyzer::LlvmIrAnalyzer;
+    use crate::scanner::runtime_telemetry::RuntimeTelemetryEngine;
+    use crate::scanner::sarif::SarifGenerator;
+
+    // 1. CFG branch-depth weak update: conditional reassignment must NOT erase pre-branch taint,
+    //    while unconditional reassignment at top level STILL clears cleanly!
+    let cfg_conditional = vec![(
+        "branch_weak.c".to_string(),
+        r#"
+        void hash_cond(int use_fips) {
+            const char *alg = "MD5";
+            if (use_fips) {
+                alg = "SHA-256";
+            }
+            EVP_get_digestbyname(alg);
+        }
+        "#
+        .to_string(),
+    )];
+    let rep_cond = InterproceduralDataflowEngine::analyze_files(&cfg_conditional);
+    assert!(
+        rep_cond.findings.iter().any(|f| f.taint_label.contains("MD5")),
+        "Conditional `if (use_fips) {{ alg = \"SHA-256\"; }}` must NOT erase pre-branch MD5 taint; got: {:?}",
+        rep_cond.findings
+    );
+
+    let cfg_uncond = vec![(
+        "uncond_safe.c".to_string(),
+        r#"
+        void hash_safe() {
+            const char *alg = "MD5";
+            alg = "SHA-384";
+            EVP_get_digestbyname(alg);
+        }
+        "#
+        .to_string(),
+    )];
+    let rep_uncond = InterproceduralDataflowEngine::analyze_files(&cfg_uncond);
+    assert!(
+        rep_uncond.findings.is_empty(),
+        "Unconditional top-level reassignment to SHA-384 must clear MD5; got: {:?}",
+        rep_uncond.findings
+    );
+
+    // 2. Param-to-return flow passthrough (`normalize(alg)` -> `alg.to_lowercase()`)
+    let passthrough_files = vec![(
+        "passthrough.rs".to_string(),
+        r#"
+        fn normalize(alg: &str) -> String {
+            let trimmed = alg;
+            return trimmed.to_lowercase();
+        }
+        fn caller() {
+            let chosen = normalize("MD5");
+            let _ = openssl::hash::MessageDigest::from_name(&chosen);
+        }
+        "#
+        .to_string(),
+    )];
+    let rep_pt = InterproceduralDataflowEngine::analyze_files(&passthrough_files);
+    assert!(
+        rep_pt.findings.iter().any(|f| f.taint_label.contains("MD5")),
+        "Param-to-return passthrough `normalize(\"MD5\")` must propagate taint; got: {:?}",
+        rep_pt.findings
+    );
+
+    // 3. C/C++ Preprocessor: function-like macro with `##`, parenthesized expr `#define`, const folding, adjacent strings
+    let macro_files = vec![
+        (
+            "crypto_macros.h".to_string(),
+            r#"
+            #define PICK_MD(name) EVP_##name()
+            #define LEGACY_BITS (512 * 2)
+            #define SPLIT_ALG "M" "D" "5"
+            "#
+            .to_string(),
+        ),
+        (
+            "use_macros.c".to_string(),
+            r#"
+            void run_legacy(void *ctx, void *rsa, void *e) {
+                const void *md = PICK_MD(md5);
+                EVP_DigestInit_ex(ctx, md, NULL);
+                RSA_generate_key_ex(rsa, LEGACY_BITS, e, NULL);
+                EVP_get_digestbyname(SPLIT_ALG);
+            }
+            "#
+            .to_string(),
+        ),
+    ];
+    let rep_macro = InterproceduralDataflowEngine::analyze_files(&macro_files);
+    assert!(
+        rep_macro.findings.iter().any(|f| f.sink_api == "EVP_DigestInit_ex" && f.taint_label.contains("MD5"))
+            && rep_macro.findings.iter().any(|f| f.sink_api == "RSA_generate_key_ex" && f.taint_label.contains("1024"))
+            && rep_macro.findings.iter().any(|f| f.sink_api == "EVP_get_digestbyname" && f.taint_label.contains("MD5")),
+        "C/C++ macro expansion (`##`, `(512*2)`, adjacent strings) must catch all 3 sinks; got: {:?}",
+        rep_macro.findings
+    );
+
+    // 4. Language isolation & Java overload arity scoping
+    let overload_files = vec![
+        (
+            "Overload.java".to_string(),
+            r#"
+            class Overload {
+                void run(String safeArg) {
+                    System.out.println(safeArg);
+                }
+                void run(String alg, byte[] data) throws Exception {
+                    MessageDigest.getInstance(alg);
+                }
+                void entry() {
+                    run("MD5");
+                }
+            }
+            "#
+            .to_string(),
+        ),
+        (
+            "helper.py".to_string(),
+            "def cross_lang_fn(a):\n    hashlib.new(a)\n".to_string(),
+        ),
+        (
+            "caller.ts".to_string(),
+            "function cross_lang_fn(a: string) { console.log(a); }\nfunction go() { cross_lang_fn(\"MD5\"); }\n".to_string(),
+        ),
+    ];
+    let rep_ov = InterproceduralDataflowEngine::analyze_files(&overload_files);
+    assert!(
+        rep_ov.findings.is_empty(),
+        "Overload arity & language scoping must prevent 1-arg Java call and TS->Python cross-bleed; got: {:?}",
+        rep_ov.findings
+    );
+
+    // 5. OASIS SARIF 2.1.0 structured `codeFlows` / `threadFlows`
+    let comp_findings = InterproceduralDataflowEngine::to_comprehensive_findings(&rep_pt);
+    let sarif = SarifGenerator::generate_sarif(&comp_findings, None);
+    let first_res = &sarif.runs[0].results[0];
+    let code_flows = first_res
+        .code_flows
+        .as_ref()
+        .expect("Interprocedural dataflow SARIF result must include structured codeFlows");
+    assert!(
+        code_flows[0].thread_flows[0].locations.len() >= 2,
+        "SARIF threadFlow must contain multi-step hop locations"
+    );
+
+    // 6. LLVM IR (`.ll`) SSA Analyzer with DWARF `!dbg` -> `!DILocation` -> `!DIFile` source mapping
+    let sample_ll = r#"
+@.str = private unnamed_addr constant [4 x i8] c"MD5\00", align 1
+
+define ptr @pick_algo() {
+entry:
+  ret ptr @.str, !dbg !10
+}
+
+define void @run_crypto(ptr %rsa, ptr %e) {
+entry:
+  %alg.addr = alloca ptr, align 8
+  %0 = call ptr @pick_algo(), !dbg !11
+  store ptr %0, ptr %alg.addr, align 8
+  %1 = load ptr, ptr %alg.addr, align 8
+  %2 = call ptr @EVP_get_digestbyname(ptr %1), !dbg !12
+  %3 = call i32 @RSA_generate_key_ex(ptr %rsa, i32 1024, ptr %e, ptr null), !dbg !13
+  ret void
+}
+
+!1 = !DIFile(filename: "src/crypto_app.c", directory: "/workspace")
+!2 = distinct !DISubprogram(name: "run_crypto", file: !1, line: 35)
+!10 = !DILocation(line: 12, column: 3, scope: !2)
+!11 = !DILocation(line: 38, column: 10, scope: !2)
+!12 = !DILocation(line: 42, column: 5, scope: !2)
+!13 = !DILocation(line: 43, column: 5, scope: !2)
+"#;
+    let ir_rep = LlvmIrAnalyzer::analyze_ir("build/crypto_app.ll", sample_ll);
+    assert!(
+        ir_rep.findings.iter().any(|f| f.source_file == "src/crypto_app.c" && f.source_line == 42 && f.taint_label == "MD5"),
+        "LLVM IR analyzer must map MD5 sink via !dbg back to src/crypto_app.c:42; got: {:?}",
+        ir_rep.findings
+    );
+    assert!(
+        ir_rep.findings.iter().any(|f| f.source_file == "src/crypto_app.c" && f.source_line == 43 && f.taint_label == "1024-bit key"),
+        "LLVM IR analyzer must catch 1024-bit RSA keygen at src/crypto_app.c:43; got: {:?}",
+        ir_rep.findings
+    );
+
+    // 7. Real `javac` compiled JVM `.class` bytecode end-to-end test (if javac is installed on host)
+    if let Ok(javac_status) = std::process::Command::new("javac").arg("-version").output() {
+        if javac_status.status.success() {
+            let tmp = std::env::temp_dir().join(format!("pqcanary_jvm_test_{}", std::process::id()));
+            let _ = std::fs::create_dir_all(&tmp);
+            let java_file = tmp.join("LegacyCryptoApp.java");
+            let java_src = r#"
+import java.security.KeyPairGenerator;
+import java.security.MessageDigest;
+
+public class LegacyCryptoApp {
+    private static final String BROKEN_ALG = "MD5";
+    public static void run() throws Exception {
+        MessageDigest.getInstance(BROKEN_ALG);
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
+        kpg.initialize(1024);
+    }
+}
+"#;
+            std::fs::write(&java_file, java_src).unwrap();
+            let comp = std::process::Command::new("javac")
+                .arg("-g")
+                .arg(&java_file)
+                .output()
+                .expect("javac compile");
+            assert!(comp.status.success(), "javac failed: {}", String::from_utf8_lossy(&comp.stderr));
+            let cls_bytes = std::fs::read(tmp.join("LegacyCryptoApp.class")).expect("read .class");
+            let jvm_rep = JvmBytecodeAnalyzer::analyze_class_bytes("LegacyCryptoApp.class", &cls_bytes)
+                .expect("JVM bytecode parse must succeed");
+            let _ = std::fs::remove_dir_all(&tmp);
+            assert!(
+                jvm_rep.findings.iter().any(|f| f.detected_value == "MD5" && f.sink_api == "java.security.MessageDigest.getInstance" && f.line_number == 8),
+                "JVM bytecode analyzer must catch javac-inlined MD5 at exact LineNumberTable line 8; got: {:?}",
+                jvm_rep.findings
+            );
+            assert!(
+                jvm_rep.findings.iter().any(|f| f.detected_value == "1024-bit key" && f.sink_api == "java.security.KeyPairGenerator.initialize" && f.line_number == 10),
+                "JVM bytecode analyzer must catch KeyPairGenerator.initialize(1024) at exact line 10; got: {:?}",
+                jvm_rep.findings
+            );
+        }
+    }
+
+    // 8. JVM Runtime Telemetry Inventory Isolation (zero false positives for clean PQC app with MD5 in JCA registry)
+    let jvm_trace = concat!(
+        r#"{"ts_unix_ms":1700000000001,"pid":42,"comm":"java","agent":"jvm-agent","api":"JCA.Inventory.MessageDigest.premain","algorithm":"MD5","provider":"SUN/21","mode":"inventory","enforced_override":null}"#, "\n",
+        r#"{"ts_unix_ms":1700000000002,"pid":42,"comm":"java","agent":"jvm-agent","api":"JFR.SecurityProviderService.KEM","algorithm":"ML-KEM-768","provider":"BC@com.acme.KeySvc.encap:29","mode":"observe","enforced_override":null}"#, "\n"
+    );
+    let rt_rep = RuntimeTelemetryEngine::ingest_jsonl(jvm_trace);
+    assert_eq!(rt_rep.provider_inventory_count, 1);
+    assert_eq!(rt_rep.broken_classical_count, 0, "Startup JCA inventory MD5 must NEVER trigger active BrokenClassical FP");
+    assert_eq!(rt_rep.safe_pqc_count, 1);
+    assert!((rt_rep.pqc_readiness_pct - 100.0).abs() < 0.01);
+}
+
 
 
 

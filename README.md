@@ -2,10 +2,10 @@
 
 Enterprise Post-Quantum Cryptographic Security, Formal Verification, and Audit Platform.
 
-[![Rust](https://img.shields.io/badge/Rust-1.80%2B-orange.svg)](https://www.rust-lang.org/)
+[![Rust](https://img.shields.io/badge/Rust-1.88%2B-orange.svg)](https://www.rust-lang.org/)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24527917.svg)](https://doi.org/10.5281/zenodo.24527917)
-[![CycloneDX](https://img.shields.io/badge/CycloneDX-1.6%20CBOM-green.svg)](https://cyclonedx.org/)
+[![CycloneDX](https://img.shields.io/badge/CycloneDX-1.7%20CBOM-green.svg)](https://cyclonedx.org/)
 [![OASIS SARIF](https://img.shields.io/badge/OASIS%20SARIF-2.1.0-darkgreen.svg)](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html)
 [![Model Context Protocol](https://img.shields.io/badge/MCP-Native%20Server-purple.svg)](https://modelcontextprotocol.io/)
 [![Author: Matvei Igumnov](https://img.shields.io/badge/Author-Matvei%20Igumnov-blue.svg)](https://github.com/Iqumnov/PQCanary)
@@ -27,9 +27,9 @@ The core engine is implemented in memory-safe Rust with strict safety guarantees
 +---------------+         +---------------+         +---------------+   +-----------+
 | Multi-Engine  |         | Formal Proofs |         |    Active     |   | Standards |
 | Core Audit    |         | & Simulation  |         | Network Probe |   | & Export  |
-| - 193+ Rules  |         | - HoTT Lean 4 |         | - TLS 1.3 KEM |   | - SARIF   |
-| - Tree-sitter |         | - Z3 SMT SSA  |         | - SSH 2.0 KEX |   | - CBOM    |
-| - 8 Languages |         | - Landauer    |         | - Relativistic|   | - Patch   |
+| - 199 Rules   |         | - HoTT Lean 4 |         | - TLS 1.3 KEM |   | - SARIF   |
+| - Tree-sitter |         | - Z3 SMT SSA  |         | - SSH 2.0 KEX |   | - CBOM 1.7|
+| - Multi-Lang  |         | - Landauer    |         | - Relativistic|   | - Patch   |
 +---------------+         +---------------+         +---------------+   +-----------+
 ```
 
@@ -37,48 +37,49 @@ The core engine is implemented in memory-safe Rust with strict safety guarantees
 
 ## Key Capabilities
 
-- **Multi-Language Concrete Syntax Tree Analysis**: Analyzes Rust, TypeScript, JavaScript, Python, Go, Java, C, and C++ source code using Tree-sitter parsers alongside 193+ detection patterns spanning 22 security domains.
+- **Multi-Language CST, 8-Language Interprocedural CHA + Template + Points-To Dataflow & Pattern Analysis**: Runs compiled Tree-sitter CST parsers (Rust, TypeScript, JavaScript, Python), an 8-language (`Rust`, `TypeScript`, `JavaScript`, `Python`, `Go`, `Java`, `C`, `C++`) cross-file interprocedural call-graph & return-value taint engine with multi-level virtual dispatch (including Go structural interfaces & C++ smart-pointer unwrapping), C++/Java/Rust/TS template & generic monomorphization, Andersen-style points-to/field/container/out-parameter aliasing, and guard/sanitizer sensitivity, plus 199 cryptographic detection patterns spanning 22+ security domains.
 - **Concolic Symbolic Execution**: Lifts cryptographic operations to Static Single Assignment (SSA) form and solves branch reachability and buffer bounds constraints using Microsoft Z3.
-- **Formal Verification via Homotopy Type Theory (HoTT)**: Synthesizes rigorous Lean 4 mathematical proofs verifying round-trip invertibility, injectivity, and IND-CPA semantic security.
-- **Thermodynamic Side-Channel Diagnostics**: Calculates Landauer energy dissipation ($k_B T \ln 2$) and detects thermal side-channel attack (SCA) vectors exceeding sensor thresholds.
-- **Relativistic Light-Cone & Pulsar Synchronization**: Evaluates network round-trip times against WGS-84 Vincenty geodesic light propagation bounds and anchors validation against ATNF radio pulsar timing arrays.
-- **Active Post-Quantum Network Probing**: Performs binary handshake negotiations against live TLS 1.3 (ML-KEM-768 / Kyber) and SSH 2.0 servers without deploying invasive agents.
-- **CycloneDX 1.6 CBOM Semantic Drift & Regression Gatekeeper**: Compares consecutive CBOM snapshots to detect asset additions, retirements, and quantum downgrade regressions in CI/CD pipelines.
-- **PQC Network MTU & Packet Fragmentation Risk Analyzer**: Models wire overhead against network Path MTU, calculating MSS fragmentation, middlebox drop probabilities, and latency overhead for ML-KEM, ML-DSA, and SLH-DSA.
-- **NIST SP 800-227 Cryptographic Agility Score (CAS)**: Audits architectural decoupling, decoupled crypto factories, and configuration-driven cipher selection (0–100 CAS).
+- **Algorithm-Aware Formal Verification via Homotopy Type Theory (HoTT / Lean 4)**: Synthesizes standalone zero-Mathlib, zero-`sorry`, zero-`axiom` Lean 4 proofs machine-verifiable with `pqcanary prove <ALG> --verify` — emitting `BijectiveSpec` + IND-CPA reductions for KEMs/ciphers, `SignatureSpec` + EUF-CMA reductions for PQ signatures (`ML-DSA`, `SLH-DSA`, `FN-DSA`), and constructive CNSA 2.0 non-compliance proofs for broken/quantum-vulnerable primitives (`RSA`, `ECDSA`, `MD5`, `SHA-1`).
+- **Thermodynamic Side-Channel Diagnostics (Analytical Model)**: Calculates Landauer energy dissipation ($k_B T \ln 2$) alongside CMOS switching-energy reference thresholds for analytical side-channel modeling.
+- **Relativistic Light-Cone & Pulsar Ephemeris Model (Analytical)**: Evaluates network round-trip times against WGS-84 Vincenty geodesic vacuum and silica-fiber bounds and models timing residuals against a static 6-pulsar ATNF reference catalog.
+- **Active Post-Quantum Network Probing**: Performs binary handshake negotiations against live TLS 1.3 (X25519MLKEM768 / SecP256r1MLKEM768 / SecP384r1MLKEM1024) and SSH 2.0 (RFC 10042 ML-KEM / sntrup761 + Strict KEX Terrapin verification) servers without deploying invasive agents.
+- **CycloneDX 1.7 CBOM Semantic Drift & Regression Gatekeeper**: Compares consecutive CBOM snapshots to detect asset additions, retirements, and quantum downgrade regressions in CI/CD pipelines.
+- **PQC Network MTU & Packet Fragmentation Risk Analyzer**: Models wire overhead against network Path MTU, calculating MSS fragmentation, middlebox drop probabilities, and latency overhead for ML-KEM, ML-DSA, SLH-DSA, FN-DSA, and HQC.
+- **NIST CSWP 39 Cryptographic Agility Score (CAS)**: Audits architectural decoupling, decoupled crypto factories, and configuration-driven cipher selection (0–100 CAS).
 - **Topological DAG Migration Sequencer**: Computes 5-phase CNSA 2.0 and OMB M-23-02 migration sequences respecting strict cryptographic prerequisite ordering from Root PKI to storage.
 - **Zero-Downtime Data-at-Rest Re-encryption Playbooks**: Generates 3-phase automated Terraform dual-key infrastructure, Python streaming batch workers, and cutover procedures for AWS KMS, Azure Key Vault, and GCP KMS.
 - **Shift-Left Git Pre-Commit Hook**: Sub-15ms incremental pre-commit gatekeeper scanning staged changes (`git diff --cached`) locally before code reaches remotes.
-- **Passive eBPF Linux Kernel Handshake Sniffer**: Zero-overhead Traffic Control (TC) socket filter decoding wire TLS 1.3 `ClientHello` / `ServerHello` packets to verify X25519MLKEM768 without terminating TLS.
+- **eBPF Handshake Sniffer Generator & Userspace Wire Parser**: Generates Linux Traffic Control (TC) eBPF C source templates and decodes captured wire TLS 1.3 `ClientHello` / `ServerHello` hex payloads in safe Rust to verify X25519MLKEM768 without terminating TLS.
 - **Kubernetes Service Mesh & Ingress Auto-Remediation**: Generates Istio `EnvoyFilter`, Traefik `TLSOption`, NGINX Ingress annotations, and Gateway API v1 resources to enforce hybrid post-quantum cipher suites.
-- **Hardware Security Module (HSM) PKCS#11 & KMIP Audit**: Audits physical hardware security modules (Thales Luna 7, Entrust nShield, AWS CloudHSM, YubiKey 5) for FIPS 203/204 mechanisms (`CKM_ML_KEM_KEY_GEN`, `CKM_ML_DSA_KEY_GEN`).
-- **Dynamic Runtime Cryptographic Interceptor**: Intercepts OpenSSL and Win32 CryptoAPI calls via `LD_PRELOAD` or Microsoft Detours to monitor or override cipher negotiation in closed-source legacy binaries.
-- **Continuous Autonomous DevSecOps Bot & NIST OSCAL Exporter**: Synthesizes ready-to-merge Pull Requests with Lean 4 proofs, and exports Open Security Controls Assessment Language (OSCAL) JSON for NIST SP 800-53 Rev 5, EU DORA, and PCI DSS 4.0.1.
-- **Active Post-Quantum Downgrade Attack & Middlebox Tamper Simulator**: Actively tests TLS 1.3 endpoints against MitM extension stripping (`0x11ec`), key share corruption, and version rollback to verify CNSA 2.0 fail-closed semantics.
-- **NIST CAVP / ACVP Known-Answer-Test (KAT) Harness**: Mathematical verification harness testing FIPS 203/204/205 implementations against official NIST Known-Answer-Test vectors (NTT reduction, Montgomery constants).
-- **Hybrid & Dual-Key Composite Certificate Validator**: Validates RFC 9758 dual-signature specifications and ITU-T X.509 catalyst extensions (`altSignatureAlgorithm`, `altSignatureValue`, dual trust anchors).
+- **Hardware Security Module (HSM) PKCS#11 v3.2 & KMIP Audit**: Audits declared HSM profiles and interrogates PKCS#11 modules/binaries (Thales Luna 7, Entrust nShield, AWS CloudHSM, YubiKey 5) for OASIS PKCS#11 v3.2 FIPS 203/204/205 mechanisms (`CKM_ML_KEM_KEY_PAIR_GEN`, `CKM_ML_DSA_KEY_PAIR_GEN`).
+- **Live Compiled Runtime Telemetry & Enforcement Agents (`agents/`)**: Ships four native agents outside the `#![forbid(unsafe_code)]` Rust crates — POSIX C `LD_PRELOAD` OpenSSL 3.x/1.1 interceptor (`agents/native-preload`), Java 14–21+ `-javaagent:` JCA + live JDK Flight Recorder (`jdk.SecurityProviderService` / `jdk.TLSHandshake`) interceptor (`agents/jvm-agent`), Linux kernel TC eBPF TLS 1.3 PQC ringbuf sensor (`agents/ebpf-tls`), and Windows PE64 IAT CNG/CryptoAPI/Schannel DLL (`agents/windows-agent`) — feeding unified JSONL into `pqcanary telemetry-ingest` and `POST /runtime/ingest`.
+- **NIST CAVP / ACVP Full FIPS 203/204/205 Cryptographic Verification Harness**: Runs pure-Rust `#![forbid(unsafe_code)]` cryptographic implementations for **all 3 FIPS 203 ML-KEM sets (512/768/1024)**, **all 3 FIPS 204 ML-DSA verifiers (44/65/87)**, and **all 12 FIPS 205 SLH-DSA verifiers (SHA2/SHAKE × 128/192/256 × s/f)** — cross-verified live against OpenSSL 3.6.5 — alongside ACVP JSON package validation for FIPS 203/204/205 and Draft FIPS 206/207.
+- **IETF PLANTS Merkle Tree Certificate (MTC) & RFC 6962 Proof Verifier**: Cryptographically generates and verifies domain-separated SHA-256 Merkle inclusion proofs (with Landmark UTC validity windows) and RFC 6962 §2.1.2 append-only consistency proofs.
+- **Continuous Autonomous DevSecOps Bot & NIST OSCAL Exporter**: Synthesizes ready-to-merge Pull Requests with Lean 4 proofs, and exports OSCAL 1.1.2 JSON for NIST SP 800-53 Rev 5, EU DORA, and PCI DSS 4.0.1.
+- **Active Post-Quantum Downgrade Attack & Middlebox Tamper Simulator**: Actively tests live TLS 1.3 endpoints against MitM extension stripping (`0x11ec`), key share corruption, and version rollback to verify CNSA 2.0 fail-closed semantics (plus an explicit offline policy matrix mode).
+- **Hybrid & Dual-Key Composite Certificate Validator**: Validates IETF RFC 10073 / RFC 10082 composite ML-DSA OIDs and ITU-T X.509 catalyst extensions (`altSignatureAlgorithm`, `altSignatureValue`, dual trust anchors).
 - **OpenTelemetry (OTel) Cryptographic Semantic Telemetry**: Exports runtime telemetry conforming to OpenTelemetry Cryptography Semantic Conventions directly into enterprise SIEM / SOC collectors.
-- **Empirical Constant-Time & Cache-Timing Verifier**: Dudect Welch two-sample t-test ($|t| > 4.5$) for detecting microarchitectural timing leakage and KyberSlash decapsulation timing leakage.
-- **Cryptographic Supply Chain Provenance & Sigstore Attestation**: Wraps CycloneDX 1.6 CBOMs in in-toto SLSA Provenance v1.0 DSSE envelopes with Sigstore keyless Cosign verification.
+- **Empirical Constant-Time & Cache-Timing Verifier**: Dudect Welch two-sample t-test (with Welch-Satterthwaite DOF scaling) for detecting microarchitectural timing leakage and KyberSlash decapsulation timing leakage.
+- **Cryptographic Supply Chain Provenance & Sigstore Attestation**: Wraps CycloneDX 1.7 CBOMs in in-toto SLSA Provenance v1.0 DSSE envelopes with Sigstore keyless Cosign verification.
 - **Stateful Hash-Based Signatures (HBS) State-Tracking & Snapshot-Safety Auditor**: Tracks RFC 8554 LMS/HSS and RFC 8391 XMSS key-tree state ($2^h$), OTS remaining signatures, CRIU/snapshot state duplication risks, and monotonic counter hardware bindings (TPM2 NVRAM).
 - **Post-Quantum VPN & Secure Tunnel Configuration Auditor**: Audits WireGuard (`wg0.conf`), strongSwan/IPsec (`ipsec.conf`), and OpenVPN configurations for post-quantum readiness, 256-bit PSK entropy, Rosenpass daemon active posture, and RFC 9370 hybrid IKEv2 proposals.
 - **Database Column-Level Envelope Encryption & Field-Level Migration Planner**: Audits Spring Data JPA `@Convert`, Prisma `@encrypted`, SQLAlchemy, and MongoDB CSFLE field annotations, generating executable Python and SQL cursor-based dual-key migration scripts.
 - **Continuous Filesystem Watcher & Sub-Millisecond Incremental AST Daemon**: Monitors workspace directories recursively with debounced change detection, executing sub-millisecond incremental AST audits on modified files and tracking regression deltas.
 - **Enterprise Identity, Kerberos PKINIT & Windows Credential Guard Auditor**: Audits MIT/Heimdal `krb5.conf` configurations, assessing legacy enctypes, RFC 4556 PKINIT ticket-granting-ticket exposure to HNDL cryptanalysis, and synthesizing quantum-hardened Kerberos profiles.
 - **Direct Binary IAT/GOT/Mach-O Import Table Post-Quantum Patcher**: Direct zero-source-recompilation binary patcher for PE64, ELF64, and Apple Mach-O 64-bit executables, safely rewriting classical symbols in Import Directory Tables, recalculating official PE checksums, and generating companion C export forwarders.
-- **Live PKCS#11 / KMIP Physical HSM Interrogator**: Interrogates physical HSM shared libraries (`.so`, `.dll`), evaluating Oasis Cryptoki v3.0 PQC mechanisms, hardware silicon boundaries (`CKF_HW`), and detecting software emulation fallback.
+- **PKCS#11 v3.2 / KMIP HSM Module Interrogator**: Inspects HSM shared libraries (`.so`, `.dll`) and sends live KMIP TTLV binary frames, evaluating OASIS Cryptoki v3.2 PQC mechanisms, hardware silicon boundaries (`CKF_HW`), and detecting software emulation fallback.
 - **Fleet-Wide Central CBOM Data Lake & Distributed Analytics Engine**: Generates PostgreSQL / TimescaleDB and ClickHouse MergeTree DDL schemas, batch SQL insertion statements, and fleet-wide Cryptographic Agility Score (CAS) aggregation queries.
-- **In-Flight PQC Network Latency & Packet Fragmentation Profiler**: Actively models wire overhead, TCP segmentation boundaries (MTU 1500 / 1420 / 1280), latency distribution (p50, p95, p99), and middlebox drop penalties for FIPS 203/204 handshakes.
-- **Formally Verified Binary Translation Equivalence Engine**: Synthesizes Z3 SMT-LIB2 constraint models and Lean 4 bisimulation theorems proving control-flow graph (CFG) and opcode invariance for direct binary modifications.
+- **In-Flight PQC Network Latency & Packet Fragmentation Profiler**: Models protocol wire overhead, TCP segmentation boundaries (MTU 1500 / 1420 / 1280), latency distribution (p50, p95, p99), and middlebox drop penalties for FIPS 203/204/205 handshakes.
+- **Formally Verified Binary Translation Equivalence Engine**: Synthesizes Z3 SMT-LIB2 constraint models and Lean 4 bisimulation proof skeletons verifying control-flow graph (CFG) and opcode invariance outside designated import table slots.
 - **Dynamic Symbol Resolution AST Taint & Interceptor Scanner**: Audits runtime dynamic loader invocations (`dlopen`, `dlsym`, `LoadLibrary`, `GetProcAddress`, Python `ctypes`, Java JNI) bypassing static import tables, generating targeted `LD_PRELOAD` and Win32 Detours C interceptor shims.
-- **Automated Post-Quantum ACME (RFC 8555) & EST (RFC 7030) PKI Enrollment**: Synthesizes automated PKI enrollment workflows with FIPS 204 ML-DSA-65/87 and RFC 9758 composite dual-key certificates, emitting Kubernetes `cert-manager` CRDs and HashiCorp Vault role policies.
-- **NIST SP 800-90B Physical Noise Source Entropy Evaluator**: Computes statistical min-entropy ($H_\infty$) across MCV, collision, Markov, and universal compression estimators to ensure hardware QRNGs provide sufficient min-entropy to seed FIPS 203 ML-KEM lattice key generation.
+- **Automated Post-Quantum ACME (RFC 8555 / ARI RFC 9773) & EST (RFC 7030) PKI Enrollment**: Performs SSRF-validated live HTTPS ACME directory + `HEAD newNonce` + RFC 9773 ARI probing, generates and self-verifies real NIST FIPS 204 ML-DSA-65/87 PKCS#10 CSRs via OpenSSL 3.5+, and emits Kubernetes `cert-manager` CRDs and HashiCorp Vault role policies.
+- **NIST SP 800-90B Physical Noise Source Entropy Evaluator**: Computes statistical min-entropy ($H_\infty$) across §5.1 IID permutation testing, §3.1.2 track selection, MCV, binary collision, Markov, and 6-bit Maurer compression estimators (supporting live OS CSPRNG & hardware device reads).
 - **NIST CMVP FIPS 140-3 Cryptographic Module Database & Firmware Attestation**: Attests physical HSMs, firmware versions, and crypto boundaries against official NIST CMVP validation certificates and NIST SP 800-131A Rev 2 transition sunset schedules.
-- **OASIS KMIP 2.1 / 3.0 Post-Quantum Wire Protocol Engine**: Formats and parses binary TTLV frames with big-endian tags and 8-byte alignment padding for enterprise KMS lifecycle management with NIST FIPS 203 ML-KEM and FIPS 204 ML-DSA attributes.
+- **OASIS KMIP 2.1 / 3.0 Post-Quantum Wire Protocol Engine**: Formats, transmits over TCP/TLS, and parses binary TTLV frames with big-endian tags and 8-byte alignment padding for enterprise KMS lifecycle management with NIST FIPS 203/204/205 attributes.
 - **Turnkey CI/CD Ecosystem Packaging**: Official GitHub Composite Action (`.github/actions/pqcanary-action/action.yml`) and GitLab CI component template with automated SARIF upload to GitHub Code Scanning.
 - **Automated Semantic Code Remediation**: Replaces deprecated and classical algorithms (MD5, SHA-1, DES, RC4, ECB mode, insecure PRNG) with post-quantum compliant alternatives and generates unified diffs.
-- **Standardized Enterprise Reporting**: Natively exports CycloneDX 1.6 Cryptographic Bill of Materials (CBOM), OASIS SARIF 2.1.0 for GitHub Code Scanning, standalone HTML dashboards, RFC 4180 CSV, and Markdown.
-- **Model Context Protocol (MCP)**: Native stdio JSON-RPC 2.0 server exposing 58 tools enabling autonomous AI coding agents (Claude, Cursor, Gemini) to invoke all security engines directly.
+- **Standardized Enterprise Reporting**: Natively exports CycloneDX 1.7 Cryptographic Bill of Materials (CBOM), OASIS SARIF 2.1.0 for GitHub Code Scanning, standalone HTML dashboards, RFC 4180 CSV, and Markdown.
+- **Model Context Protocol (MCP)**: Native stdio JSON-RPC 2.0 server exposing 62 tools (including 8-language cross-file dataflow and Compiler-IR `.ll` / JVM `.class`/`.jar` bytecode analysis) enabling autonomous AI coding agents (Claude, Cursor, Gemini) to invoke all security engines directly.
 
 ---
 
@@ -98,18 +99,18 @@ docs/
 |   |-- pqmesh-protocol.md            # Cross-medium fleet synchronization bus
 |   `-- security-and-threat-model.md  # Air-gap guarantees, SSRF defense, memory safety
 |-- engines/
-|   |-- ast-and-pattern-matching.md   # Tree-sitter CST parsing, 193+ rules, suppression
+|   |-- ast-and-pattern-matching.md   # Tree-sitter CST parsing, 199 rules, suppression
 |   |-- concolic-symbolic-execution.md# SSA lifting, memory model, Z3 SMT solver
 |   |-- formal-verification-hott.md   # Homotopy Type Theory and Lean 4 proof synthesis
 |   |-- thermodynamics-and-hardware.md# Landauer dissipation, DFA, Boolean masking
-|   |-- physics-and-astrophysics.md   # Relativistic causality, ATNF pulsar clock sync
-|   `-- cryptographic-standards.md    # NIST FIPS 203/204/205/206, CNSA 2.0, QRAMM
+|   |-- physics-and-astrophysics.md   # Relativistic causality, ATNF pulsar ephemerides
+|   `-- cryptographic-standards.md    # NIST FIPS 203/204/205, Draft 206/207, CNSA 2.0
 |-- reference/
 |   |-- cli-reference.md              # Complete CLI commands, options, exit codes
 |   |-- configuration-schema.md       # .pqcanary.yaml and pqcanary.toml specification
 |   |-- rest-api-and-metrics.md       # Daemon endpoints, request models, Prometheus
 |   |-- mcp-specification.md          # Model Context Protocol tools and schemas
-|   `-- cbom-and-sarif.md             # CycloneDX 1.6 CBOM and OASIS SARIF 2.1.0 schemas
+|   `-- cbom-and-sarif.md             # CycloneDX 1.7 CBOM and OASIS SARIF 2.1.0 schemas
 `-- guides/
     |-- ci-cd-pipelines.md            # GitHub Actions, GitLab, Azure, pre-commit
     |-- cloud-kms-auditing.md         # AWS KMS, Azure Key Vault, GCP KMS, Terraform
@@ -138,8 +139,9 @@ curl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/instal
 git clone https://github.com/Iqumnov/PQCanary.git
 cd PQCanary
 
-# Build release binaries
+# Build release binaries (or add `--no-default-features` to strip optional `experimental-models` for strict empirical-only builds)
 cargo build --release
+cargo build --release --no-default-features -p pqcanary-cli -p pqcanary-mcp
 
 # Install CLI binary
 cargo install --path ./cli --bin pqcanary
@@ -154,7 +156,7 @@ pqcanary scan .
 # Generate an OASIS SARIF 2.1.0 report for GitHub Code Scanning
 pqcanary scan . --format sarif --output pqcanary.sarif
 
-# Generate a CycloneDX 1.6 Cryptographic Bill of Materials (CBOM)
+# Generate a CycloneDX 1.7 Cryptographic Bill of Materials (CBOM)
 pqcanary cbom . --output cbom.json
 
 # Audit against a baseline to fail only on new regressions
@@ -198,7 +200,7 @@ pqcanary mtu ML-DSA-87 --mtu 1500
 ### 8. Cryptographic Agility & Migration Roadmap
 
 ```bash
-# Audit NIST SP 800-227 cryptographic agility score
+# Audit NIST CSWP 39 cryptographic agility score
 pqcanary agility ./src
 
 # Generate topological 5-phase CNSA 2.0 / OMB M-23-02 roadmap
@@ -232,7 +234,7 @@ PQCanary is designed to operate seamlessly across ten distinct form factors:
 | **7** | **Docker Compose** | Clustered daemon stack | Orchestrated API, Redis queue, and Web UI |
 | **8** | **Kubernetes** | In-cluster infrastructure auditing | DaemonSet volume auditor, HPA scaling |
 | **9** | **GitHub Action** | CI/CD automated quality gate | Direct upload to GitHub Security Code Scanning |
-| **10**| **IDE Extensions** | Real-time developer workspace diagnostics | VS Code Extension and Neovim Lua plugin |
+| **10**| **IDE & Browser Extensions** | Real-time developer workspace & web diagnostics | VS Code Extension, Neovim Lua plugin, and MV3 Browser Extension |
 
 ---
 
@@ -244,10 +246,12 @@ PQCanary evaluates systems against modern cryptographic and regulatory specifica
   - **FIPS 203**: ML-KEM (Module-Lattice Key Encapsulation Mechanism)
   - **FIPS 204**: ML-DSA (Module-Lattice Digital Signature Algorithm)
   - **FIPS 205**: SLH-DSA (Stateless Hash-Based Digital Signature Algorithm)
-  - **FIPS 206**: FN-DSA (Falcon Fast-Fourier Lattice Signatures)
-- **National Security Agency (NSA)**: Commercial National Security Algorithm Suite 2.0 (CNSA 2.0)
+  - **Draft FIPS 206**: FN-DSA (Falcon Fast-Fourier Lattice Signatures)
+  - **Draft FIPS 207**: HQC (Hamming Quasi-Cyclic Code-Based Backup KEM)
+- **National Security Agency (NSA)**: Commercial National Security Algorithm Suite 2.0 (CNSA 2.0) & NIST SP 800-208 (LMS/XMSS)
 - **Executive Office of the President**: OMB Memorandum M-23-02 (Post-Quantum Transition)
-- **Data Exchange Formats**: CycloneDX 1.6 CBOM, OASIS SARIF 2.1.0, RFC 4180 CSV
+- **IETF Post-Quantum WebPKI & Protocols**: RFC 9881 (ML-DSA X.509), RFC 9909 (SLH-DSA X.509), RFC 10042 (SSH ML-KEM), RFC 10073 / 10082 (Composite ML-DSA), IETF PLANTS Merkle Tree Certificates (MTC)
+- **Data Exchange Formats**: CycloneDX 1.7 CBOM, OASIS SARIF 2.1.0, NIST OSCAL 1.1.2, RFC 4180 CSV
 
 ---
 
@@ -285,13 +289,13 @@ limitations under the License.
 
 Корпоративная платформа постквантовой криптографической безопасности, формальной верификации и аудита исходного кода.
 
-[![Rust](https://img.shields.io/badge/Rust-1.80%2B-orange.svg)](https://www.rust-lang.org/)
+[![Rust](https://img.shields.io/badge/Rust-1.88%2B-orange.svg)](https://www.rust-lang.org/)
 [![Лицензия: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24527917.svg)](https://doi.org/10.5281/zenodo.24527917)
-[![CycloneDX](https://img.shields.io/badge/CycloneDX-1.6%20CBOM-green.svg)](https://cyclonedx.org/)
+[![CycloneDX](https://img.shields.io/badge/CycloneDX-1.7%20CBOM-green.svg)](https://cyclonedx.org/)
 [![OASIS SARIF](https://img.shields.io/badge/OASIS%20SARIF-2.1.0-darkgreen.svg)](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html)
 [![Model Context Protocol](https://img.shields.io/badge/MCP-Native%20Server-purple.svg)](https://modelcontextprotocol.io/)
-[![Автор: Матвей Игумнов](https://img.shields.io/badge/Author-Matvei%20Igumnov-blue.svg)](https://github.com/Iqumnov)
+[![Автор: Матвей Игумнов](https://img.shields.io/badge/Author-Matvei%20Igumnov-blue.svg)](https://github.com/Iqumnov/PQCanary)
 
 ---
 
@@ -305,21 +309,22 @@ PQCanary — комплексная корпоративная система д
 
 ## Ключевые возможности
 
-- **Синтаксический анализ конкретных деревьев (CST)**: Парсинг кода на Rust, TypeScript, JavaScript, Python, Go, Java, C и C++ с помощью Tree-sitter и базы из 193+ правил в 22 областях безопасности.
+- **Синтаксический анализ CST, межпроцедурный анализ потоков данных (8 языков) и 199 паттернов**: Скомпилированные парсеры Tree-sitter (Rust, TypeScript, JavaScript, Python), межфайловый межпроцедурный taint-анализ по графу вызовов для 8 языков (`Rust`, `TypeScript`, `JavaScript`, `Python`, `Go`, `Java`, `C`, `C++`) с учётом защитных проверок и база из 199 правил в 22+ областях безопасности.
 - **Символьное и конколическое исполнение**: Преобразование криптографических операций в форму SSA (Static Single Assignment) и решение ограничений достижимости ветвей с помощью Microsoft Z3 SMT Solver.
-- **Формальная верификация в гомотопической теории типов (HoTT)**: Автоматический синтез доказательств на Lean 4 для проверки обратимости шифрования/дешифрования, инъективности и семантической стойкости IND-CPA.
-- **Термодинамическая диагностика побочных каналов**: Расчет предела диссипации Ландауэра ($k_B T \ln 2$) и выявление зон риска тепловых утечек.
-- **Релятивистский световой конус и сверка с пульсарами**: Проверка задержек сети (RTT) относительно геодезического предела распространения света Винсенти (WGS-84) и привязка ко времени массивов радиопульсаров ATNF.
-- **Активное зондирование квантово-устойчивых протоколов**: Бинарное тестирование рукопожатий TLS 1.3 (ML-KEM-768 / Kyber) и SSH 2.0 без необходимости внедрения инвазивных агентов.
-- **Контроль дрейфа CBOM и защита от квантового отката**: Семантическое дифференцирование спецификаций CycloneDX 1.6 в CI/CD для блокировки понижения стойкости шифрования.
-- **Анализ фрагментации MTU и потерь пакетов**: Расчет накладных расходов на сетевом уровне, сегментации MSS и вероятности сброса пакетов межсетевыми экранами для ML-KEM, ML-DSA и SLH-DSA.
-- **Индекс криптографической гибкости (CAS, NIST SP 800-227)**: Оценка модульности криптографических фабрик и возможности смены алгоритмов без перекомпиляции (шкала 0–100).
+- **Алгоритмически-точная формальная верификация (HoTT / Lean 4)**: Генерация автономных модулей Lean 4 без Mathlib, `sorry` и аксиом (`pqcanary prove <ALG> --verify`): `BijectiveSpec` + IND-CPA для KEM/шифров, `SignatureSpec` + EUF-CMA для постквантовых подписей (`ML-DSA`, `SLH-DSA`, `FN-DSA`) и конструктивные доказательства несоответствия CNSA 2.0 для уязвимых алгоритмов (`RSA`, `ECDSA`, `MD5`, `SHA-1`).
+- **Живые агенты runtime-телеметрии (`agents/`) и верификация FIPS 203/204/205 + IETF MTC**: Четыре компилируемых агента вне `#![forbid(unsafe_code)]` Rust-крейтов — Linux `LD_PRELOAD` (OpenSSL 3.x/1.1), Java `-javaagent:` с живым JDK Flight Recorder, Linux TC eBPF TLS 1.3 и Windows CNG/CryptoAPI/Schannel PE64 DLL — плюс чистые реализации FIPS 203 (ML-KEM-512/768/1024), FIPS 204 (ML-DSA-44/65/87), FIPS 205 (все 12 наборов SLH-DSA) и IETF PLANTS MTC (RFC 6962).
+- **Термодинамическая диагностика побочных каналов (аналитическая модель)**: Расчет предела диссипации Ландауэра ($k_B T \ln 2$) и сравнение с порогами переключения КМОП.
+- **Релятивистский световой конус и эфемериды пульсаров (аналитическая модель)**: Проверка задержек сети (RTT) относительно геодезического предела распространения света Винсенти (WGS-84) и сверка со статическим каталогом 6 миллисекундных пульсаров ATNF.
+- **Активное зондирование квантово-устойчивых протоколов**: Бинарное тестирование рукопожатий TLS 1.3 (X25519MLKEM768 / SecP256r1MLKEM768 / SecP384r1MLKEM1024) и SSH 2.0 (RFC 10042 ML-KEM / sntrup761 + Strict KEX) без внедрения инвазивных агентов.
+- **Контроль дрейфа CBOM и защита от квантового отката**: Семантическое дифференцирование спецификаций CycloneDX 1.7 в CI/CD для блокировки понижения стойкости шифрования.
+- **Анализ фрагментации MTU и потерь пакетов**: Расчет накладных расходов на сетевом уровне, сегментации MSS и вероятности сброса пакетов межсетевыми экранами для ML-KEM, ML-DSA, SLH-DSA, FN-DSA и HQC.
+- **Индекс криптографической гибкости (CAS, NIST CSWP 39)**: Оценка модульности криптографических фабрик и возможности смены алгоритмов без перекомпиляции (шкала 0–100).
 - **Топологический секвенатор миграции (DAG)**: Построение строгого 5-фазного графа перехода на требования CNSA 2.0 и OMB M-23-02 от корневых PKI до баз данных.
 - **Плейбуки перешифрования данных без простоя**: Генерация шаблонов Terraform, параллельных воркеров и регламентов бесшовного перешифрования для AWS KMS, Azure Key Vault и GCP KMS.
 - **Быстрый Git Pre-Commit Hook**: Локальный инкрементальный аудит подготовленных файлов (`git diff --cached`) со временем отклика менее 15 мс.
-- **Пассивный перехватчик TLS через eBPF в ядре Linux**: Фильтрация пакетов Traffic Control (TC) для валидации X25519MLKEM768 в пакетах ClientHello/ServerHello без терминации сессий.
-- **Аудит физических HSM по протоколам PKCS#11 и KMIP**: Проверка аппаратных модулей безопасности (Thales Luna, Entrust nShield, AWS CloudHSM, YubiKey 5) на поддержку механизмов FIPS 203/204.
-- **Интеграция с Model Context Protocol (MCP)**: Встроенный сервер stdio JSON-RPC 2.0 с 58 инструментами для автономных ИИ-агентов (Claude, Cursor, Gemini).
+- **Генератор eBPF C-сниффера и разбор TLS в пространстве пользователя**: Генерация шаблонов Linux TC eBPF C и безопасный разбор захваченных пакетов TLS 1.3 ClientHello/ServerHello в Rust для проверки X25519MLKEM768.
+- **Аудит HSM по протоколам PKCS#11 v3.2 и KMIP**: Проверка модулей HSM (Thales Luna, Entrust nShield, AWS CloudHSM, YubiKey 5) на поддержку механизмов FIPS 203/204/205.
+- **Интеграция с Model Context Protocol (MCP)**: Встроенный сервер stdio JSON-RPC 2.0 с 62 инструментами (включая межпроцедурный анализ 8 языков и анализаторы LLVM IR `.ll` / JVM `.class`/`.jar`) для автономных ИИ-агентов (Claude, Cursor, Gemini).
 
 ---
 
@@ -359,7 +364,7 @@ pqcanary scan .
 # Экспорт отчета в формате OASIS SARIF 2.1.0 для GitHub Code Scanning
 pqcanary scan . --format sarif --output pqcanary.sarif
 
-# Формирование спецификации CycloneDX 1.6 CBOM
+# Формирование спецификации CycloneDX 1.7 CBOM
 pqcanary cbom . --output cbom.json
 
 # Активное зондирование удаленного TLS 1.3 сервера на поддержку ML-KEM
@@ -378,10 +383,11 @@ pqcanary patch ./src/crypto.js
 3. **MCP Server** — Нативный сервер протокола Model Context Protocol (`pqcanary-mcp`).
 4. **Tauri Desktop GUI** — Десктопное приложение для Windows, macOS и Linux.
 5. **Web Client (WASM)** — 100% клиентский аудит в браузере без отправки кода по сети.
-6. **Docker / Docker Compose** — Контейнеризированные образы для изолированного запуска.
-7. **Kubernetes** — Инфраструктурный аудит томов через DaemonSet.
-8. **GitHub Action** — Готовый экшен для блокировки регрессий в Pull Request.
-9. **Расширения для IDE** — Плагины для VS Code и Neovim с диагностикой на лету.
+6. **Docker** — Контейнеризированный multi-stage OCI-образ для изолированного запуска.
+7. **Docker Compose** — Оркестрированный локальный стек (API, Nginx и опциональный Redis).
+8. **Kubernetes** — Развертывание Deployment + DaemonSet с изоляцией `NetworkPolicy`.
+9. **GitHub Action / GitLab CI** — Готовые CI/CD-интеграции с выгрузкой SARIF и CBOM.
+10. **Расширения для IDE и браузера** — Плагины для VS Code, Neovim и расширение браузера MV3.
 
 ---
 

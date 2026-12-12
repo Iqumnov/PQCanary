@@ -34,7 +34,7 @@ export default function InstallationDoc() {
           Platform Architecture: Single Self-Contained Binary
         </h2>
         <p style={{ color: "#D6D3D1", "margin-bottom": "0.75rem", "font-size": "0.95rem" }}>
-          PQCanary follows modern developer tool architecture: <strong>all 54 security commands and engines are compiled into a single, standalone executable (<code>pqcanary</code>) with zero dynamic runtime dependencies</strong>.
+          PQCanary follows modern developer tool architecture: <strong>all 57 security commands and engines are compiled into a single, standalone executable (<code>pqcanary</code>) with zero dynamic runtime dependencies</strong>.
         </p>
         <ul style={{ color: "#A8A29E", "font-size": "0.9rem", "padding-left": "1.25rem", "line-height": "1.6" }}>
           <li><strong>No Fragmented Daemons:</strong> You do not need to install or configure separate database, scanner, or web services.</li>
@@ -47,7 +47,7 @@ export default function InstallationDoc() {
       <section style={{ "margin-bottom": "3rem" }}>
         <h2 style={{ "font-size": "1.6rem", color: "#FFFFFF", "margin-bottom": "0.75rem" }}>1. Universal Shell Installer (Linux &amp; macOS)</h2>
         <p style={{ color: "#D6D3D1", "margin-bottom": "1rem" }}>
-          The official shell installer automatically detects your operating system (`uname -s`), CPU architecture (`uname -m`), and C standard library (`glibc` vs `musl`), installs both <code>pqcanary</code> and <code>pqcanary-mcp</code>, and confirms execution:
+          The official shell installer automatically detects your operating system (<code>uname -s</code>), CPU architecture (<code>uname -m</code>), and C standard library (<code>glibc</code> vs <code>musl</code>), verifies the release SHA-256 checksum, installs both <code>pqcanary</code> and <code>pqcanary-mcp</code>, and confirms execution:
         </p>
         <pre style={{ background: "#141210", padding: "1.25rem", "border-radius": "10px", border: "1px solid rgba(255,255,255,0.1)", overflow: "auto", "font-family": "'JetBrains Mono', monospace", color: "#FDE68A", "font-size": "0.9rem" }}>
 curl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/install-bin.sh | sh
@@ -58,10 +58,10 @@ curl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/instal
         </p>
         <pre style={{ background: "#141210", padding: "1rem", "border-radius": "8px", border: "1px solid rgba(255,255,255,0.06)", overflow: "auto", "font-family": "'JetBrains Mono', monospace", color: "#D6D3D1", "font-size": "0.85rem" }}>
 # Install to custom directory without sudo
-PQCANARY_INSTALL_DIR="$HOME/bin" PQCANARY_NO_SUDO=1 curl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/install-bin.sh | sh
+curl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/install-bin.sh | PQCANARY_INSTALL_DIR="$HOME/bin" PQCANARY_NO_SUDO=1 sh
 
 # Pin a specific release version
-PQCANARY_VERSION="v0.1.1" curl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/install-bin.sh | sh
+curl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/install-bin.sh | PQCANARY_VERSION="v0.1.2" sh
         </pre>
       </section>
 
@@ -72,8 +72,9 @@ PQCANARY_VERSION="v0.1.1" curl -sSf https://raw.githubusercontent.com/Iqumnov/PQ
           Install via Homebrew on Apple Silicon (M1/M2/M3/M4), Intel Macs, or Linux:
         </p>
         <pre style={{ background: "#141210", padding: "1.25rem", "border-radius": "10px", border: "1px solid rgba(255,255,255,0.1)", overflow: "auto", "font-family": "'JetBrains Mono', monospace", color: "#60A5FA", "font-size": "0.9rem" }}>
-# Install via official Homebrew tap formula
-brew install --build-from-source packaging/homebrew/pqcanary.rb
+# Install via the SHA-256-verified Homebrew formula attached to each GitHub Release
+curl -LO https://github.com/Iqumnov/PQCanary/releases/download/v0.1.2/pqcanary.rb
+brew install ./pqcanary.rb
 
 # Verify installation
 pqcanary --version
@@ -96,12 +97,14 @@ makepkg -si
       <section style={{ "margin-bottom": "3rem" }}>
         <h2 style={{ "font-size": "1.6rem", color: "#FFFFFF", "margin-bottom": "0.75rem" }}>4. Void Linux &amp; Alpine Linux (Static musl)</h2>
         <p style={{ color: "#D6D3D1", "margin-bottom": "1rem" }}>
-          PQCanary officially provides 100% static musl binaries compiled against <code>x86_64-unknown-linux-musl</code> with zero dynamic runtime dependencies:
+          PQCanary officially provides 100% static musl binaries compiled against <code>x86_64-unknown-linux-musl</code> and <code>aarch64-unknown-linux-musl</code> with zero dynamic runtime dependencies:
         </p>
         <pre style={{ background: "#141210", padding: "1.25rem", "border-radius": "10px", border: "1px solid rgba(255,255,255,0.1)", overflow: "auto", "font-family": "'JetBrains Mono', monospace", color: "#A7F3D0", "font-size": "0.9rem" }}>
-# Direct static musl binary download
-curl -LO https://github.com/Iqumnov/PQCanary/releases/download/v0.1.1/pqcanary-linux-x86_64-musl.tar.gz
-tar -xzf pqcanary-linux-x86_64-musl.tar.gz
+# Direct static musl binary download with SHA-256 verification
+curl -LO https://github.com/Iqumnov/PQCanary/releases/download/v0.1.2/pqcanary-v0.1.2-x86_64-unknown-linux-musl.tar.gz
+curl -LO https://github.com/Iqumnov/PQCanary/releases/download/v0.1.2/SHA256SUMS.txt
+sha256sum -c --ignore-missing SHA256SUMS.txt
+tar -xzf pqcanary-v0.1.2-x86_64-unknown-linux-musl.tar.gz
 sudo install -m 755 pqcanary /usr/local/bin/
         </pre>
       </section>
@@ -113,8 +116,8 @@ sudo install -m 755 pqcanary /usr/local/bin/
           Run zero-installation containerized scans across any local directory:
         </p>
         <pre style={{ background: "#141210", padding: "1.25rem", "border-radius": "10px", border: "1px solid rgba(255,255,255,0.1)", overflow: "auto", "font-family": "'JetBrains Mono', monospace", color: "#38BDF8", "font-size": "0.9rem" }}>
-# Pull and scan current directory in Docker
-docker run --rm -v "$(pwd):/workspace" ghcr.io/iqumnov/pqcanary:latest scan /workspace
+# Pull and scan current directory read-only in Docker
+docker run --rm -v "$(pwd):/workspace:ro" ghcr.io/iqumnov/pqcanary:0.1.2 scan /workspace
         </pre>
       </section>
 

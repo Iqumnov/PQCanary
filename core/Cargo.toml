@@ -1,11 +1,15 @@
 [package]
 name = "pqcanary-core"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 rust-version = "1.88"
 authors = ["Matvei Igumnov"]
 license = "Apache-2.0"
 description = "Core memory-safe scanning engine for PQCanary"
+
+[features]
+default = ["experimental-models"]
+experimental-models = []
 
 [dependencies]
 zeroize = { version = "1.8", features = ["zeroize_derive"] }
@@ -29,14 +33,22 @@ tree-sitter-rust = "0.21"
 tree-sitter-python = "0.21"
 ignore = "0.4"
 tokio = { version = "1.36", features = ["full"] }
+futures-core = "0.3"
 reqwest = { version = "0.11", default-features = false, features = ["json", "rustls-tls"] }
 serialport = { version = "4.3", default-features = false }
 axum = "0.7"
 redis = { version = "0.25", features = ["tokio-comp"] }
 tower-http = { version = "0.5", features = ["cors", "fs"] }
 zip = { version = "2.1", default-features = false, features = ["deflate"] }
+getrandom = "0.2"
+rustls = { version = "0.21", features = ["dangerous_configuration"] }
+tokio-rustls = "0.24"
+webpki-roots = "0.25"
 
 
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
 
 [lib]
 name = "pqcanary_core"

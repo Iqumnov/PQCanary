@@ -48,6 +48,18 @@ impl Z3SolverSession {
                 "Failed to spawn Z3 daemon: {}. Ensure 'z3' is installed and in PATH.", e
             ))?;
 
+        let mut stdin = process.stdin.take()
+            .ok_or_else(|| "Z3 IPC stdin pipe is broken".to_string())?;
+        // Configure global solver options once at session startup (SMT-LIB2 forbids
+        // re-issuing set-logic / produce-models inside push/pop scopes).
+        stdin
+            .write_all(b"(set-option :produce-models true)\n(set-option :pp.single-line true)\n")
+            .map_err(|e| format!("Failed to initialize Z3 session options: {}", e))?;
+        stdin
+            .flush()
+            .map_err(|e| format!("Failed to flush Z3 startup options: {}", e))?;
+        process.stdin = Some(stdin);
+
         let stdout = process.stdout.take()
             .ok_or_else(|| "Z3 IPC stdout pipe is broken".to_string())?;
         let stdout_reader = BufReader::new(stdout);
@@ -67,22 +79,35 @@ impl Z3SolverSession {
 
     /// Send a complete SMT-LIB2 script to Z3 and collect the full response.
     ///
-    /// The script MUST end with `(check-sat)` and optionally `(get-model)`.
-    /// We use SMT-LIB2 `(push 1)` / `(pop 1)` to isolate query scope without
-    /// restarting the process.
+    /// The script MUST NOT include `(check-sat)` / `(get-model)` (appended automatically).
+    /// Standalone preamble lines (`(set-logic ...)`, `(set-option :produce-models ...)`, `(exit)`)
+    /// are stripped before wrapping in `(push 1)` / `(pop 1)` so persistent IPC sessions stay valid.
     pub fn query(&mut self, smt_script: &str) -> Result<Z3Result, String> {
         let start = Instant::now();
 
         let stdin = self.process.stdin.as_mut()
             .ok_or("Z3 IPC stdin pipe is broken")?;
 
+        let scoped_body: String = smt_script
+            .lines()
+            .filter(|line| {
+                let t = line.trim();
+                !(t.starts_with("(set-logic ")
+                    || t.starts_with("(set-option :produce-models")
+                    || t == "(exit)"
+                    || t == "(check-sat)"
+                    || t == "(get-model)")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+
         // Push a scope frame so declarations don't persist across queries,
         // and send `(check-sat)` BEFORE deciding whether to request `(get-model)` so unsat/unknown never desync stdout.
         let timeout_ms = self.timeout.as_millis();
         let check_script = format!(
-            "(set-option :timeout {})\n(set-option :pp.single-line true)\n(push 1)\n{}\n(check-sat)\n",
+            "(set-option :timeout {})\n(push 1)\n{}\n(check-sat)\n",
             timeout_ms,
-            smt_script
+            scoped_body
         );
 
         stdin.write_all(check_script.as_bytes())

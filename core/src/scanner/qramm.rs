@@ -52,11 +52,11 @@ impl QrammEngine {
             let sev = f.severity.as_str();
             let rule = f.rule_id.as_deref().unwrap_or("");
 
-            // Primitive categorization
-            let prim = if rule.contains("ASYM") || rule.contains("RSA") || rule.contains("KEM") || rule.contains("DH") {
-                "Asymmetric Key Exchange / KEM"
-            } else if rule.contains("DSA") || rule.contains("SIG") || rule.contains("ED25519") || rule.contains("ECDSA") {
+            // Primitive categorization (evaluate signature families before generic RSA/ASYM)
+            let prim = if rule.contains("DSA") || rule.contains("SIG") || rule.contains("ED25519") || rule.contains("ECDSA") {
                 "Digital Signatures"
+            } else if rule.contains("ASYM") || rule.contains("RSA") || rule.contains("KEM") || rule.contains("DH") {
+                "Asymmetric Key Exchange / KEM"
             } else if rule.contains("SYM") || rule.contains("AES") || rule.contains("DES") || rule.contains("CIPHER") || rule.contains("CHACHA") {
                 "Symmetric Encryption"
             } else if rule.contains("HASH") || rule.contains("MD5") || rule.contains("SHA") {
@@ -139,19 +139,31 @@ impl QrammEngine {
         }
 
         let total = findings.len();
-        let readiness_score = if total > 0 {
+        let raw_readiness = if total > 0 {
             let numerator = (safe_count as f64) + (hybrid_count as f64 * 0.8) + (partial_count as f64 * 0.3);
             ((numerator / total as f64) * 100.0).clamp(0.0, 100.0)
         } else {
             100.0
         };
 
-        let posture_level = if readiness_score >= 80.0 {
-            "QUANTUM_RESILIENT".to_string()
-        } else if readiness_score >= 50.0 {
+        // Security posture cap: CRITICAL broken/weak crypto caps score below 50% (AT_RISK),
+        // and any unmigrated Shor-vulnerable finding prevents QUANTUM_RESILIENT certification.
+        let readiness_score = if critical_count > 0 {
+            raw_readiness.min(49.0)
+        } else if vulnerable_count > 0 {
+            raw_readiness.min(79.0)
+        } else {
+            raw_readiness
+        };
+
+        let posture_level = if total == 0 {
+            "NO_CRYPTO_DETECTED".to_string()
+        } else if critical_count > 0 || readiness_score < 50.0 {
+            "AT_RISK".to_string()
+        } else if vulnerable_count > 0 || readiness_score < 80.0 {
             "TRANSITIONING".to_string()
         } else {
-            "AT_RISK".to_string()
+            "QUANTUM_RESILIENT".to_string()
         };
 
         let mut risk_files: Vec<FileRiskScore> = file_risk_map.into_values().collect();
@@ -209,7 +221,13 @@ impl QrammEngine {
             out.push_str("| File Path | Risk Score | Critical | Vulnerable |\n");
             out.push_str("| :--- | :--- | :--- | :--- |\n");
             for file in &score.top_risk_files {
-                let escaped_path = file.file_path.replace('|', "\\|").replace(['`', '\r', '\n'], " ");
+                let escaped_path = file
+                    .file_path
+                    .replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;")
+                    .replace('|', "\\|")
+                    .replace(['`', '\r', '\n'], " ");
                 out.push_str(&format!(
                     "| `{}` | **{} pts** | {} | {} |\n",
                     escaped_path, file.risk_weight, file.critical_findings, file.vulnerable_findings

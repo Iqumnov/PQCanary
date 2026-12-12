@@ -52,18 +52,25 @@ impl BinaryScanner {
 
         let mut findings = Vec::new();
         let mut has_classical = false;
+        let mut has_broken_classical = false;
         let mut has_pqc = false;
 
         for lib in &imported_crypto_libraries {
             if lib.is_cryptographic {
-                let is_pqc_lib = lib.name.to_lowercase().contains("oqs") || lib.name.to_lowercase().contains("kyber") || lib.name.to_lowercase().contains("dilithium");
+                let name_lower = lib.name.to_lowercase();
+                let risk_upper = lib.quantum_risk.to_uppercase();
+                let is_pqc_lib = risk_upper.starts_with("SAFE")
+                    || risk_upper.starts_with("HYBRID")
+                    || name_lower.contains("oqs")
+                    || name_lower.contains("kyber")
+                    || name_lower.contains("dilithium");
                 if is_pqc_lib {
                     has_pqc = true;
                 } else {
                     has_classical = true;
                 }
 
-                findings.push(ComprehensiveFinding::new(
+                let mut f = ComprehensiveFinding::new(
                     name,
                     format!("Compiled Binary Dependency ({})", lib.name),
                     format!(
@@ -75,19 +82,33 @@ impl BinaryScanner {
                     if is_pqc_lib { "INFO" } else { "HIGH" },
                     1,
                     format!("Migrate binary dependencies using '{}' to NIST FIPS 203/204 Post-Quantum providers.", lib.name),
-                ));
+                );
+                f.rule_id = Some(if is_pqc_lib { "PQC-BIN-LIB-SAFE" } else { "PQC-BIN-LIB-001" }.to_string());
+                f.quantum_risk = Some(if risk_upper.starts_with("SAFE") {
+                    "SAFE"
+                } else if risk_upper.starts_with("HYBRID") {
+                    "HYBRID"
+                } else {
+                    "VULNERABLE"
+                }.to_string());
+                findings.push(f);
             }
         }
 
         for c in &detected_crypto_constants {
-            if c.algorithm.contains("AES") || c.algorithm.contains("SHA-256") || c.algorithm.contains("ChaCha20") {
-                // Symmetric
+            let const_risk = if c.algorithm.contains("AES") || c.algorithm.contains("SHA-256") || c.algorithm.contains("ChaCha20") {
+                "SAFE"
             } else if c.algorithm.contains("ML-KEM") || c.algorithm.contains("ML-DSA") || c.algorithm.contains("Post-Quantum") {
                 has_pqc = true;
+                "SAFE"
             } else {
                 has_classical = true;
-            }
-            findings.push(ComprehensiveFinding::new(
+                if c.algorithm.contains("MD5") || c.algorithm.contains("SHA-1") {
+                    has_broken_classical = true;
+                }
+                "VULNERABLE"
+            };
+            let mut f = ComprehensiveFinding::new(
                 name,
                 format!("Compiled Machine-Code Constant ({})", c.algorithm),
                 format!(
@@ -97,10 +118,15 @@ impl BinaryScanner {
                 c.severity.clone(),
                 1,
                 format!("Audit compiled implementation of {} for quantum vulnerability and side-channel resistance.", c.algorithm),
-            ));
+            );
+            f.rule_id = Some(if const_risk == "SAFE" { "PQC-BIN-CONST-INFO" } else { "PQC-BIN-CONST-001" }.to_string());
+            f.quantum_risk = Some(const_risk.to_string());
+            findings.push(f);
         }
 
-        let (quantum_risk, score) = if has_pqc && !has_classical {
+        let (quantum_risk, score) = if has_broken_classical {
+            ("VULNERABLE".to_string(), 25)
+        } else if has_pqc && !has_classical {
             ("SAFE".to_string(), 95)
         } else if has_pqc && has_classical {
             ("HYBRID".to_string(), 80)
@@ -159,15 +185,28 @@ impl BinaryScanner {
             }
             return ("Windows PE Executable".to_string(), "x86_64".to_string(), true);
         } else if data.len() >= 4 && &data[0..4] == b"\x7fELF" {
-            // Linux ELF
+            // Linux ELF (respect EI_DATA endianness byte at offset 5: 1 = LE, 2 = BE)
             let is_64 = data.len() > 4 && data[4] == 2;
-            let machine = if data.len() > 19 { u16::from_le_bytes([data[18], data[19]]) } else { 0 };
+            let is_be = data.len() > 5 && data[5] == 2;
+            let machine = if data.len() > 19 {
+                if is_be {
+                    u16::from_be_bytes([data[18], data[19]])
+                } else {
+                    u16::from_le_bytes([data[18], data[19]])
+                }
+            } else {
+                0
+            };
             let arch_name = match machine {
                 0x3e => "x86_64",
                 0x03 => "i386",
                 0xb7 => "AArch64",
                 0x28 => "ARM",
                 0xf3 => "RISC-V",
+                0x14 => "PowerPC",
+                0x15 => "PowerPC64",
+                0x16 => "s390x",
+                0x08 => "MIPS",
                 _ => "Unknown ELF",
             };
             return ("Linux ELF Shared/Executable".to_string(), arch_name.to_string(), is_64);
@@ -227,7 +266,10 @@ impl BinaryScanner {
                 });
             }
 
-            if Self::contains_ascii_ci(data, "ncrypt.dll") || Self::contains_ascii_ci(data, "ncrypt") {
+            if Self::contains_ascii_ci(data, "ncrypt.dll")
+                || Self::contains_ascii_ci(data, "ncryptopenstorageprovider")
+                || Self::contains_ascii_ci(data, "ncryptcreatepersistedkey")
+            {
                 let mut fns = Vec::new();
                 for f in &["NCryptOpenStorageProvider", "NCryptCreatePersistedKey", "NCryptSignHash", "NCryptDecrypt", "NCryptSecretAgreement"] {
                     if Self::contains_ascii_ci(data, f) { fns.push(f.to_string()); }
@@ -321,27 +363,29 @@ impl BinaryScanner {
             });
         }
 
-        // 2. MD5 Initialization Vector (0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476)
+        // 2 & 3. SHA-1 (160-bit) and MD5 (128-bit) IVs share the first 16 bytes; distinguish by checking the 5th word 0xc3d2e1f0
         let md5_iv = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10];
-        if let Some(pos) = Self::find_subslice(data, &md5_iv) {
-            constants.push(DetectedConstant {
-                algorithm: "MD5 (Message Digest 5)".to_string(),
-                constant_type: "MD5 State Initialization Vector".to_string(),
-                offset_hex: format!("0x{:08X}", pos),
-                severity: "CRITICAL".to_string(),
-                description: "Embedded MD5 state IV detected. MD5 is broken via collision attacks and completely insecure for signatures or certificate verification.".to_string(),
-            });
-        }
-
-        // 3. SHA-1 Initialization Vector (0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0)
         let sha1_iv = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10, 0xf0, 0xe1, 0xd2, 0xc3];
-        if let Some(pos) = Self::find_subslice(data, &sha1_iv) {
+        let sha1_pos = Self::find_subslice(data, &sha1_iv);
+        if let Some(pos) = sha1_pos {
             constants.push(DetectedConstant {
                 algorithm: "SHA-1".to_string(),
                 constant_type: "SHA-1 160-bit State Initialization Constants".to_string(),
                 offset_hex: format!("0x{:08X}", pos),
                 severity: "HIGH".to_string(),
                 description: "Embedded SHA-1 initial vector detected. SHA-1 is vulnerable to chosen-prefix collision attacks (SHAttered) and disallowed by NIST SP 800-131A.".to_string(),
+            });
+        }
+        // Only flag MD5 if md5_iv appears without the trailing SHA-1 5th state word
+        if let Some(pos) = data.windows(md5_iv.len()).enumerate().find_map(|(idx, w)| {
+            if w == md5_iv && !data[idx..].starts_with(&sha1_iv) { Some(idx) } else { None }
+        }) {
+            constants.push(DetectedConstant {
+                algorithm: "MD5 (Message Digest 5)".to_string(),
+                constant_type: "MD5 State Initialization Vector".to_string(),
+                offset_hex: format!("0x{:08X}", pos),
+                severity: "CRITICAL".to_string(),
+                description: "Embedded MD5 state IV detected. MD5 is broken via collision attacks and completely insecure for signatures or certificate verification.".to_string(),
             });
         }
 
@@ -381,9 +425,17 @@ impl BinaryScanner {
             });
         }
 
-        // 7. NIST FIPS 203 (ML-KEM / Kyber) NTT Roots of Unity Constant Table
-        let mlkem_zetas = [0x00, 0x00, 0xed, 0x08, 0x0b, 0x0a, 0x9a, 0x0b, 0x14, 0x07, 0xd5, 0x05, 0x8e, 0x05, 0x1f, 0x01];
-        if let Some(pos) = Self::find_subslice(data, &mlkem_zetas) {
+        // 7. NIST FIPS 203 (ML-KEM / Kyber) NTT Roots of Unity Constant Table (q=3329):
+        //    - PQClean / liboqs / OpenSSL 3.5+ signed Montgomery zetas: [-1044, -758, -359, -1517, 1493, 1422, 287, 202]
+        //    - FIPS 203 standard domain zetas: [1, 1729, 2580, 3289, 2642, 630, 1897, 848]
+        //    - Unsigned Montgomery zetas: [2285, 2571, 2970, 1812, 1493, 1422, 287, 202]
+        let mlkem_zetas_mont_signed: [u8; 16] = [0xec, 0xfb, 0x0a, 0xfd, 0x99, 0xfe, 0x13, 0xfa, 0xd5, 0x05, 0x8e, 0x05, 0x1f, 0x01, 0xca, 0x00];
+        let mlkem_zetas_fips_std: [u8; 16] = [0x01, 0x00, 0xc1, 0x06, 0x14, 0x0a, 0xd9, 0x0c, 0x52, 0x0a, 0x76, 0x02, 0x69, 0x07, 0x50, 0x03];
+        let mlkem_zetas_mont_unsigned: [u8; 16] = [0xed, 0x08, 0x0b, 0x0a, 0x9a, 0x0b, 0x14, 0x07, 0xd5, 0x05, 0x8e, 0x05, 0x1f, 0x01, 0xca, 0x00];
+        if let Some(pos) = Self::find_subslice(data, &mlkem_zetas_mont_signed)
+            .or_else(|| Self::find_subslice(data, &mlkem_zetas_fips_std))
+            .or_else(|| Self::find_subslice(data, &mlkem_zetas_mont_unsigned))
+        {
             constants.push(DetectedConstant {
                 algorithm: "ML-KEM (NIST FIPS 203 / Kyber)".to_string(),
                 constant_type: "Number Theoretic Transform (NTT) Roots of Unity (zetas) Lookup Table".to_string(),
@@ -393,9 +445,14 @@ impl BinaryScanner {
             });
         }
 
-        // 8. NIST FIPS 204 (ML-DSA / Dilithium) NTT Roots of Unity (mod q = 8380417)
-        let mldsa_zetas = [0x00, 0x00, 0x00, 0x00, 0x00, 0xde, 0x3f, 0x00, 0x98, 0x0f, 0x47, 0x00, 0x1b, 0x3d, 0x5b, 0x00];
-        if let Some(pos) = Self::find_subslice(data, &mldsa_zetas) {
+        // 8. NIST FIPS 204 (ML-DSA / Dilithium) NTT Roots of Unity (mod q = 8380417):
+        //    - PQClean / liboqs / OpenSSL 3.5+ signed Montgomery zetas: [0, 25847, -2608894, -518909] (i32 LE)
+        //    - Unsigned standard domain zetas: [0, 4808194, 3765607, 3761513] (i32 LE)
+        let mldsa_zetas_mont_signed: [u8; 16] = [0x00, 0x00, 0x00, 0x00, 0xf7, 0x64, 0x00, 0x00, 0x02, 0x31, 0xd8, 0xff, 0x03, 0x15, 0xf8, 0xff];
+        let mldsa_zetas_std_unsigned: [u8; 16] = [0x00, 0x00, 0x00, 0x00, 0x02, 0x5e, 0x49, 0x00, 0x67, 0x75, 0x39, 0x00, 0x69, 0x65, 0x39, 0x00];
+        if let Some(pos) = Self::find_subslice(data, &mldsa_zetas_mont_signed)
+            .or_else(|| Self::find_subslice(data, &mldsa_zetas_std_unsigned))
+        {
             constants.push(DetectedConstant {
                 algorithm: "ML-DSA (NIST FIPS 204 / Dilithium)".to_string(),
                 constant_type: "NTT Roots of Unity Lookup Table (q=8380417)".to_string(),
@@ -465,14 +522,21 @@ mod tests {
         let md5_iv = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10];
         buffer[100..116].copy_from_slice(&md5_iv);
 
-        // Inject ML-DSA zetas
-        let mldsa_zetas = [0x00, 0x00, 0x00, 0x00, 0x00, 0xde, 0x3f, 0x00, 0x98, 0x0f, 0x47, 0x00, 0x1b, 0x3d, 0x5b, 0x00];
+        // Inject real FIPS 204 / PQClean signed Montgomery ML-DSA zetas: [0, 25847, -2608894, -518909]
+        let mldsa_zetas = [0x00, 0x00, 0x00, 0x00, 0xf7, 0x64, 0x00, 0x00, 0x02, 0x31, 0xd8, 0xff, 0x03, 0x15, 0xf8, 0xff];
         buffer[200..216].copy_from_slice(&mldsa_zetas);
 
         let report = BinaryScanner::scan_buffer("firmware.bin", &buffer);
         assert!(report.detected_crypto_constants.iter().any(|c| c.algorithm.contains("MD5")));
         assert!(report.detected_crypto_constants.iter().any(|c| c.algorithm.contains("ML-DSA")));
-        assert_eq!(report.quantum_risk, "HYBRID");
+        assert_eq!(report.quantum_risk, "VULNERABLE", "Broken MD5 primitive must not score HYBRID");
+
+        // Classical RSA + ML-DSA (no broken hash) should score HYBRID
+        let mut hybrid_buf = vec![0x90; 512];
+        hybrid_buf[64..69].copy_from_slice(&[0x02, 0x03, 0x01, 0x00, 0x01]);
+        hybrid_buf[128..144].copy_from_slice(&mldsa_zetas);
+        let hybrid_rep = BinaryScanner::scan_buffer("hybrid.bin", &hybrid_buf);
+        assert_eq!(hybrid_rep.quantum_risk, "HYBRID");
     }
 
     #[test]

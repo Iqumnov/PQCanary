@@ -20,13 +20,29 @@ pub struct ReencryptPlaybook {
 pub struct ReencryptPlaybookGenerator;
 
 impl ReencryptPlaybookGenerator {
+    fn sanitize_resource_name(raw: &str) -> String {
+        let cleaned: String = raw
+            .trim()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+            .take(64)
+            .collect();
+        let trimmed = cleaned.trim_matches(|c| c == '-' || c == '_');
+        if trimmed.is_empty() {
+            "pqcanary-vault".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    }
+
     /// Generates playbooks for the given cloud provider and resource name
     pub fn generate(provider: &str, resource_name: &str) -> ReencryptPlaybook {
+        let safe_resource = Self::sanitize_resource_name(resource_name);
         let prov = provider.to_uppercase();
         match prov.as_str() {
-            "AZURE" => Self::generate_azure(resource_name),
-            "GCP" => Self::generate_gcp(resource_name),
-            _ => Self::generate_aws(resource_name),
+            "AZURE" => Self::generate_azure(&safe_resource),
+            "GCP" => Self::generate_gcp(&safe_resource),
+            _ => Self::generate_aws(&safe_resource),
         }
     }
 
@@ -40,9 +56,9 @@ resource "aws_kms_key" "pqc_kek" {{
   enable_key_rotation     = true
 
   tags = {{
-    Environment = "Production"
-    PqcStandard = "NIST-FIPS-203"
-    QuantumSafe = "true"
+    Environment       = "Production"
+    TargetPqcStandard = "NIST-FIPS-203"
+    TransitionMode    = "Hybrid-Transition-HSM"
   }}
 }}
 
@@ -178,15 +194,16 @@ resource "azurerm_key_vault_managed_hsm" "pqc_hsm" {{
   soft_delete_retention_days = 90
 
   tags = {{
-    Environment = "Production"
-    PqcStandard = "NIST-FIPS-203"
-    QuantumSafe = "true"
+    Environment       = "Production"
+    TargetPqcStandard = "NIST-FIPS-203"
+    TransitionMode    = "Hybrid-Transition-HSM"
   }}
 }}
 
 resource "azurerm_key_vault_key" "pqc_kek" {{
-  name         = "{resource}-pqc-kek"
+  name         = "{resource}-transition-kek"
   key_vault_id = var.key_vault_id
+  # Azure Key Vault standard resource type currently supports RSA-HSM / EC-HSM; pair with client-side FIPS 203 ML-KEM hybrid envelope wrapping until native Managed HSM ML-KEM KEKs launch
   key_type     = "RSA-HSM"
   key_size     = 4096
   key_opts     = ["wrapKey", "unwrapKey", "encrypt", "decrypt"]
@@ -198,8 +215,9 @@ resource "azurerm_key_vault_key" "pqc_kek" {{
   }}
 
   tags = {{
-    PqcAlgorithm = "ML-KEM-768"
-    QuantumSafe  = "true"
+    EnvelopeMode      = "HybridClientMLKEM768-Plus-RSA4096HSM"
+    MigrationPhase    = "Phase1-Transition"
+    RequiresClientKEM = "true"
   }}
 }}
 "#, resource = resource);

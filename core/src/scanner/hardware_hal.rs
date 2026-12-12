@@ -22,6 +22,71 @@ impl PhysicalGlitchTarget {
         }
     }
 
+    /// Construct target with explicit UART baud rate (e.g. 38400 for ChipWhisperer SimpleSerial v1.1, 230400 for v2.1).
+    pub fn with_baud_rate(port_name: &str, baud_rate: u32) -> Self {
+        Self {
+            port_name: port_name.to_string(),
+            baud_rate,
+            port: None,
+        }
+    }
+
+    /// Encodes a ChipWhisperer SimpleSerial v1.1 plaintext command (`p<32-hex>\n`).
+    pub fn encode_simpleserial_v1_plaintext(plaintext: &[u8; 16]) -> String {
+        let mut s = String::with_capacity(34);
+        s.push('p');
+        for b in plaintext {
+            s.push_str(&format!("{:02x}", b));
+        }
+        s.push('\n');
+        s
+    }
+
+    /// Decodes a ChipWhisperer SimpleSerial v1.1 ciphertext response (`r<32-hex>\n`).
+    pub fn decode_simpleserial_v1_response(resp: &str) -> Result<[u8; 16], String> {
+        let trimmed = resp.trim();
+        let hex_body = trimmed
+            .strip_prefix('r')
+            .or_else(|| trimmed.strip_prefix('R'))
+            .ok_or_else(|| format!("Invalid SimpleSerial v1 response header: '{}'", trimmed))?;
+        let raw_bytes = hex_body.as_bytes();
+        if raw_bytes.len() < 32 {
+            return Err(format!("SimpleSerial response too short ({} bytes, expected 32 hex chars)", raw_bytes.len()));
+        }
+        let hex32 = &raw_bytes[..32];
+        if !hex32.iter().all(|b| b.is_ascii_hexdigit()) {
+            return Err("Non-hexadecimal characters in SimpleSerial response".to_string());
+        }
+        let mut out = [0u8; 16];
+        for (i, pair) in hex32.as_chunks::<2>().0.iter().enumerate() {
+            out[i] = u8::from_str_radix(std::str::from_utf8(pair).unwrap_or("00"), 16)
+                .map_err(|_| "Failed to parse SimpleSerial hex byte".to_string())?;
+        }
+        Ok(out)
+    }
+
+    /// Executes a live ChipWhisperer SimpleSerial v1.1 encryption exchange (`p<hex>\n` -> `r<hex>\n`).
+    pub fn execute_simpleserial_v1(&mut self, plaintext: &[u8; 16]) -> Result<[u8; 16], String> {
+        let Some(ref mut port) = self.port else {
+            return Err("Port not connected".to_string());
+        };
+        let cmd = Self::encode_simpleserial_v1_plaintext(plaintext);
+        port.write_all(cmd.as_bytes()).map_err(|e| e.to_string())?;
+        port.flush().map_err(|e| e.to_string())?;
+
+        let mut line = Vec::with_capacity(64);
+        let mut byte = [0u8; 1];
+        for _ in 0..128 {
+            port.read_exact(&mut byte).map_err(|e| e.to_string())?;
+            line.push(byte[0]);
+            if byte[0] == b'\n' {
+                break;
+            }
+        }
+        let resp = String::from_utf8_lossy(&line);
+        Self::decode_simpleserial_v1_response(&resp)
+    }
+
     /// Connect to the physical serial interface (e.g., /dev/ttyUSB0 or COM3).
     pub fn connect(&mut self) -> Result<(), String> {
         let port = serialport::new(&self.port_name, self.baud_rate)

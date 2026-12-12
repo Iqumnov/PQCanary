@@ -13,9 +13,10 @@ pub struct LifNeuron {
     pub v_reset: f64,         // Post-spike reset potential (mV)
     pub r_m: f64,             // Membrane resistance (MΩ)
     pub tau_m: f64,           // Membrane time constant (ms)
-    pub refractory: usize,    // Refractory period (simulation ticks)
-    pub tau_ref: f64,         // Refractory time constant (ms)
+    pub refractory: usize,    // Refractory period fallback (simulation ticks)
+    pub tau_ref: f64,         // Absolute refractory period (ms)
     current_refractory: usize,
+    refractory_remaining_ms: f64,
     /// Accumulated synaptic current injection this tick (nA)
     pub i_syn: f64,
     /// Total spikes fired (for rate computation)
@@ -40,9 +41,19 @@ impl LifNeuron {
             refractory: 5,
             tau_ref: 2.0,
             current_refractory: 0,
+            refractory_remaining_ms: 0.0,
             i_syn: 0.0,
             spike_count: 0,
         }
+    }
+
+    /// Reset membrane potential, refractory state, synaptic buffer, and spike counter.
+    pub fn reset(&mut self) {
+        self.v_mem = self.v_rest;
+        self.current_refractory = 0;
+        self.refractory_remaining_ms = 0.0;
+        self.i_syn = 0.0;
+        self.spike_count = 0;
     }
 
     /// LIF ODE right-hand side: dV/dt = [-(V - V_rest) + R_m * I_ext] / tau_m
@@ -56,8 +67,9 @@ impl LifNeuron {
         if !dt.is_finite() || dt <= 0.0 || !i_ext.is_finite() {
             return false;
         }
-        if self.current_refractory > 0 {
-            self.current_refractory -= 1;
+        if self.refractory_remaining_ms > 0.0 || self.current_refractory > 0 {
+            self.refractory_remaining_ms = (self.refractory_remaining_ms - dt).max(0.0);
+            self.current_refractory = self.current_refractory.saturating_sub(1);
             self.v_mem = self.v_reset; // Clamp during refractory
             return false;
         }
@@ -72,7 +84,13 @@ impl LifNeuron {
 
             if self.v_mem >= self.v_thresh {
                 self.v_mem = self.v_reset;
-                self.current_refractory = self.refractory;
+                let ref_ms = if self.tau_ref > 0.0 && self.tau_ref.is_finite() {
+                    self.tau_ref
+                } else {
+                    self.refractory as f64 * dt
+                };
+                self.refractory_remaining_ms = ref_ms;
+                self.current_refractory = (ref_ms / dt).ceil() as usize;
                 self.spike_count += 1;
                 return true;
             }
@@ -86,8 +104,9 @@ impl LifNeuron {
         if !dt.is_finite() || dt <= 0.0 || !i_ext.is_finite() {
             return false;
         }
-        if self.current_refractory > 0 {
-            self.current_refractory -= 1;
+        if self.refractory_remaining_ms > 0.0 || self.current_refractory > 0 {
+            self.refractory_remaining_ms = (self.refractory_remaining_ms - dt).max(0.0);
+            self.current_refractory = self.current_refractory.saturating_sub(1);
             self.v_mem = self.v_reset;
             return false;
         }
@@ -106,7 +125,13 @@ impl LifNeuron {
 
             if self.v_mem >= self.v_thresh {
                 self.v_mem = self.v_reset;
-                self.current_refractory = self.refractory;
+                let ref_ms = if self.tau_ref > 0.0 && self.tau_ref.is_finite() {
+                    self.tau_ref
+                } else {
+                    self.refractory as f64 * dt
+                };
+                self.refractory_remaining_ms = ref_ms;
+                self.current_refractory = (ref_ms / dt).ceil() as usize;
                 self.spike_count += 1;
                 return true;
             }
@@ -146,7 +171,8 @@ pub struct Synapse {
     pub weight: f64,          // Synaptic weight (nA peak)
     pub delay: usize,         // Axonal delay (simulation ticks)
     pub tau_syn: f64,         // Synaptic time constant (ms)
-    spike_queue: Vec<usize>,  // Spike travel times remaining
+    spike_queue: Vec<usize>,  // Spike travel times remaining (ticks)
+    active_pulses: Vec<f64>,  // Elapsed time (ms) for active alpha-function post-synaptic currents
     /// Last pre-synaptic spike time for STDP
     pub last_pre_spike: Option<usize>,
     /// Last post-synaptic spike time for STDP
@@ -162,9 +188,18 @@ impl Synapse {
             delay,
             tau_syn: 5.0, // 5ms synaptic time constant
             spike_queue: Vec::new(),
+            active_pulses: Vec::new(),
             last_pre_spike: None,
             last_post_spike: None,
         }
+    }
+
+    /// Clear queued spikes, active alpha pulses, and STDP spike history.
+    pub fn reset(&mut self) {
+        self.spike_queue.clear();
+        self.active_pulses.clear();
+        self.last_pre_spike = None;
+        self.last_post_spike = None;
     }
 
     /// Compute the alpha function current at time t after synaptic arrival.
@@ -181,21 +216,41 @@ impl Synapse {
         self.spike_queue.push(self.delay);
     }
 
-    /// Advance the delay queue by one tick and return the peak current if a spike arrives.
-    pub fn tick(&mut self) -> f64 {
-        let mut delivered_current = 0.0;
+    /// Advance axonal delay timers and active alpha-function PSC envelopes by `dt_ms`,
+    /// returning the summed post-synaptic current (nA) delivered at this tick.
+    /// A spike enqueued with `delay = 1` arrives on the very next tick.
+    pub fn tick_with_dt(&mut self, dt_ms: f64) -> f64 {
+        let dt = if dt_ms.is_finite() && dt_ms > 0.0 { dt_ms } else { 1.0 };
+        let mut arrived = 0usize;
         self.spike_queue.retain_mut(|timer| {
-            if *timer == 0 {
-                // Spike has arrived — inject peak alpha current (t=0 gives I = w*0*e = 0)
-                // Use t = tau_syn as the peak (I = w * 1 * e^0 = w)
-                delivered_current += self.weight;
+            if *timer <= 1 {
+                arrived += 1;
                 false
             } else {
                 *timer -= 1;
                 true
             }
         });
+        for _ in 0..arrived {
+            self.active_pulses.push(dt);
+        }
+        let max_age = (self.tau_syn.max(1e-6)) * 10.0;
+        let mut delivered_current = 0.0;
+        let tau = self.tau_syn;
+        let weight = self.weight;
+        self.active_pulses.retain_mut(|t_elapsed| {
+            let safe_tau = if tau > 1e-12 { tau } else { 1e-12 };
+            let norm = *t_elapsed / safe_tau;
+            delivered_current += weight * norm * E.powf(1.0 - norm);
+            *t_elapsed += dt;
+            *t_elapsed <= max_age
+        });
         delivered_current
+    }
+
+    /// Advance the delay queue by one default 1.0 ms tick and return the alpha-envelope PSC current.
+    pub fn tick(&mut self) -> f64 {
+        self.tick_with_dt(1.0)
     }
 }
 
@@ -270,7 +325,9 @@ pub fn poisson_spike_train(rate_hz: f64, duration_ms: f64, dt_ms: f64) -> Vec<bo
     }
     let steps_float = (duration_ms / dt_ms).min(100_000.0);
     let n_steps = if steps_float > 0.0 { steps_float as usize } else { 0 };
-    let prob_per_step = (rate_hz * dt_ms / 1000.0).clamp(0.0, 1.0);
+    // Exact discrete-time Poisson arrival probability: P(N(dt) >= 1) = 1 - exp(-rate * dt)
+    let lambda_dt = (rate_hz.max(0.0) * dt_ms / 1000.0).min(700.0);
+    let prob_per_step = (1.0 - (-lambda_dt).exp()).clamp(0.0, 1.0);
 
     // Deterministic pseudo-random generation using a simple LCG for reproducibility
     let mut rng_state: u64 = 12345;
@@ -381,10 +438,10 @@ impl SnnCompiler {
         for t in 0..ticks {
             self.tick = t;
 
-            // Phase 1: deliver all queued excitatory and inhibitory synaptic currents via synapse tick()
+            // Phase 1: deliver all queued excitatory and inhibitory alpha-function synaptic currents
             let mut incoming_current = vec![0.0f64; num_neurons];
             for syn in self.synapses.iter_mut() {
-                let delivered = syn.tick();
+                let delivered = syn.tick_with_dt(self.time_step);
                 if delivered != 0.0 && syn.post_index < num_neurons {
                     incoming_current[syn.post_index] += delivered;
                 }
@@ -498,24 +555,27 @@ impl SnnCompiler {
             (((*rng >> 11) as f64) / ((1u64 << 53) as f64)).max(1e-15)
         };
 
-        // Connect input → hidden (fully connected) using two independent uniform draws for Box-Muller
+        // Connect input → hidden (signed excitatory/inhibitory Xavier weights scaled for LIF threshold drive)
         let mut rng: u64 = 0xDEADBEEF_CAFEBABE;
         for i in 0..input_size {
             for h in 0..hidden_size {
                 let u1 = next_u01(&mut rng);
                 let u2 = next_u01(&mut rng);
                 let w = xavier_hidden * ((-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos());
-                self.add_synapse(i, input_size + h, w.max(0.0), 1);
+                // Preserve signed weights with mild positive baseline bias so suprathreshold propagation fires
+                let scaled_w = (w + 0.45 * xavier_hidden) * 3.5;
+                self.add_synapse(i, input_size + h, scaled_w, 1);
             }
         }
 
-        // Connect hidden → output (fully connected) using two independent uniform draws for Box-Muller
+        // Connect hidden → output (signed excitatory/inhibitory Xavier weights scaled for LIF threshold drive)
         for h in 0..hidden_size {
             for o in 0..output_size {
                 let u1 = next_u01(&mut rng);
                 let u2 = next_u01(&mut rng);
                 let w = xavier_output * ((-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos());
-                self.add_synapse(input_size + h, input_size + hidden_size + o, w.max(0.0), 1);
+                let scaled_w = (w + 0.45 * xavier_output) * 3.5;
+                self.add_synapse(input_size + h, input_size + hidden_size + o, scaled_w, 1);
             }
         }
     }
@@ -549,10 +609,14 @@ impl SnnCompiler {
             input_currents[i] = clean * 5.0; // Scale to nA
         }
 
-        // Reset spike counts
+        // Reset full neuron and synapse state so consecutive classifications never leak residual membrane potential or spikes
         for neuron in self.neurons.iter_mut() {
-            neuron.spike_count = 0;
+            neuron.reset();
         }
+        for syn in self.synapses.iter_mut() {
+            syn.reset();
+        }
+        self.tick = 0;
 
         let (_, _stats) = self.simulate(ticks, &input_currents);
 

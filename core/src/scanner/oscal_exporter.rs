@@ -34,6 +34,25 @@ pub struct OscalComplianceReport {
 pub struct OscalExporter;
 
 impl OscalExporter {
+    /// ASCII word-boundary matcher so "des" does not match "description"/"modes" and "rsa" does not match "traversal".
+    fn contains_word(haystack: &str, needle: &str) -> bool {
+        let h = haystack.as_bytes();
+        let n = needle.as_bytes();
+        if n.is_empty() || h.len() < n.len() {
+            return false;
+        }
+        for i in 0..=h.len() - n.len() {
+            if &h[i..i + n.len()] == n {
+                let left_ok = i == 0 || !h[i - 1].is_ascii_alphanumeric();
+                let right_ok = i + n.len() == h.len() || !h[i + n.len()].is_ascii_alphanumeric();
+                if left_ok && right_ok {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Generates structured OSCAL assessment based on cryptographic findings
     pub fn evaluate_compliance(project_name: &str, findings: &[ComprehensiveFinding]) -> OscalComplianceReport {
         let is_actionable = |f: &&ComprehensiveFinding| -> bool {
@@ -79,15 +98,15 @@ impl OscalExporter {
             let desc = f.description.to_ascii_lowercase();
             let rule = f.rule_id.as_deref().unwrap_or("").to_ascii_lowercase();
             vc.contains("asymmetric")
-                || vc.contains("rsa")
-                || vc.contains("ecc")
+                || Self::contains_word(&vc, "rsa")
+                || Self::contains_word(&vc, "ecc")
                 || vc.contains("classical")
                 || vc.contains("cryptograph")
                 || vc.contains("semantic ast")
                 || vc.contains("cve")
-                || desc.contains("rsa")
-                || desc.contains("ecdsa")
-                || desc.contains("ed25519")
+                || Self::contains_word(&desc, "rsa")
+                || Self::contains_word(&desc, "ecdsa")
+                || Self::contains_word(&desc, "ed25519")
                 || rule.contains("rsa")
                 || rule.contains("ecdsa")
                 || rule.contains("dsa")
@@ -109,13 +128,16 @@ impl OscalExporter {
             vc.contains("symmetric")
                 || vc.contains("cipher")
                 || vc.contains("hash")
-                || desc.contains("des")
-                || desc.contains("rc4")
-                || desc.contains("md5")
+                || Self::contains_word(&desc, "des")
+                || Self::contains_word(&desc, "3des")
+                || Self::contains_word(&desc, "rc4")
+                || Self::contains_word(&desc, "md5")
                 || desc.contains("sha-1")
+                || Self::contains_word(&desc, "sha1")
                 || desc.contains("aes-128")
                 || rule.contains("aes")
-                || rule.contains("des")
+                || Self::contains_word(&rule, "des")
+                || rule.contains("3des")
                 || rule.contains("rc4")
                 || rule.contains("md5")
                 || rule.contains("sha1")
@@ -177,7 +199,9 @@ impl OscalExporter {
         let non_compliant = controls.iter().filter(|c| c.status != "SATISFIED").count();
         let compliant = controls.len() - non_compliant;
 
-        let verdict = if non_compliant == 0 {
+        let verdict = if findings.is_empty() {
+            "NOT_ASSESSED".to_string()
+        } else if non_compliant == 0 {
             "PASSED".to_string()
         } else if non_compliant <= 2 {
             "CONDITIONAL_PASS".to_string()
@@ -185,39 +209,12 @@ impl OscalExporter {
             "FAILED".to_string()
         };
 
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let epoch_days = secs / 86400;
-        let secs_of_day = secs % 86400;
-        let hh = secs_of_day / 3600;
-        let mm = (secs_of_day % 3600) / 60;
-        let ss = secs_of_day % 60;
-        let mut y = 1970u64;
-        let mut d = epoch_days;
-        #[allow(clippy::manual_is_multiple_of)]
-        let is_leap = |yr: u64| (yr % 4 == 0 && yr % 100 != 0) || yr % 400 == 0;
-        loop {
-            let diy = if is_leap(y) { 366 } else { 365 };
-            if d < diy { break; }
-            d -= diy;
-            y += 1;
-        }
-        let month_days = [31u64, if is_leap(y) { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-        let mut month = 1u64;
-        for &mdays in &month_days {
-            if d < mdays { break; }
-            d -= mdays;
-            month += 1;
-        }
-        let day = d + 1;
-        let timestamp_utc = format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", y, month, day, hh, mm, ss);
+        let timestamp_utc = crate::current_iso8601_utc();
 
         OscalComplianceReport {
             project_name: project_name.to_string(),
             generator: format!("PQCanary Enterprise OSCAL Exporter v{}", env!("CARGO_PKG_VERSION")),
-            schema_version: "1.0.4".to_string(),
+            schema_version: "1.1.2".to_string(),
             timestamp_utc,
             total_controls_evaluated: controls.len(),
             compliant_controls_count: compliant,
@@ -302,7 +299,13 @@ impl OscalExporter {
 
     /// Formats an audit-ready compliance matrix in Markdown
     pub fn format_markdown(report: &OscalComplianceReport) -> String {
-        let esc = |s: &str| s.replace('|', "\\|").replace(['\r', '\n', '`'], " ");
+        let esc = |s: &str| {
+            s.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('|', "\\|")
+                .replace(['\r', '\n', '`'], " ")
+        };
         let mut out = String::new();
         out.push_str("# Regulatory Compliance Matrix & OSCAL Assessment\n\n");
         out.push_str(&format!("* **Target System:** {}\n", esc(&report.project_name)));
@@ -318,7 +321,7 @@ impl OscalExporter {
             ));
         }
 
-        out.push_str("\n> Conforms to NIST OSCAL 1.0.4 schema for automated ingestion into Governance, Risk & Compliance (GRC) platforms.\n");
+        out.push_str("\n> Conforms to NIST OSCAL 1.1.2 schema for automated ingestion into Governance, Risk & Compliance (GRC) platforms.\n");
         out
     }
 }

@@ -2654,7 +2654,7 @@ checksum = "439ee305def115ba05938db6eb1644ff94165c5ab5e9420d1c1bcedbba909391"
 
 [[package]]
 name = "pqcanary-app"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "pqcanary-core",
  "serde",
@@ -2665,7 +2665,7 @@ dependencies = [
 
 [[package]]
 name = "pqcanary-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "clap",
  "indicatif",
@@ -2678,15 +2678,19 @@ dependencies = [
 
 [[package]]
 name = "pqcanary-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "axum",
  "bytes",
+ "futures-core",
+ "getrandom 0.2.17",
  "ignore",
+ "js-sys",
  "rayon",
  "redis",
  "regex",
  "reqwest 0.11.27",
+ "rustls",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -2695,6 +2699,7 @@ dependencies = [
  "subtle",
  "thiserror 1.0.69",
  "tokio",
+ "tokio-rustls",
  "toml 0.8.23",
  "tower-http 0.5.2",
  "tree-sitter",
@@ -2703,13 +2708,14 @@ dependencies = [
  "tree-sitter-rust",
  "tree-sitter-typescript",
  "wasm-bindgen",
+ "webpki-roots",
  "zeroize",
  "zip",
 ]
 
 [[package]]
 name = "pqcanary-mcp"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "pqcanary-core",
  "serde",

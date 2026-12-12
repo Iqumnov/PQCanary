@@ -36,15 +36,11 @@ async fn execute_scan(target_dir: String) -> Result<Vec<ComprehensiveFinding>, S
         })
         .await
         .map_err(|e| format!("Scan task panicked: {}", e))
-    } else if pqcanary_core::api::is_likely_web_url_or_domain(&target) && !std::path::Path::new(&target).exists() {
+    } else if pqcanary_core::api::is_likely_web_url_or_domain(&target) {
         Ok(pqcanary_core::api::audit_remote_url(&target).await)
     } else {
-        let safe_dir = if std::path::Path::new(&target).exists() {
-            pqcanary_core::api::validate_local_path(&target)
-        } else {
-            pqcanary_core::api::validate_existing_local_path(&target)
-        }
-        .map_err(|e| e.description)?;
+        let safe_dir = pqcanary_core::api::validate_existing_local_path(&target)
+            .map_err(|e| e.description)?;
         tauri::async_runtime::spawn_blocking(move || MasterOrchestrator::new(&safe_dir).execute_full_scan())
             .await
             .map_err(|e| format!("Scan task panicked: {}", e))
@@ -78,7 +74,7 @@ async fn compare_baseline(
     .map_err(|e| format!("Baseline compare task panicked: {}", e))?
 }
 
-/// Export CycloneDX 1.6 Cryptographic Bill of Materials (CBOM)
+/// Export CycloneDX 1.7 Cryptographic Bill of Materials (CBOM)
 #[tauri::command]
 async fn export_cbom(findings: Vec<ComprehensiveFinding>, target: Option<String>) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -90,7 +86,7 @@ async fn export_cbom(findings: Vec<ComprehensiveFinding>, target: Option<String>
     .map_err(|e| format!("CBOM export task panicked: {}", e))?
 }
 
-/// Diff two CycloneDX 1.6 CBOM JSON strings for semantic cryptographic drift/downgrade regressions
+/// Diff two CycloneDX 1.7 CBOM JSON strings for semantic cryptographic drift/downgrade regressions
 #[tauri::command]
 async fn diff_cbom(
     base_json: String,
@@ -280,10 +276,10 @@ async fn generate_patch(file_path: String, source: String) -> Result<String, Str
     .map_err(|e| format!("Patch generation task panicked: {}", e))
 }
 
-/// Probe a live network endpoint over TCP/TLS 1.3 for Post-Quantum key exchange.
+/// Probe a live network endpoint over TCP/TLS 1.3 for Post-Quantum key exchange and X.509 certificates.
 #[tauri::command]
 async fn probe_tls(target: String, port: Option<u16>) -> Result<serde_json::Value, String> {
-    pqcanary_core::api::validate_network_target(&target)?;
+    pqcanary_core::api::validate_network_target_async(&target).await?;
     use pqcanary_core::scanner::network_tls::NetworkTlsProbe;
     let (host, parsed_port) = NetworkTlsProbe::parse_target(&target);
     let p = port.unwrap_or(parsed_port);
@@ -297,6 +293,9 @@ async fn probe_tls(target: String, port: Option<u16>) -> Result<serde_json::Valu
         "selected_group": res.selected_group,
         "is_post_quantum_safe": res.is_post_quantum_safe,
         "is_hybrid": res.is_hybrid,
+        "trust_anchors_offered": res.trust_anchors_offered,
+        "certificate_chain": res.certificate_chain,
+        "certificate_trust_verified": res.certificate_trust_verified,
         "rtt_ms": res.rtt_ms,
     }))
 }
@@ -304,7 +303,7 @@ async fn probe_tls(target: String, port: Option<u16>) -> Result<serde_json::Valu
 /// Probe a live SSH server over TCP for Post-Quantum hybrid key exchange (sntrup761 / mlkem768).
 #[tauri::command]
 async fn probe_ssh(target: String, port: Option<u16>) -> Result<pqcanary_core::scanner::network_ssh::SshProbeResult, String> {
-    pqcanary_core::api::validate_network_target(&target)?;
+    pqcanary_core::api::validate_network_target_async(&target).await?;
     use pqcanary_core::scanner::network_ssh::NetworkSshProbe;
     let (host, parsed_port) = NetworkSshProbe::parse_target(&target);
     let p = port.unwrap_or(parsed_port);
@@ -345,7 +344,7 @@ async fn export_csv_report(findings: Vec<ComprehensiveFinding>) -> Result<String
     .map_err(|e| format!("CSV export task panicked: {}", e))
 }
 
-/// Evaluate CycloneDX 1.6 CBOM against OPA / NIST SP 800-53 SC-13 policies.
+/// Evaluate CycloneDX 1.7 CBOM against OPA / NIST SP 800-53 SC-13 policies.
 #[tauri::command]
 async fn audit_cbom_policy(findings: Vec<ComprehensiveFinding>, target: Option<String>) -> Result<pqcanary_core::scanner::cbom::PolicyEvaluationReport, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -387,16 +386,25 @@ async fn scan_binary_file(
             return Ok(pqcanary_core::scanner::binary_scanner::BinaryScanner::scan_buffer(&file_name, &bytes));
         }
         if let Some(ref p) = file_path {
+            use std::io::Read;
             let safe_path = pqcanary_core::api::validate_existing_local_path(p)
                 .map_err(|e| e.description)?;
             let path_obj = std::path::Path::new(&safe_path);
-            let meta = std::fs::metadata(&safe_path)
-                .map_err(|e| format!("Failed to stat binary '{}': {}", safe_path, e))?;
-            if meta.len() > 50 * 1024 * 1024 {
+            if !path_obj.is_file() {
+                return Err(format!("Target '{}' is not a regular file.", safe_path));
+            }
+            let file = std::fs::File::open(&safe_path)
+                .map_err(|e| format!("Failed to open binary '{}': {}", safe_path, e))?;
+            let mut bytes = Vec::new();
+            file.take(50 * 1024 * 1024 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| format!("Failed to read binary '{}': {}", safe_path, e))?;
+            if bytes.is_empty() {
+                return Err("Target binary file is empty.".to_string());
+            }
+            if bytes.len() > 50 * 1024 * 1024 {
                 return Err("Binary exceeds 50 MiB desktop inspection limit.".to_string());
             }
-            let bytes = std::fs::read(&safe_path)
-                .map_err(|e| format!("Failed to read binary '{}': {}", safe_path, e))?;
             let resolved_name = path_obj
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
@@ -424,7 +432,7 @@ async fn audit_runtime_processes() -> Result<pqcanary_core::scanner::runtime_tra
         .map_err(|e| format!("Runtime audit task panicked: {}", e))
 }
 
-/// Query the 193+ built-in cryptographic rule catalog with optional filters.
+/// Query the 199 built-in cryptographic rule catalog with optional filters.
 #[tauri::command]
 async fn get_rules(
     category: Option<String>,
@@ -500,6 +508,72 @@ async fn broadcast_mesh_event(title: String, details: String, severity: Option<S
     Ok(())
 }
 
+/// Live SSRF-validated TCP/TLS 1.3 post-quantum downgrade probe directly from native Desktop app
+#[tauri::command]
+async fn probe_downgrade_live(
+    target: String,
+) -> Result<pqcanary_core::scanner::downgrade_sim::DowngradeSimulationReport, String> {
+    pqcanary_core::scanner::downgrade_sim::DowngradeSimulator::probe_downgrade_live(&target).await
+}
+
+/// Live 3-suite TLS 1.3 PQC handshake latency profiler directly from native Desktop app
+#[tauri::command]
+async fn profile_pqc_latency_live(
+    target: String,
+    samples: Option<usize>,
+) -> Result<pqcanary_core::scanner::pqc_latency_profiler::PqcLatencyProfileReport, String> {
+    let n = samples.unwrap_or(5).clamp(3, 50);
+    pqcanary_core::scanner::pqc_latency_profiler::PqcLatencyProfiler::profile_endpoint_live(&target, n).await
+}
+
+/// Empirical Dudect Welch's t-test over real FIPS 203/204 primitives directly in native Desktop app
+#[tauri::command]
+async fn verify_constant_time_live(
+    routine: String,
+    samples: Option<usize>,
+) -> Result<pqcanary_core::scanner::constant_time::ConstantTimeReport, String> {
+    let n = samples.unwrap_or(500).clamp(30, 10_000);
+    tauri::async_runtime::spawn_blocking(move || {
+        pqcanary_core::scanner::constant_time::ConstantTimeVerifier::audit_library(&routine, n)
+    })
+    .await
+    .map_err(|e| format!("Constant-time verification task panicked: {}", e))
+}
+
+/// 8-language cross-file CHA/flow-sensitive/reflection cryptographic dataflow engine
+#[tauri::command]
+async fn analyze_dataflow(
+    files: Vec<(String, String)>,
+) -> Result<pqcanary_core::scanner::dataflow_engine::DataflowAuditReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        pqcanary_core::scanner::dataflow_engine::InterproceduralDataflowEngine::analyze_files(&files)
+    })
+    .await
+    .map_err(|e| format!("Dataflow analysis task panicked: {}", e))
+}
+
+/// Ingest live runtime cryptographic JSONL telemetry from C LD_PRELOAD, JVM, eBPF, or Windows DLL agents
+#[tauri::command]
+async fn ingest_runtime_telemetry(
+    jsonl: String,
+) -> Result<pqcanary_core::scanner::runtime_telemetry::RuntimeTelemetryReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        pqcanary_core::scanner::runtime_telemetry::RuntimeTelemetryEngine::ingest_jsonl(&jsonl)
+    })
+    .await
+    .map_err(|e| format!("Runtime telemetry ingestion task panicked: {}", e))
+}
+
+/// Verify an IETF PLANTS Merkle Tree Certificate (MTC) RFC 6962 inclusion proof
+#[tauri::command]
+async fn verify_mtc_inclusion(
+    proof_json: String,
+) -> Result<pqcanary_core::scanner::mtc_verifier::MtcVerificationResult, String> {
+    let proof: pqcanary_core::scanner::mtc_verifier::MtcInclusionProof =
+        serde_json::from_str(&proof_json).map_err(|e| format!("Invalid MTC proof JSON: {}", e))?;
+    pqcanary_core::scanner::mtc_verifier::MtcVerifier::verify_inclusion_proof(&proof)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if let Err(e) = tauri::Builder::default()
@@ -520,6 +594,12 @@ pub fn run() {
             generate_patch,
             probe_tls,
             probe_ssh,
+            probe_downgrade_live,
+            profile_pqc_latency_live,
+            verify_constant_time_live,
+            analyze_dataflow,
+            ingest_runtime_telemetry,
+            verify_mtc_inclusion,
             export_html_report,
             export_markdown_report,
             export_csv_report,

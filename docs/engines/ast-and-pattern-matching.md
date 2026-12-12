@@ -1,14 +1,15 @@
 # AST Traversal and Pattern Matching Engine
 
-This document specifies the concrete syntax tree (CST) traversal mechanisms, multi-language Tree-sitter parsers, 193+ pattern catalog, suppression comment grammar, and Shannon entropy heuristics used by the PQCanary static analysis engine.
+This document specifies the concrete syntax tree (CST) traversal mechanisms, Tree-sitter parsers, 199-pattern catalog, suppression comment grammar, and Shannon entropy heuristics used by the PQCanary static analysis engine.
 
 ---
 
 ## 1. Engine Architecture
 
-The AST and Pattern Matching Engine operates at the core of PQCanary's static analysis pipeline. It combines two complementary analysis techniques:
-1. **Concrete Syntax Tree (CST) Traversal**: Deep semantic parsing using Tree-sitter grammar parsers across eight programming languages to extract function calls, import statements, variable assignments, and cryptographic parameters without lexical ambiguity.
-2. **High-Precision Pattern Catalog**: 193+ compiled regular expressions evaluated with streaming heuristics, Shannon entropy secret scoring, and logging-text false-positive suppression.
+The AST and Pattern Matching Engine operates at the core of PQCanary's static analysis pipeline. It combines three complementary analysis techniques:
+1. **Concrete Syntax Tree (CST) Traversal**: Compiled Tree-sitter grammar parsers for Rust, TypeScript, JavaScript, and Python extracting function calls, import statements, variable assignments, and cross-file constant propagation without lexical ambiguity.
+2. **8-Language Cross-File Interprocedural CHA, Template & Andersen Points-To Dataflow Engine**: Tracks weak algorithm literals, weak key sizes, return values, and out-parameter/field mutations across 12-hop call graphs in Rust, TypeScript, JavaScript, Python, Go, Java, C, and C++. Supports multi-level virtual inheritance (`extends`, `implements`, C++ `public virtual`, Go structural interfaces, smart-pointer unwrapping for `unique_ptr`/`shared_ptr`/`Box`/`Arc`/`Optional`), C++/Java/Rust/TS template & generic monomorphization (including C++ non-type `template<int KeyBits>`, Java diamond `<>`, and Rust turbofish `::<T>()`), Andersen-style points-to aliasing (`&x`, `*ptr`, `**pp` with strong updates, object reference aliases, per-object field isolation, key/index-sensitive Map/Array tracking, and transitive out-parameter mutator summaries), Python keyword arguments, JS/TS object literals, and block-scoped value-specific rejection guards. Because PQCanary operates zero-build without invoking external compilers, it intentionally does not expand arbitrary C preprocessor `#include`/token-pasting macros across system headers, evaluate C++20 SFINAE/`constexpr` metaprogramming, or decompile third-party `.jar` bytecode outside the scanned tree.
+3. **High-Precision Pattern Catalog**: 199 compiled regular expressions evaluated across all supported languages (including Go, Java, C/C++, Solidity, IaC, and config files) with streaming heuristics, Shannon entropy secret scoring, and logging-text false-positive suppression.
 
 ```
                            Source File Input
@@ -17,19 +18,24 @@ The AST and Pattern Matching Engine operates at the core of PQCanary's static an
              +-------------------------------------------+
              |           Language Dispatcher             |
              +-------------------------------------------+
-               /           |           |           \
-              v            v           v            v
-           Rust/C/C++  Python/Java  JS/TS/Go   Manifest/Cert
-              |            |           |            |
-              v            v           v            v
-        +------------------------------------------------+
-        |         Tree-Sitter Concrete Syntax Tree       |
-        +------------------------------------------------+
-                               |
-                               v
+               /                 |                 \
+              v                  v                  v
+      Rust / TS / JS / Py   Go / Java / C / C++   Solidity / IaC / Certs
+              |                  |                  |
+              v                  |                  |
+   +---------------------+       |                  |
+   | Tree-Sitter CST     |       |                  |
+   +---------------------+       |                  |
+              \                  |                  |
+               v                 v                  |
+        +----------------------------------------+  |
+        | 8-Language Cross-File CHA Dataflow     |  |
+        +----------------------------------------+  |
+                             |                     /
+                             v                    v
         +------------------------------------------------+
         |       Pattern Matcher & Shannon Entropy        |
-        |     (193+ Rules across 22 Security Groups)     |
+        |      (199 Rules across 25 Security Groups)     |
         +------------------------------------------------+
                                |
                                v
@@ -46,25 +52,25 @@ The AST and Pattern Matching Engine operates at the core of PQCanary's static an
 
 ---
 
-## 2. Supported Languages and AST Parsers
+## 2. Supported Languages and Analysis Depth
 
-The Tree-sitter engine generates language-specific abstract syntax trees for the following targets:
+The engine combines compiled Tree-sitter CST parsers (with intra-file and cross-file constant propagation) with regex and domain-specific scanners:
 
-| Language | File Extensions | Tree-Sitter Parser | Key Semantic Extractions |
+| Language | File Extensions | Analysis Mode | Key Semantic Extractions |
 | :--- | :--- | :--- | :--- |
-| **Rust** | `.rs` | `tree-sitter-rust` | FFI declarations (`extern "C"`), unsafe blocks, crypto crates |
-| **TypeScript** | `.ts`, `.tsx` | `tree-sitter-typescript` | Node.js `crypto` calls, Web Crypto API, JWT sign/verify |
-| **JavaScript** | `.js`, `.jsx`, `.mjs` | `tree-sitter-javascript` | Browser crypto, dynamic imports, hardcoded tokens |
-| **Python** | `.py` | `tree-sitter-python` | `cryptography`, `hashlib`, `PyCryptodome`, `ssl` contexts |
-| **Go** | `.go` | `tree-sitter-go` | `crypto/tls`, `crypto/rsa`, `crypto/ecdsa`, `golang.org/x/crypto` |
-| **Java** | `.java` | `tree-sitter-java` | `java.security`, `javax.crypto`, BouncyCastle provider calls |
-| **C / C++** | `.c`, `.cpp`, `.h`, `.hpp` | `tree-sitter-c`, `cpp` | OpenSSL EVP APIs, manual bitshifts, buffer copy primitives |
+| **Rust** | `.rs` | Compiled `tree-sitter-rust` CST + 8-lang CHA dataflow + 199 rules | FFI declarations (`extern "C"`), crypto APIs, constant propagation |
+| **TypeScript** | `.ts`, `.tsx` | Compiled `tree-sitter-typescript` CST + 8-lang CHA dataflow + 199 rules | Node.js `crypto` calls, Web Crypto API, JWT sign/verify |
+| **JavaScript** | `.js`, `.jsx`, `.mjs` | Compiled `tree-sitter-javascript` CST + 8-lang CHA dataflow + 199 rules | Browser crypto, dynamic imports, hardcoded tokens |
+| **Python** | `.py` | Compiled `tree-sitter-python` CST + 8-lang CHA dataflow + 199 rules | `cryptography`, `hashlib` (incl. kwargs), `PyCryptodome`, `ssl` contexts |
+| **Go** | `.go` | 8-lang CHA dataflow + 199-rule engine + manifest/config scanners | `crypto/tls`, `crypto/mlkem`, `crypto/rsa`, `crypto/ecdsa`, `golang.org/x/crypto` |
+| **Java** | `.java` | 8-lang CHA dataflow + 199-rule engine + Maven/Gradle scanners | `java.security`, `javax.crypto`, BouncyCastle provider calls |
+| **C / C++** | `.c`, `.cpp`, `.h`, `.hpp` | 8-lang CHA dataflow + 199-rule engine + FFI/dynamic-symbol scanners | OpenSSL EVP APIs, `dlsym`, manual bitshifts, buffer copy primitives |
 
 ---
 
 ## 3. Pattern Catalog Categories
 
-The 193+ detection rules are partitioned into 22 distinct security domains:
+The 199 detection rules are partitioned into 22+ distinct security domains:
 
 | Category Name | Typical Rules & Vulnerability Classes | Default Severity | Quantum Risk |
 | :--- | :--- | :--- | :--- |
@@ -100,7 +106,8 @@ To detect previously undisclosed API keys and hardcoded private keys without rel
 $$H(X) = - \sum_{i=1}^{n} P(x_i) \log_2 P(x_i)$$
 
 Where $P(x_i)$ is the observed frequency of byte $x_i$ within candidate string $X$.
-- Strings with length $\ge 20$ characters and Shannon entropy $H(X) > 4.5$ bits/char are flagged for inspection.
+- High-entropy strings with length $\ge 24$ characters and Shannon entropy $H(X) > 4.65$ bits/char are flagged for inspection.
+- Hexadecimal key literals ($32\text{--}256$ hex characters) in secret/key assignment contexts with $H(X) > 3.55$ bits/char are also flagged.
 - Entropy matches undergo false-positive pruning to eliminate base64 image data, binary hashes, and hexadecimal UUID strings.
 
 ---
@@ -112,20 +119,20 @@ Developers can suppress false positives or accepted risks directly in source cod
 ### Syntax Variations
 
 ```
-// Suppress by specific rule ID
-// pqcanary:ignore PQC-ASYM-RSA-001
+// Suppress by specific rule ID (use exact IDs from `pqcanary rules`)
+// pqcanary:ignore RSA-001
 
 // Suppress with rationale
-// pqcanary:ignore PQC-ASYM-RSA-001 -- legacy backwards compatibility test fixture
+// pqcanary:ignore RSA-001 -- legacy backwards compatibility test fixture
 
-// Suppress by entire category
-# pqcanary:ignore category:Asymmetric Public Key
+// Suppress by single-token category (run `pqcanary rules` to list exact categories)
+# pqcanary:ignore category:Asymmetric
 
 // Block comment suppression (C / C++ / Java / Rust)
-/* pqcanary:ignore PQC-HASH-MD5-001 */
+/* pqcanary:ignore MD5-001 */
 
 // HTML / XML comment suppression
-<!-- pqcanary:ignore PQC-CERT-PRIVKEY -->
+<!-- pqcanary:ignore PQC-KEY-RSA-001 -->
 ```
 
 ### Automatic Context Filtering

@@ -327,6 +327,37 @@ impl SmtConstraintTree {
         self.assertions.push(eq);
     }
 
+    /// Records a symbolic byte store into SMT Array Theory (`MEM_next = (store MEM addr val[7:0])`).
+    pub fn emit_memory_store_bv64(&mut self, addr: SmtExpr, val: SmtExpr) {
+        let next_mem = format!("MEM_{}", self.assertions.len() + 1);
+        if !self.declared_set.contains(&next_mem) {
+            self.declarations.push((next_mem.clone(), SmtSort::Array(64, 8)));
+            self.declared_set.insert(next_mem.clone());
+        }
+        let byte_val = SmtExpr::Extract(7, 0, Box::new(val));
+        let store_expr = SmtExpr::ArrayStore(
+            Box::new(SmtExpr::Var(self.memory_array.clone())),
+            Box::new(addr),
+            Box::new(byte_val),
+        );
+        self.assertions.push(SmtExpr::Eq(Box::new(SmtExpr::Var(next_mem.clone())), Box::new(store_expr)));
+        self.memory_array = next_mem;
+    }
+
+    /// Records a symbolic byte load from SMT Array Theory (`out_var = (zero_extend 56 (select MEM addr))`).
+    pub fn emit_memory_load_bv64(&mut self, out_var: &str, addr: SmtExpr) {
+        if !self.declared_set.contains(out_var) {
+            self.declarations.push((out_var.to_string(), SmtSort::BitVec(64)));
+            self.declared_set.insert(out_var.to_string());
+        }
+        let sel = SmtExpr::ArraySelect(
+            Box::new(SmtExpr::Var(self.memory_array.clone())),
+            Box::new(addr),
+        );
+        let wide = SmtExpr::ZeroExtend(56, Box::new(sel));
+        self.assertions.push(SmtExpr::Eq(Box::new(SmtExpr::Var(out_var.to_string())), Box::new(wide)));
+    }
+
     /// Adds a raw SMT expression as an assertion.
     pub fn add_raw_assertion(&mut self, expr: SmtExpr) {
         self.assertions.push(expr);

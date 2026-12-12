@@ -19,17 +19,17 @@ All contributions must strictly respect the following core architectural invaria
 ## 2. Development Environment Setup
 
 ### Prerequisites
-- **Rust Toolchain**: Rust 1.80+ (stable).
+- **Rust Toolchain**: Rust 1.88+ (stable).
 - **Cargo Components**: `rustfmt` and `clippy`.
 - **WebAssembly Target**: `rustup target add wasm32-unknown-unknown`
-- **Optional Tools**: `wasm-pack` (for compiling WebAssembly artifacts), `Node.js` 18+ (for testing web and extension packages).
+- **Optional Tools**: `wasm-bindgen-cli` or `wasm-pack` (for compiling WebAssembly artifacts), `Node.js` 20+ and `pnpm` (for testing web and extension packages), `z3` (for concolic execution), `lean` (for formal proof verification).
 
 ### Cloning and Verification
 
 ```bash
 # Clone the repository
 git clone https://github.com/Iqumnov/PQCanary.git
-cd pqcanary
+cd PQCanary
 
 # Verify compilation across all workspace members
 cargo check --workspace --all-targets

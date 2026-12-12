@@ -1,83 +1,64 @@
-# Web Application vs. Native CLI: Architecture, Execution Models & Limitations
+# Operational Mediums: Architecture, Capability Matrix & Exact Limitations
 
-This document provides a technical specification and comparative analysis of PQCanary's operational mediums, specifically detailing the architectural boundaries, security models, and capability deltas between the **Web Client (WebAssembly / Cloudflare Pages)** and the **Native Platform CLI / Containerized Daemon**.
+This document specifies the architectural boundaries, security models, and exact capability deltas across every PQCanary execution medium: **Web Client (WASM)**, **Tauri Desktop (`pqcanary-app`)**, **Native CLI / REST Daemon (`pqcanary`)**, **Stdio MCP Server (`pqcanary-mcp`)**, **IDE / Browser Extensions**, and the **4 Native Runtime Telemetry Agents (`agents/`)**.
 
 ---
 
-## 1. Architectural Overview & Boundary Matrix
+## 1. All-Medium Capability & Boundary Matrix
 
-PQCanary is designed to operate seamlessly across both sandboxed web environments and bare-metal native operating systems. However, the browser execution sandbox imposes strict architectural isolation that alters how cryptographic analysis is performed.
+All 4 Rust crates (`pqcanary-core`, `pqcanary-cli`, `pqcanary-mcp`, `pqcanary-app`) enforce `#![forbid(unsafe_code)]`. Native OS runtime instrumentation lives strictly in the standalone `agents/` workspace.
 
+| Capability | Web Client (WASM / Cloudflare Pages) | Tauri Desktop (`pqcanary-app`) | Native CLI / REST Daemon (`pqcanary`) | MCP Server (`pqcanary-mcp`) | Native Agents (`agents/`) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Execution Medium** | Client-side Browser (`wasm32-unknown-unknown`, 59 static WASM methods / 61 `wasm_bridge` fns) | Standalone native binary + WebView (35 IPC commands) | Native ELF/PE/Mach-O (`x86_64`, `aarch64`, musl, glibc; 47 HTTP routes) | Stdio JSON-RPC 2.0 (62 tools; 61 without `experimental-models`) | C `LD_PRELOAD`, Java 14–21+ JFR `-javaagent:`, Linux TC eBPF, Win64 PE IAT DLL |
+| **Static Pattern, Dataflow & Compiler-IR** | 199 rules + 8-lang CHA/template/macro dataflow + LLVM `.ll` + JVM `.class` in compiled WASM (no C Tree-sitter) | Full: 4 Tree-sitter CST grammars + 8-lang dataflow + LLVM `.ll` + JVM `.class`/`.jar`/`.war` + 199 rules | Full: 4 Tree-sitter CST grammars + 8-lang dataflow + LLVM `.ll` + JVM `.class`/`.jar`/`.war` + 199 rules | Full (all 8-lang dataflow + LLVM `.ll` + JVM `.class`/`.jar`/`.war` + CST + 199 rules) | Runtime observation only |
+| **Pure-Rust PQC Crypto & MTC** | Full in-browser FIPS 203/204/205 + RFC 6962 MTC + HoTT Lean 4 export | Full + live Lean 4 proof export | Full + `prove --verify` (invokes host `lean` compiler) | Full | Intercepts live OpenSSL / JCA / CNG / TLS handshakes |
+| **Standards & Compliance Export** | CycloneDX 1.7 CBOM, OASIS SARIF 2.1.0, OSCAL 1.1.2, OTel, QRAMM, DSSE | Full (all formats + native file save) | Full (SARIF, CBOM 1.7, OSCAL, CSV, Markdown, HTML, Prometheus) | Full structured JSON / Markdown | Unified PQCanary JSONL (`telemetry-ingest` / `POST /runtime/ingest`) |
+| **Active Network Probing (TLS 1.3 / SSH 2.0 / Downgrade / Latency / ACME)** | **Requires Local Daemon** (browser cannot craft raw TCP/TLS frames; zero mock fallback — surfaces clear daemon guidance) | **Full Native** (direct `tokio` TCP/TLS via Tauri IPC; no separate daemon needed) | **Full Native** (SSRF-validated TLS 1.3 ML-KEM-768/1024, SSH 2.0, Downgrade, Latency, ACME ARI, KMIP TTLV) | **Full Native** (SSRF-validated) | Linux TC eBPF inspects wire TLS 1.3 handshakes passively |
+| **Live Dudect Constant-Time Audit** | Empirical Welch's t-test on uploaded timing traces (`evaluate_constant_time_samples`) | **Full Native** (benchmarks built-in FIPS 203/204 primitives or uploaded traces) | **Full Native** (`pqcanary constant-time` + `--samples-file`) | **Full Native** | N/A |
+| **Concolic Z3 SMT Execution** | Static AST & SMT-LIB2 export (browser cannot spawn `z3`) | **Full Native** (spawns host `z3` binary via persistent IPC) | **Full Native** (persistent `z3` IPC pipe) | **Full Native** | N/A |
+| **Host OS / HSM / Runtime Processes** | In-memory binary buffer scan & JSONL telemetry ingestion | **Full Native** (`/proc`, OpenSSL/PKCS#11 host audit, binary scan, telemetry ingest) | **Full Native** (`audit-host`, `runtime`, `binary`, `pkcs11-interrogate`, `telemetry-ingest`) | **Full Native** | Live kernel / process-level interception & optional TLS group enforcement |
+| **Air-Gapped / Empirical-Only Build** | 100% client-side zero-egress execution | Local desktop execution | `--no-default-features` strips all `experimental-models` (QPU/Bio/Thermo/Relativistic/Pulsar) | `--no-default-features` supported | Zero network egress (writes local JSONL or BPF ringbuf) |
+
+> **IDE & Browser Extensions**: The VS Code extension (`extensions/vscode/`), Neovim Lua plugin (`extensions/neovim/`), and MV3 browser extension (`extensions/browser/`) execute zero-dependency local scans against the synchronized 199-rule catalog (with Neovim optionally delegating to the local `pqcanary` CLI when `prefer_cli = true`, and optional PQMesh sync to `http://127.0.0.1:8080`).
+
+---
+
+## 2. Why Pure Web (WASM) Has Physical Sandbox Boundaries
+
+Modern browsers enforce strict W3C sandboxing that cannot be bypassed by client-side code:
+
+1. **No Raw TCP/UDP Sockets**: Browsers forbid crafting raw TLS 1.3 `ClientHello` packets (`0x11EC` `X25519MLKEM768`) or SSH 2.0 banners. PQCanary's Web UI **never** fabricates synthetic fallback results — when opened in a pure browser without a companion daemon, live network probes (TLS/SSH/Downgrade/Latency) explicitly prompt the user to start `pqcanary serve` or launch the native Tauri Desktop app.
+2. **No Subprocess Spawning (`z3`, `lean`, `openssl`)**: WebAssembly cannot fork external OS binaries. In the browser, PQCanary runs its pure-Rust compiled WASM engine (59 static methods / 61 `wasm_bridge` functions: 199 rules, 8-language cross-file CHA/template/macro dataflow, LLVM `.ll` SSA and JVM `.class` bytecode analyzers, real `LinearMemoryAnalyzer` bounds checks, FIPS 203/204/205 ACVP verifiers, IETF PLANTS MTC verifier, Lean 4 proof synthesis, and Welch's t-test over uploaded timing trace files).
+3. **No Arbitrary Host Filesystem / Kernel Access**: Reading `/proc`, loading PKCS#11 `.so`/`.dll` drivers, or attaching eBPF programs requires the native CLI, Tauri Desktop binary, or the standalone C/Java/eBPF/Win64 agents in `agents/`.
+
+---
+
+## 3. Production Strict Empirical Build (`--no-default-features`)
+
+For regulated government and critical-infrastructure deployments that prohibit non-empirical research/theoretical modules from being linked into production binaries, compile without default features:
+
+```bash
+cargo build --release --no-default-features -p pqcanary-cli -p pqcanary-mcp
 ```
-+------------------------------------+      +------------------------------------+
-|       Web Client (Browser/WASM)    |      |         Native CLI / Daemon        |
-+------------------------------------+      +------------------------------------+
-| • 100% Client-Side In-Memory Execution|   | • Bare-Metal OS Kernel Access      |
-| • W3C WebAssembly Sandbox          |      | • Direct Filesystem & Socket Access|
-| • File System Access API (Picker)  |      | • Rayon Multi-Core Thread Pools    |
-| • Zero Egress / Air-Gapped         |      | • Persistent Z3 IPC Daemon Pipe    |
-| • Single Tab Linear Memory Bound   |      | • Full Hardware & Kernel Telemetry |
-+------------------------------------+      +------------------------------------+
-```
 
-### Comprehensive Capability Comparison Matrix
-
-| Architectural Capability | Web Application (Cloudflare Pages / WASM) | Native CLI / Daemon (`pqcanary`) |
-| :--- | :--- | :--- |
-| **Execution Medium** | Client-side Browser (`wasm32-unknown-unknown` + Web Workers) | Native machine code (`x86_64`, `aarch64`, musl, glibc) |
-| **Hosting Model** | Static CDN / Cloudflare Pages Edge (zero server compute) | Workstation, CI/CD Runner, Docker container, K8s Pod |
-| **Input Data Ingestion** | In-memory snippet, file upload, or `showDirectoryPicker()` | Recursive directory paths, remote Git URLs, stdin pipes |
-| **AST & Pattern Engine** | **Full**: 193+ regex patterns & in-memory rule engine | **Full**: Tree-sitter CST parsing + 193+ pattern rules |
-| **Standards Export** | **Full**: CycloneDX 1.6 CBOM & OASIS SARIF 2.1.0 JSON | **Full**: SARIF, CBOM, CSV, Markdown, and HTML dashboards |
-| **Active Network Probing** | **Unsupported** (Browser cannot craft raw TCP SYN / TLS frames) | **Full**: Live TLS 1.3 ML-KEM-768 & SSH 2.0 KEX probing |
-| **Concolic SMT Solving** | Bounded (SMT script generation & client-side constraints) | **Full**: Spawns interactive Microsoft Z3 process pipe |
-| **Host Cryptographic Audit** | **Unsupported** (Browser cannot inspect host OS packages) | **Full**: `/etc/crypto-policies`, OpenSSL 3 providers |
-| **Hardware Security Modules** | **Unsupported** (No PKCS#11 `.so` dynamic loading) | **Full**: PKCS#11 Oasis Cryptoki v3.0 & KMIP 2.1 interrogator |
-| **Kernel eBPF Telemetry** | **Unsupported** (No Linux socket filter access) | **Full**: Traffic Control (TC) zero-overhead socket filter |
-| **Compiled Binary Audit** | Inspects in-memory buffers (disassembly of dropped files) | Direct file scanning across ELF, PE64, and Mach-O |
-| **Max Memory Capacity** | ~2 GB – 4 GB (Browser 32-bit WASM memory ceiling) | Full physical workstation / server RAM |
-| **Multi-Threading Model** | Web Workers (requires COOP/COEP headers for SharedArrayBuffer) | POSIX threads via `rayon` work-stealing scheduler |
+This strips all `experimental-models` modules (`bio/*`, `horizon/relativistic`, `omega/qpu_offload`, `omega/neuromorphic`, `omega/tensor_network`, `omega/thermodynamics`, `omega/pulsar_clock`) at compile time while retaining 100% of empirical scanning, dataflow, formal verification (`HottProver` + Z3), active network probing, ACVP, MTC, CBOM/SARIF/OSCAL, and runtime telemetry engines.
 
 ---
 
-## 2. In-Depth Web Application Limitations
+## 4. Cloudflare Pages & Static Hosting Architecture
 
-### A. Network Isolation & Raw Socket Constraints
-Modern browsers enforce a strict security perimeter (W3C Fetch and WebSocket specifications). The browser sandbox strictly forbids raw TCP or UDP socket creation:
-- **Impact**: Commands like `pqcanary probe <host>:443` (which transmits custom TLS 1.3 `ClientHello` frames containing Post-Quantum KEM extension `0x11ec`) cannot be executed by client-side browser JavaScript.
-- **Remediation in Web UI**: The web application allows users to either test code snippets statically or connect to a locally running PQCanary REST API daemon (`http://localhost:8080`) when active network probing or host inspection is required.
+The web application (`web/`) compiles with SolidStart (`vinxi build`) into static assets in `web/.output/public` (and can also be served directly by `pqcanary serve` via `PQCANARY_WEB_DIR`):
 
-### B. Microsoft Z3 Process Execution
-The native concolic execution engine (`core/src/scanner/concolic/z3_bridge.rs`) manages an interactive IPC pipe via `std::process::Command::new("z3")`.
-- **Impact**: In a browser environment, OS process execution does not exist.
-- **Remediation in Web UI**: The WebAssembly bridge evaluates syntactic and algebraic constraints directly in-memory, generates valid SMT-LIB2 constraint models that can be exported, and provides deterministic safety classifications.
-
-### C. Host Filesystem & Hardware Security Module Boundaries
-The browser cannot access arbitrary local directories or system shared libraries:
-- **Impact**: Dynamic interrogations of `/usr/lib/libsofthsm2.so`, `/etc/krb5.conf`, and `/sys/kernel/debug/tracing` (eBPF) are physically impossible in pure WebAssembly.
-- **Intended Use Case for Web**: Instant, zero-installation cryptographic code auditing, snippet verification, CBOM inspection, and educational demonstrations of post-quantum algorithm migration.
+1. **Zero Data Retention**: All WASM code analysis, CBOM generation, MTC verification, and dataflow checks execute strictly inside browser linear memory.
+2. **Isolation Headers**: Ships `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: credentialless`, and `Cross-Origin-Resource-Policy: same-origin` headers.
+3. **Desktop Upgrade Path**: The exact same SolidJS frontend compiles inside `web/src-tauri/` (`pqcanary-app`) with 35 native Rust IPC commands, unlocking full local TLS/SSH/downgrade/latency probing, constant-time benchmarking, Z3 concolic solving, and host audits without needing a separate daemon.
 
 ---
 
-## 3. Cloudflare Pages Deployment Architecture
+## 5. Operating System Compatibility: Void Linux & Musl
 
-The web application is packaged for high-performance deployment on Cloudflare Pages:
-
-1. **Static Edge Distribution**: Built using SolidStart with prerendering, the web application generates optimized static HTML, CSS, JavaScript, and WebAssembly chunks in `.output/public`.
-2. **Security Headers**: Served with strict `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` headers to permit high-resolution timers and `SharedArrayBuffer` for Web Workers.
-3. **Zero Data Retention**: The client-side scanner processes all submitted files locally inside the user's browser memory. No source code or cryptographic assets are ever transmitted to Cloudflare edge nodes or external servers.
-
----
-
-## 4. Operating System Compatibility: Void Linux & Musl
-
-### The Void Linux Architecture
-Void Linux features two distinct system C library flavors:
-1. **Void Linux (glibc)**: Standard GNU C library.
-2. **Void Linux (musl)**: Ultra-lightweight musl C library.
-
-### Compatibility Guarantees
-- **Pure Rust Networking**: The core network and HTTP engines use `rustls` (pure Rust) rather than dynamically linking against OpenSSL (`libssl.so`).
-- **POSIX Serial HAL**: The hardware abstraction layer uses POSIX standard `termios` APIs, eliminating hard dependencies on system `libudev`.
-- **Musl Static Builds**: For Void Linux musl and Alpine Linux, PQCanary provides pre-compiled `x86_64-unknown-linux-musl` static binaries. These binaries contain zero dynamic linker dependencies and run out of the box on any Linux distribution.
+- **Pure Rust TLS**: Core networking uses `rustls` (pure Rust) rather than dynamically linking OpenSSL (`libssl.so`).
+- **POSIX Serial HAL**: `serialport` is configured with `default-features = false` in `core/Cargo.toml`, avoiding a hard `libudev` dependency.
+- **Static Musl Binaries**: Pre-compiled `x86_64-unknown-linux-musl` static release binaries run with zero dynamic linker dependencies on Void Linux (musl/glibc), Alpine Linux, and scratch containers.
 

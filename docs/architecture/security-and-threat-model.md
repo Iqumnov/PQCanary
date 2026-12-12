@@ -64,7 +64,7 @@ PQCanary's active network probing and remote URL audit capabilities feature a mu
   - `metadata.google.internal` (GCP Metadata hostname)
 - **Flexible Representation Decoding**: Decodes decimal integers (`http://2852039166`), hexadecimals (`http://0xa9fea9fe`), and octal IP notations according to POSIX `inet_aton` rules before inspection.
 - **IPv4-Mapped IPv6 Unpacking**: Converts mapped IPv6 representations (e.g., `::ffff:169.254.169.254`) to their underlying IPv4 form.
-- **Strict Network Mode (`PQCANARY_STRICT_NETWORK=1`)**: When enabled, blocks all private IP ranges (RFC 1918 `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), loopback (`127.0.0.0/8`), shared address space (`100.64.0.0/10`), documentation blocks, and unique local IPv6 (`fc00::/7`).
+- **Strict Network Mode (`PQCANARY_STRICT_NETWORK`, enabled by default)**: Blocks all private IP ranges (RFC 1918 `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), loopback (`127.0.0.0/8`), shared address space (`100.64.0.0/10`), documentation blocks, and unique local IPv6 (`fc00::/7`) by default. Set `PQCANARY_STRICT_NETWORK=0` (or `false`) only if you intentionally need to probe internal LAN targets (cloud metadata IPs remain unconditionally blocked).
 - **DNS Rebinding Protection**: Resolves domain names prior to issuing HTTP requests. If any resolved IP belongs to a link-local or restricted subnet, the connection terminates.
 
 ### 3.3. Memory Protection and Key Scrubbing
@@ -84,12 +84,15 @@ By leveraging `ZeroizeOnDrop`, the memory buffer containing `raw_bytes` is overw
 
 ### 3.4. Timing Side-Channel Immunity
 
-Authentication bearer tokens processed by the daemon REST API are verified using constant-time comparisons via the `subtle` crate:
+Authentication bearer tokens processed by the daemon REST API are hashed with SHA-256 (normalizing all inputs to fixed 32-byte digests to eliminate length side-channels) and compared in constant time via the `subtle` crate:
 
 ```rust
+use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-let is_valid = token.as_bytes().ct_eq(expected_token.as_bytes()).into();
+let provided_hash = Sha256::digest(token.as_bytes());
+let expected_hash = Sha256::digest(expected_token.as_bytes());
+let is_valid: bool = provided_hash.as_slice().ct_eq(expected_hash.as_slice()).into();
 ```
 
 This prevents remote attackers from deducing API tokens character-by-character through execution timing discrepancies.

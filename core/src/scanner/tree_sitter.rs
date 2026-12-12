@@ -77,40 +77,20 @@ fn is_test_path(path: &Path) -> bool {
     {
         return true;
     }
-    if path.is_relative() {
-        path.components().any(|comp| {
-            let s = comp.as_os_str().to_string_lossy().to_ascii_lowercase();
-            matches!(s.as_str(), "test" | "tests" | "__tests__" | "spec" | "specs" | "fixtures" | "mocks")
-        })
-    } else {
-        path.parent()
-            .and_then(|p| p.file_name())
-            .map(|n| {
-                let s = n.to_string_lossy().to_ascii_lowercase();
-                matches!(s.as_str(), "test" | "tests" | "__tests__" | "spec" | "specs" | "fixtures" | "mocks")
-            })
-            .unwrap_or(false)
-    }
+    path.components().rev().skip(1).take(6).any(|comp| {
+        let s = comp.as_os_str().to_string_lossy().to_ascii_lowercase();
+        matches!(s.as_str(), "test" | "tests" | "__tests__" | "spec" | "specs" | "fixtures" | "mocks")
+    })
 }
 
 fn is_doc_path(path: &Path, ext: &str) -> bool {
     if matches!(ext, "md" | "txt" | "rst" | "adoc") {
         return true;
     }
-    if path.is_relative() {
-        path.components().any(|comp| {
-            let s = comp.as_os_str().to_string_lossy().to_ascii_lowercase();
-            matches!(s.as_str(), "doc" | "docs")
-        })
-    } else {
-        path.parent()
-            .and_then(|p| p.file_name())
-            .map(|n| {
-                let s = n.to_string_lossy().to_ascii_lowercase();
-                matches!(s.as_str(), "doc" | "docs")
-            })
-            .unwrap_or(false)
-    }
+    path.components().rev().skip(1).take(6).any(|comp| {
+        let s = comp.as_os_str().to_string_lossy().to_ascii_lowercase();
+        matches!(s.as_str(), "doc" | "docs")
+    })
 }
 
 /// The enterprise multi-layer AST and pattern scanning engine.
@@ -128,9 +108,31 @@ impl CoreAstEngine {
     }
 
     /// Recursively scans a list of files using Rayon for parallel execution.
-    /// Combines 95+ detection patterns, Tree-sitter AST validation, inline suppression,
-    /// and Shannon entropy secret extraction.
+    /// Combines 199 detection patterns, Tree-sitter AST validation with intra-file & cross-file
+    /// constant/variable propagation, inline suppression, and Shannon entropy secret extraction.
     pub fn scan_monorepo(&self, files: Vec<(&Path, &str)>) -> Vec<SecurityFinding> {
+        static CONST_BINDING_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let const_binding_re = CONST_BINDING_RE.get_or_init(|| {
+            regex::Regex::new(r#"(?m)^[ \t]*(?:(?:export|pub(?:\([^)]*\))?|private|public|protected|static|final|readonly|const|let|var|mut)\s+)*([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*[^=]+)?=\s*["'`]([^"'`\r\n]+)["'`]|^[ \t]*#define\s+([A-Za-z_][A-Za-z0-9_]*)\s+["']([^"'\r\n]+)["']"#).unwrap()
+        });
+
+        let mut global_const_map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        for (path, content) in &files {
+            let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+            if is_doc_path(path, &ext) {
+                continue;
+            }
+            for cap in const_binding_re.captures_iter(content) {
+                if let (Some(k), Some(v)) = (cap.get(1).or_else(|| cap.get(3)), cap.get(2).or_else(|| cap.get(4))) {
+                    let key = k.as_str();
+                    // Only index uppercase/exported-style constants globally to avoid cross-file local name collisions
+                    if key.chars().all(|c| c.is_ascii_uppercase() || c == '_' || c.is_ascii_digit()) && key.len() >= 3 {
+                        global_const_map.insert(key.to_string(), v.as_str().to_string());
+                    }
+                }
+            }
+        }
+
         files.into_par_iter()
             .flat_map(|(path, content)| {
                 let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
@@ -142,12 +144,22 @@ impl CoreAstEngine {
                     return vec![];
                 }
 
+                let mut local_const_map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+                for line in content.lines() {
+                    let t = line.trim();
+                    if let Some(cap) = const_binding_re.captures(t) {
+                        if let (Some(k), Some(v)) = (cap.get(1).or_else(|| cap.get(3)), cap.get(2).or_else(|| cap.get(4))) {
+                            local_const_map.insert(k.as_str().to_string(), v.as_str().to_string());
+                        }
+                    }
+                }
+
                 let lines: Vec<&str> = content.lines().collect();
                 let mut extracted = Vec::new();
                 let mut deduplication_set: HashSet<(u32, &'static str)> = HashSet::new();
                 let mut in_block_comment = false;
 
-                // ── 1. 193+ Pattern Catalog Line-by-Line Scanner ───────
+                // ── 1. 199-Rule Pattern Catalog Line-by-Line Scanner ───────
                 for (line_idx, line) in lines.iter().enumerate() {
                     let line_trim = line.trim();
                     if line_trim.is_empty() {
@@ -160,7 +172,9 @@ impl CoreAstEngine {
                         || line_trim.starts_with("//")
                         || line_trim.starts_with('#')
                         || line_trim.starts_with("/*")
-                        || line_trim.starts_with('*')
+                        || line_trim.starts_with("*/")
+                        || line_trim == "*"
+                        || line_trim.starts_with("* ")
                         || line_trim.starts_with("<!--");
                     if starts_block && !ends_block {
                         in_block_comment = true;
@@ -214,18 +228,66 @@ impl CoreAstEngine {
                         }
                     }
 
-                    // ── 2. Shannon High-Entropy Token Detection (Hardcoded Secrets) ─
+                    // ── 2. Shannon High-Entropy Token Detection (Hardcoded Secrets: Base64 + Hex) ─
                     if !is_comment {
-                        for word in line.split_whitespace() {
-                            let clean = word.trim_matches(|c: char| {
+                        let line_lower = line.to_ascii_lowercase();
+                        let has_secret_context = line_lower.contains("secret")
+                            || line_lower.contains("key")
+                            || line_lower.contains("token")
+                            || line_lower.contains("pass")
+                            || line_lower.contains("hmac")
+                            || line_lower.contains("priv")
+                            || line_lower.contains("seed")
+                            || line_lower.contains("api_")
+                            || line_lower.contains("auth");
+
+                        for raw_word in line.split_whitespace() {
+                            // Extract candidate token from quoted literal or assignment RHS, skipping code expressions
+                            let rhs = raw_word.split_once('=').map(|(_, v)| v).unwrap_or(raw_word);
+                            let clean = rhs.trim_matches(|c: char| {
                                 matches!(c, '"' | '\'' | '`' | '=' | ';' | ',' | '(' | ')' | '[' | ']' | '{' | '}' | ':')
                             });
+                            let looks_like_code_expr = clean.contains("::")
+                                || clean.contains("->")
+                                || clean.contains("=>")
+                                || clean.contains('(')
+                                || clean.contains(')')
+                                || clean.contains('!')
+                                || clean.contains('"')
+                                || clean.contains('\'');
+                            let has_digit = clean.bytes().any(|b| b.is_ascii_digit());
+                            let has_alpha = clean.bytes().any(|b| b.is_ascii_alphabetic());
+                            let has_upper = clean.bytes().any(|b| b.is_ascii_uppercase());
+                            let has_lower = clean.bytes().any(|b| b.is_ascii_lowercase());
+                            let valid_secret_charset = clean.bytes().all(|b| {
+                                b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'+' | b'/' | b'=' | b'.')
+                            });
+                            let slash_count = clean.bytes().filter(|&b| b == b'/').count();
+                            let looks_like_path = clean.starts_with('/')
+                                || clean.starts_with("./")
+                                || clean.starts_with("../")
+                                || clean.contains('\\')
+                                || clean.starts_with("http")
+                                || clean.starts_with("file:")
+                                || (slash_count > 0 && !(has_upper && has_lower && has_digit && slash_count <= 3 && !clean.contains('.')));
+
+                            let is_hex_secret = clean.len() >= 32
+                                && clean.len() <= 256
+                                && clean.bytes().all(|b| b.is_ascii_hexdigit())
+                                && has_digit
+                                && has_alpha
+                                && has_secret_context;
+
                             if clean.len() >= 24
-                                && !clean.contains('/') && !clean.contains('\\')
-                                && !clean.starts_with("http") && !clean.starts_with("file:")
+                                && !looks_like_code_expr
+                                && valid_secret_charset
+                                && has_digit
+                                && has_alpha
+                                && !looks_like_path
                             {
                                 let entropy = shannon_entropy(clean);
-                                if entropy > 4.65 {
+                                let threshold = if is_hex_secret { 3.55 } else { 4.65 };
+                                if entropy > threshold {
                                     if SuppressionEngine::is_suppressed(&lines, line_num, "SECRET-ENTROPY-001", "Secrets") {
                                         continue;
                                     }
@@ -285,6 +347,7 @@ impl CoreAstEngine {
                                       arguments: (arguments [
                                         (string (string_fragment) @algo_arg)
                                         (template_string) @algo_arg
+                                        (identifier) @algo_var
                                       ]?)
                                     )
                                     "#
@@ -296,7 +359,10 @@ impl CoreAstEngine {
                                         (attribute attribute: (identifier) @fn_name)
                                         (identifier) @fn_name
                                       ]
-                                      arguments: (argument_list (string)? @algo_arg)
+                                      arguments: (argument_list [
+                                        (string) @algo_arg
+                                        (identifier) @algo_var
+                                      ]?)
                                     )
                                     "#
                                 }
@@ -311,6 +377,7 @@ impl CoreAstEngine {
                                       arguments: (arguments [
                                         (string_literal) @algo_arg
                                         (raw_string_literal) @algo_arg
+                                        (identifier) @algo_var
                                       ]?)
                                     )
                                     "#
@@ -339,15 +406,19 @@ impl CoreAstEngine {
 
                                 static WEAK_FN_RE: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
                                 static WEAK_ALGO_RE: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
+                                static EXACT_WEAK_ALGO_RE: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
                                 static FACTORY_FN_RE: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
                                 let weak_fn_re = WEAK_FN_RE.get_or_init(|| {
-                                    regex::Regex::new(r"(?i)^(?:createcipher|createdecipher|md5|sha1|rc4|rc2|des_ecb_encrypt|des_cbc_encrypt|hmac_md5|hmac_sha1|new_md5|new_sha1)$").ok()
+                                    regex::Regex::new(r"(?i)^(?:createcipher|createdecipher|creatediffiehellman|createecdh|generatekeypair|generatekeypairsync|generate_private_key|md5|sha1|rc4|rc2|des_ecb_encrypt|des_cbc_encrypt|hmac_md5|hmac_sha1|new_md5|new_sha1|rsa_generate_key|rsa_generate_key_ex)$").ok()
                                 });
                                 let weak_algo_re = WEAK_ALGO_RE.get_or_init(|| {
-                                    regex::Regex::new(r"(?i)\b(?:md5|sha1|sha-1|des|3des|des-ede3|rc4|rc2|blowfish|ecb|aes-128-ecb|aes-128-cbc)\b").ok()
+                                    regex::Regex::new(r"(?i)\b(?:md5|sha1|sha-1|des|3des|des-ede3|rc4|rc2|blowfish|ecb|aes-128-ecb|aes-128-cbc|rsa|rsassa-pkcs1-v1_5|rsa-oaep|rsa-pss|ecdsa|ecdh|ed25519|x25519|secp256k1|prime256v1|dsa)\b").ok()
+                                });
+                                let exact_weak_algo_re = EXACT_WEAK_ALGO_RE.get_or_init(|| {
+                                    regex::Regex::new(r"(?i)^(?:md5|sha1|sha-1|des|3des|des-ede3|rc4|rc2|blowfish|aes-128-ecb|aes-128-cbc|rsa|ecdsa|ecdh|ed25519|x25519|dsa)$").ok()
                                 });
                                 let factory_fn_re = FACTORY_FN_RE.get_or_init(|| {
-                                    regex::Regex::new(r"(?i)^(?:createhash|createhmac|createcipheriv|createdecipheriv|getinstance|new|digest)$").ok()
+                                    regex::Regex::new(r"(?i)^(?:createhash|createhmac|createcipheriv|createdecipheriv|createsign|createverify|generatekey|importkey|getinstance|new|digest)$").ok()
                                 });
 
                                 for m in matches {
@@ -356,33 +427,63 @@ impl CoreAstEngine {
                                     let fn_name = fn_capture.and_then(|c| {
                                         content.get(c.node.start_byte()..c.node.end_byte())
                                     });
-                                    let algo_arg = m.captures.iter()
-                                        .find(|c| query.capture_names().get(c.index as usize).copied() == Some("algo_arg"))
-                                        .and_then(|c| {
-                                            content.get(c.node.start_byte()..c.node.end_byte())
-                                        });
+
+                                    // Collect argument captures sorted in source order so first-arg literal/var binding is accurate
+                                    let mut arg_captures: Vec<(usize, bool, &str)> = m.captures.iter()
+                                        .filter_map(|c| {
+                                            let cname = query.capture_names().get(c.index as usize).copied()?;
+                                            if cname == "algo_arg" || cname == "algo_var" {
+                                                let txt = content.get(c.node.start_byte()..c.node.end_byte())?;
+                                                Some((c.node.start_byte(), cname == "algo_arg", txt))
+                                            } else {
+                                                None
+                                            }
+                                        })
+                                        .collect();
+                                    arg_captures.sort_by_key(|(pos, _, _)| *pos);
 
                                     if let Some(fn_name) = fn_name {
-                                        let algo_clean = algo_arg
-                                            .map(|a| {
-                                                let s = a.trim();
-                                                let s = s.strip_prefix("br#").or_else(|| s.strip_prefix("rb#"))
-                                                    .or_else(|| s.strip_prefix("r#"))
-                                                    .unwrap_or(s);
-                                                let s = if (s.starts_with('b') || s.starts_with('r') || s.starts_with('u') || s.starts_with('f') || s.starts_with('B') || s.starts_with('R'))
-                                                    && s.get(1..2).is_some_and(|q| q == "\"" || q == "'")
-                                                {
-                                                    &s[1..]
+                                        fn strip_lit(a: &str) -> &str {
+                                            let s = a.trim();
+                                            let s = s.strip_prefix("br#").or_else(|| s.strip_prefix("rb#"))
+                                                .or_else(|| s.strip_prefix("r#"))
+                                                .unwrap_or(s);
+                                            let s = if (s.starts_with('b') || s.starts_with('r') || s.starts_with('u') || s.starts_with('f') || s.starts_with('B') || s.starts_with('R'))
+                                                && s.get(1..2).is_some_and(|q| q == "\"" || q == "'")
+                                            {
+                                                &s[1..]
+                                            } else {
+                                                s
+                                            };
+                                            s.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '#')).trim()
+                                        }
+                                        // Resolve first matching argument (literal or cross-file const identifier) in true source order
+                                        let resolved_args: Vec<&str> = arg_captures
+                                            .iter()
+                                            .filter_map(|(_, is_lit, raw)| {
+                                                if *is_lit {
+                                                    Some(strip_lit(raw))
                                                 } else {
-                                                    s
-                                                };
-                                                s.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '#')).trim()
+                                                    local_const_map.get(*raw).or_else(|| global_const_map.get(*raw)).map(String::as_str)
+                                                }
                                             })
+                                            .collect();
+                                        let algo_clean = resolved_args
+                                            .iter()
+                                            .copied()
+                                            .find(|a| weak_algo_re.as_ref().is_some_and(|re| re.is_match(a)))
+                                            .or_else(|| resolved_args.first().copied())
                                             .unwrap_or("");
                                         let is_weak_fn = weak_fn_re.as_ref().map(|re| re.is_match(fn_name)).unwrap_or(false);
+                                        let is_generic_factory = fn_name.eq_ignore_ascii_case("new") || fn_name.eq_ignore_ascii_case("digest");
+                                        let algo_matches = if is_generic_factory {
+                                            exact_weak_algo_re.as_ref().map(|re| re.is_match(algo_clean)).unwrap_or(false)
+                                        } else {
+                                            weak_algo_re.as_ref().map(|re| re.is_match(algo_clean)).unwrap_or(false)
+                                        };
                                         let is_factory_with_weak_algo = factory_fn_re.as_ref().map(|re| re.is_match(fn_name)).unwrap_or(false)
                                             && !algo_clean.is_empty()
-                                            && weak_algo_re.as_ref().map(|re| re.is_match(algo_clean)).unwrap_or(false);
+                                            && algo_matches;
                                         if is_weak_fn || is_factory_with_weak_algo {
                                             let anchor_node = match fn_capture.map(|c| c.node).or_else(|| m.captures.first().map(|c| c.node)) {
                                                 Some(n) => n,

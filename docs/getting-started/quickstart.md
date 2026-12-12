@@ -31,9 +31,9 @@ pqcanary scan /path/to/project
 
 ### Example Terminal Output
 ```
-INFO: PQCanary 0.1.1 starting multi-engine scan on: ./src
+INFO: PQCanary 0.1.2 starting multi-engine scan on: ./src
 INFO: Discovered 42 source files. Executing parallel AST analysis...
-WARNING: PQC-ASYM-001: Classical RSA Key Generation Detected
+WARNING: RSA-001: Classical RSA Key Generation Detected
   File: src/auth/token.ts:45
   Severity: HIGH | Risk: VULNERABLE
   Description: Use of RSA-2048 with classical factorization security. Vulnerable to Shor's algorithm on CRQC.
@@ -57,7 +57,7 @@ For integration into GitHub Code Scanning or Azure DevOps security tabs:
 pqcanary scan ./src --format sarif --output results.sarif
 ```
 
-### Exporting CycloneDX 1.6 CBOM
+### Exporting CycloneDX 1.7 CBOM
 To produce a Cryptographic Bill of Materials listing all cryptographic assets, Object Identifiers (OIDs), and NIST security levels:
 
 ```bash
@@ -92,10 +92,7 @@ pqcanary classify ML-KEM-768
 
 # Output:
 # Algorithm: ML-KEM-768
-# Status: POST-QUANTUM SAFE
-# Standard: NIST FIPS 203 Module-Lattice-Based Key-Encapsulation Mechanism
-# Security Level: NIST Category 3 (Equivalent to AES-192)
-# Grover Resistance: 192 bits classical / 128 bits quantum
+# Classification: POST-QUANTUM SAFE (NIST Level 3): Security reduces to NIST FIPS 203 (ML-KEM / Kyber) Module Learning With Errors (MLWE)
 ```
 
 ---

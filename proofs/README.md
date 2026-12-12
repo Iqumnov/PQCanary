@@ -9,6 +9,8 @@ Prerequisites: [Lean 4 & Lake](https://lean-lang.org/) (4.8.0 or newer).
 ```bash
 cd proofs
 lake build
-lake run verify_pqc
+lake exe verify_pqc
+# Or verify the standalone HoTT PQC proof module directly:
+lean HoTT_PQC.lean
 ```
 

@@ -17,21 +17,20 @@ spec:
 
 pqcanary_pqc_audit:
   stage: $[[ inputs.stage ]]
-  image: rust:1.80-slim-bookworm
+  image: rust:1.88-slim-bookworm
   before_script:
-    - apt-get update && apt-get install -y --no-install-recommends git curl build-essential
-    - cargo install --path ./cli --bin pqcanary || cargo build --release -p pqcanary-cli
-    - cp target/release/pqcanary /usr/local/bin/pqcanary || true
+    - apt-get update && apt-get install -y --no-install-recommends git curl build-essential pkg-config libssl-dev
+    - cargo build --release --locked --bin pqcanary
+    - install -m 755 target/release/pqcanary /usr/local/bin/pqcanary
   script:
     - echo "Running PQCanary cryptographic security scan..."
-    - pqcanary scan "$[[ inputs.scan_path ]]" --format json --output gl-sast-report.json --fail-on "$[[ inputs.fail_on ]]"
-    - pqcanary cbom "$[[ inputs.scan_path ]]" --format json --output cyclonedx-cbom-1.6.json
+    - pqcanary scan "$[[ inputs.scan_path ]]" --format sarif --output pqcanary-results.sarif --fail-on "$[[ inputs.fail_on ]]"
+    - pqcanary cbom "$[[ inputs.scan_path ]]" --format json --output cyclonedx-cbom-1.7.json
   artifacts:
-    reports:
-      sast: gl-sast-report.json
+    when: always
     paths:
-      - gl-sast-report.json
-      - cyclonedx-cbom-1.6.json
+      - pqcanary-results.sarif
+      - cyclonedx-cbom-1.7.json
     expire_in: 30 days
   rules:
     - if: $CI_COMMIT_BRANCH

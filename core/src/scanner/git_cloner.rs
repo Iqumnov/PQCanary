@@ -234,27 +234,67 @@ impl GitRepositoryFetcher {
             return Err("Target repository URL cannot start with '-' (flag injection rejected)".to_string());
         }
 
-        if clean_target.contains('\0') || clean_target.contains('\n') || clean_target.contains('\r') || clean_target.contains(' ') {
-            return Err("Target repository URL contains invalid whitespace or control characters.".to_string());
+        if clean_target.contains('\0')
+            || clean_target.contains('\n')
+            || clean_target.contains('\r')
+            || clean_target.contains(' ')
+            || clean_target.contains('\\')
+        {
+            return Err("Target repository URL contains invalid whitespace, backslash, or control characters.".to_string());
         }
         if clean_target.starts_with("ext::") || clean_target.starts_with("fd::") {
             return Err("Prohibited git protocol helper rejected.".to_string());
         }
 
-        // Validate network target for SSRF protection without blocking Tokio runtime threads
-        if let Err(e) = crate::api::validate_network_target_async(clean_target).await {
-            return Err(format!("Network target validation failed: {}", e));
+        // Strictly parse URL scheme & host with WHATWG Url::parse and fail-closed async DNS SSRF check
+        let allow_git_ssh = std::env::var("PQCANARY_ALLOW_GIT_SSH")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        let parsed_url = reqwest::Url::parse(clean_target).map_err(|_| {
+            "Target repository must be a valid https:// (or http://) URL (set PQCANARY_ALLOW_GIT_SSH=1 for SSH remotes)."
+                .to_string()
+        })?;
+        let scheme = parsed_url.scheme();
+        if scheme != "https" && scheme != "http" && !(allow_git_ssh && (scheme == "ssh" || scheme == "git")) {
+            return Err(format!(
+                "Unsupported Git URL scheme '{}' rejected (only https/http permitted by default).",
+                scheme
+            ));
         }
+        if !parsed_url.username().is_empty() || parsed_url.password().is_some() {
+            return Err("Embedded credentials in Git repository URLs are rejected.".to_string());
+        }
+        let host = parsed_url
+            .host_str()
+            .filter(|h| !h.is_empty())
+            .ok_or_else(|| "Git repository URL is missing a valid host.".to_string())?;
+        let port = parsed_url.port_or_known_default().unwrap_or(443);
+
+        // Fail-closed async SSRF resolution (rejects DNS failure, private/loopback/metadata IPs)
+        crate::api::resolve_validated_addrs(host, port)
+            .await
+            .map_err(|e| format!("Network target validation failed: {}", e))?;
 
         let guard = self.create_temp_folder("repo")?;
         let temp_path = guard.path.clone();
 
-        // Strategy 1: Non-blocking git clone via tokio::process::Command with explicit '--' argument boundary and 60s timeout
+        // Strategy 1: Hardened non-blocking git clone (redirects, hooks, fsmonitor, submodules, symlinks all disabled)
+        let allowed_protocols = if allow_git_ssh { "https:http:git:ssh" } else { "https:http" };
         let mut cmd = Command::new("git");
         cmd.kill_on_drop(true)
-            .env("GIT_ALLOW_PROTOCOL", "https:http:git:ssh")
-            .args(["-c", "protocol.ext.allow=never", "-c", "protocol.file.allow=never", "-c", "core.symlinks=false", "clone", "--depth", "1", "--single-branch", "--", clean_target,
-                    temp_path.to_str().unwrap_or(".")]);
+            .env("GIT_ALLOW_PROTOCOL", allowed_protocols)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args([
+                "-c", "http.followRedirects=false",
+                "-c", "protocol.ext.allow=never",
+                "-c", "protocol.file.allow=never",
+                "-c", "core.symlinks=false",
+                "-c", "core.fsmonitor=false",
+                "-c", "core.hooksPath=/dev/null",
+                "-c", "submodule.recurse=false",
+                "clone", "--depth", "1", "--single-branch", "--", clean_target,
+                temp_path.to_str().unwrap_or("."),
+            ]);
 
         let git_result = tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output()).await;
 
@@ -266,31 +306,54 @@ impl GitRepositoryFetcher {
             }
         }
 
-        // Strategy 2: GitHub zip archive download (main branch)
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(60))
-            .user_agent(concat!("PQCanary-Security-Scanner/", env!("CARGO_PKG_VERSION")))
-            .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                if attempt.previous().len() >= 5 {
-                    attempt.error("Too many redirects (max 5)")
-                } else if let Err(e) = crate::api::validate_network_target(attempt.url().as_str()) {
-                    attempt.error(e)
-                } else {
-                    attempt.follow()
-                }
-            }))
-            .build()
-            .map_err(|e| format!("HTTP client error: {}", e))?;
-
+        // Strategy 2: GitHub/GitLab/Bitbucket zip archive download with SSRF-pinned per-hop redirect verification
         let zip_urls: Vec<Option<String>> = vec![
             Self::get_github_zip_url(clean_target),
             Self::get_github_zip_url_master(clean_target),
         ];
 
         for zip_url_opt in zip_urls {
-            let Some(zip_url) = zip_url_opt else { continue };
-            let response = client.get(&zip_url).send().await;
-            if let Ok(mut resp) = response {
+            let Some(initial_zip_url) = zip_url_opt else { continue };
+            let mut current_url = initial_zip_url;
+            let mut resp_opt = None;
+
+            for _hop in 0..=5 {
+                if crate::api::validate_network_target_async(&current_url).await.is_err() {
+                    break;
+                }
+                let Ok(parsed) = reqwest::Url::parse(&current_url) else { break };
+                if parsed.scheme() != "https" && parsed.scheme() != "http" {
+                    break;
+                }
+                let Some(raw_host) = parsed.host_str() else { break };
+                let host = raw_host.trim_start_matches('[').trim_end_matches(']').to_string();
+                let port = parsed.port_or_known_default().unwrap_or(if parsed.scheme() == "https" { 443 } else { 80 });
+                let Ok(addrs) = crate::api::resolve_validated_addrs(&host, port).await else { break };
+
+                let Ok(client) = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(60))
+                    .user_agent(concat!("PQCanary-Security-Scanner/", env!("CARGO_PKG_VERSION")))
+                    .redirect(reqwest::redirect::Policy::none())
+                    .resolve_to_addrs(&host, &addrs)
+                    .build() else { break };
+
+                match client.get(&current_url).send().await {
+                    Ok(resp) if resp.status().is_redirection() => {
+                        let Some(loc) = resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()) else {
+                            break;
+                        };
+                        let Ok(next_url) = parsed.join(loc) else { break };
+                        current_url = next_url.to_string();
+                    }
+                    Ok(resp) => {
+                        resp_opt = Some(resp);
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
+
+            if let Some(mut resp) = resp_opt {
                 if resp.status().is_success() {
                     if let Some(cl) = resp.content_length() {
                         if cl > Self::MAX_ZIP_DOWNLOAD_BYTES {

@@ -38,9 +38,9 @@ pqcanary scan [PATH] [OPTIONS]
 - `-s, --severity <LEVEL>`: Minimum severity threshold: `CRITICAL`, `HIGH`, `MEDIUM`, `LOW`, `INFO`.
 - `-b, --baseline <FILE>`: Path to a baseline JSON or SARIF report for regression tracking.
 - `--fail-on-new`: Exit with code 1 only if newly introduced vulnerabilities are found compared to the baseline.
-- `--fail-on <SEVERITY>`: Exit condition: `critical`, `high`, `medium`, `low`, `new`, `findings`, or `none`.
+- `--fail-on <SEVERITY>`: Exit condition: `critical`, `high`, `medium`, `low`, `info`, `new`, `findings`, or `none`.
 - `--fail-on-findings`: Legacy CI gate: exit with code 1 if any vulnerability is detected.
-- `--ignore <RULES>`: Comma-separated rule IDs to skip (e.g., `PQC-ASYM-RSA-001,PQC-HASH-MD5-001`).
+- `--ignore <RULES>`: Comma-separated rule IDs to skip (e.g., `RSA-001,MD5-001`).
 - `--ignore-category <CATEGORIES>`: Comma-separated rule categories to skip (e.g., `Certificates,Dependency Manifests`).
 - `-c, --config <FILE>`: Path to configuration file (default: `.pqcanary.yaml` or `pqcanary.toml`).
 - `-p, --progress`: Display real-time streaming progress indicator.
@@ -85,16 +85,20 @@ pqcanary classify RSA-2048
 ---
 
 ### 2.5. `prove`
-Exports a formal mathematical proof in Lean 4 verifying algorithmic security properties.
+Exports a standalone zero-Mathlib, zero-`sorry`, zero-`axiom` Lean 4 formal proof (dispatching into KEM/Cipher `BijectiveSpec` + IND-CPA, PQ Digital Signature `SignatureSpec` + EUF-CMA, or constructive CNSA 2.0 non-compliance proofs for broken/quantum-vulnerable primitives).
 
 ```bash
-pqcanary prove <ALGORITHM> [--output <FILE>]
+pqcanary prove <ALGORITHM> [--output <FILE>] [--verify]
 ```
+
+**Options:**
+- `-o, --output <FILE>`: Save generated `.lean` module to disk.
+- `--verify`: Machine-check the generated proof live against the host Lean 4 compiler (`lean`).
 
 ---
 
-### 2.6. `thermo`
-Simulates thermodynamic heat dissipation against the Landauer limit ($k_B T \ln 2$) and evaluates thermal side-channel risks.
+### 2.6. `thermo` *(optional `experimental-models`)*
+Simulates thermodynamic heat dissipation against the Landauer limit ($k_B T \ln 2$) and evaluates thermal side-channel risks. Omitted when compiled with `--no-default-features`.
 
 ```bash
 pqcanary thermo [--gates <COUNT>] [--erased <COUNT>]
@@ -116,7 +120,7 @@ pqcanary sandbox
 ---
 
 ### 2.8. `cbom`
-Generates a CycloneDX 1.6 Cryptographic Bill of Materials (CBOM) specification.
+Generates a CycloneDX 1.7 Cryptographic Bill of Materials (CBOM) specification.
 
 ```bash
 pqcanary cbom <PATH> [-f <FORMAT>] [-o <FILE>]
@@ -129,7 +133,7 @@ pqcanary cbom <PATH> [-f <FORMAT>] [-o <FILE>]
 ---
 
 ### 2.9. `diff`
-Performs differential cryptographic regression analysis between two codebase snapshots, SARIF files, or CycloneDX 1.6 CBOM releases.
+Performs differential cryptographic regression analysis between two codebase snapshots, SARIF files, or CycloneDX 1.7 CBOM releases.
 
 ```bash
 pqcanary diff <BASE> <TARGET> [--fail-on-downgrade] [-f <FORMAT>] [-o <FILE>]
@@ -142,13 +146,18 @@ pqcanary diff <BASE> <TARGET> [--fail-on-downgrade] [-f <FORMAT>] [-o <FILE>]
 
 ---
 
-### 2.10. `qpu`
-Simulates Quantum Processing Unit states and generates OpenQASM circuits.
+### 2.10. `qpu` *(optional `experimental-models`)*
+Simulates Quantum Processing Unit states and generates OpenQASM 2.0 circuits. Omitted when compiled with `--no-default-features`.
 
 ```bash
-pqcanary qpu simulate --qubits <N> --target <BITSTRING>
+pqcanary qpu simulate --qubits <N> --target <BITSTRING> [--shots <N>]
 pqcanary qpu generate --qubits <N> --target <BITSTRING>
 ```
+
+**Options:**
+- `--qubits <N>`: Number of qubits (default: `4`).
+- `--target <BITSTRING>`: Target oracle bitstring (default: `1010`).
+- `--shots <N>`: Measurement shot count for `simulate` (default: `1024`).
 
 ---
 
@@ -165,11 +174,12 @@ pqcanary worker [--redis-url <URL>] [--worker-id <ID>]
 Starts the background REST API daemon and Prometheus metrics exporter.
 
 ```bash
-pqcanary serve [-p <PORT>]
+pqcanary serve [--host <HOST>] [-p <PORT>]
 ```
 
 **Options:**
-- `-p, --port <PORT>`: TCP port to bind (default: 8080).
+- `--host <HOST>`: Explicit IP address to bind (overrides `PQCANARY_BIND_ADDR`; defaults to `127.0.0.1` without auth or `0.0.0.0` when `PQCANARY_API_TOKEN` is set).
+- `-p, --port <PORT>`: TCP port to bind (default: `8080`).
 
 ---
 
@@ -210,7 +220,7 @@ pqcanary audit-host [-f <FORMAT>]
 ---
 
 ### 2.17. `rules`
-Lists, inspects, and filters the built-in catalog of 193+ cryptographic detection patterns.
+Lists, inspects, and filters the built-in catalog of 199 cryptographic detection patterns.
 
 ```bash
 pqcanary rules [-c <CATEGORY>] [-s <SEVERITY>] [-q <QUANTUM_RISK>] [-f <FORMAT>]
@@ -275,12 +285,12 @@ pqcanary mtu [ALGORITHM] [--mtu <BYTES>] [--ipv6] [-f <FORMAT>]
 - `ALGORITHM`: Target cryptographic algorithm (default: `ML-KEM-768`).
 - `-m, --mtu <BYTES>`: Network Path Maximum Transmission Unit in bytes (default: `1500`).
 - `--ipv6`: Use 40-byte IPv6 + 20-byte TCP (60B) headers instead of 40B IPv4+TCP headers.
-- `-f, --format <FORMAT>`: Output format (`text` or `json`).
+- `-f, --format <FORMAT>`: Output format (`text`, `json`, or `markdown`).
 
 ---
 
 ### 2.24. `agility`
-Evaluates the codebase against NIST SP 800-227 Cryptographic Agility guidelines, computing a 0 to 100 Agility Score (CAS) based on decoupled provider factories, config-driven cipher suites, and absence of hardcoded primitive invocations.
+Evaluates the codebase against NIST CSWP 39 Cryptographic Agility guidelines, computing a 0 to 100 Agility Score (CAS) based on decoupled provider factories, config-driven cipher suites, and absence of hardcoded primitive invocations.
 
 ```bash
 pqcanary agility [PATH] [-f <FORMAT>]
@@ -288,7 +298,7 @@ pqcanary agility [PATH] [-f <FORMAT>]
 
 **Options:**
 - `PATH`: Directory or source file path (default: `.`).
-- `-f, --format <FORMAT>`: Output format (`text` or `json`).
+- `-f, --format <FORMAT>`: Output format (`text`, `json`, or `markdown`).
 
 ---
 
@@ -365,10 +375,10 @@ pqcanary k8s-mesh [--platform <istio|traefik|nginx|gateway>] [--name <NAME>] [--
 ---
 
 ### 2.30. `hsm`
-Audits physical and cloud Hardware Security Modules (Thales Luna 7, Entrust nShield, AWS CloudHSM, YubiKey 5) via PKCS#11 v3.0 and OASIS KMIP for NIST FIPS 203/204 mechanism support (`CKM_ML_KEM_KEY_GEN`, `CKM_ML_DSA_KEY_GEN`).
+Audits physical and cloud Hardware Security Modules (Thales Luna 7, Entrust nShield, AWS CloudHSM, YubiKey 5) via PKCS#11 v3.2 and OASIS KMIP for NIST FIPS 203/204/205 mechanism support (`CKM_ML_KEM_KEY_PAIR_GEN`, `CKM_ML_DSA_KEY_PAIR_GEN`).
 
 ```bash
-pqcanary hsm [--provider <luna|nshield|cloudhsm|yubikey|kmip>] [--label <LABEL>] [--firmware <VER>] [--keys <N>] [--ml-kem] [--ml-dsa] [-f <FORMAT>]
+pqcanary hsm [--provider <luna|nshield|cloudhsm|yubikey|kmip|pkcs11>] [--label <LABEL>] [--firmware <VER>] [--keys <N>] [--ml-kem] [--ml-dsa] [-f <FORMAT>]
 ```
 
 **Options:**
@@ -397,12 +407,13 @@ pqcanary runtime-shim [--mode <audit|enforce>] [--log-path <PATH>] [--force-hybr
 Continuous DevSecOps webhook engine that ingests Git push events, runs concolic SMT and AST analysis, synthesizes NIST PQC unified diff patches, attaches machine-checked Lean 4 formal proofs, and outputs RFC 8259 Pull Request payloads for GitHub/GitLab.
 
 ```bash
-pqcanary autonomous-pr [PATH] [--repo <ORG/REPO>] [--branch <BRANCH>] [--commit <SHA>] [-f <FORMAT>]
+pqcanary autonomous-pr [PATH] [--repo <ORG/REPO>] [--branch <BRANCH>] [--commit <SHA>] [--author <AUTHOR>] [-f <FORMAT>]
 ```
 
 **Options:**
 - `--repo <REPO>`: Repository identifier.
 - `--branch <BRANCH>`: Default target branch (default: `main`).
+- `--author <AUTHOR>`: Commit/PR author attribution (default: `CI/CD`).
 - `-f, --format <FORMAT>`: Output format (`markdown` or `json`).
 
 ---
@@ -416,13 +427,13 @@ pqcanary oscal [PATH] [--project <NAME>] [-f <FORMAT>] [-o <FILE>]
 
 **Options:**
 - `--project <NAME>`: Target system identifier.
-- `-f, --format <FORMAT>`: Output format (`markdown`, `json` conforming to OSCAL 1.0.4, or `text`).
+- `-f, --format <FORMAT>`: Output format (`markdown` or `json` conforming to OSCAL 1.1.2).
 - `-o, --output <FILE>`: Output destination file.
 
 ---
 
 ### 2.34. `downgrade`
-Actively simulates Man-in-the-Middle (MitM) adversary and middlebox tamper attacks against TLS 1.3 handshakes. Validates that servers enforce CNSA 2.0 fail-closed semantics when post-quantum extensions (`0x11ec`) are stripped or key shares corrupted.
+Actively probes TLS 1.3 endpoints against Man-in-the-Middle (MitM) and middlebox downgrade attacks (with an optional offline policy matrix). Validates that servers enforce CNSA 2.0 fail-closed semantics when post-quantum extensions (`0x11ec`) are stripped or key shares corrupted.
 
 ```bash
 pqcanary downgrade <TARGET:PORT> [--offline] [--strict] [-f <FORMAT>]
@@ -431,7 +442,7 @@ pqcanary downgrade <TARGET:PORT> [--offline] [--strict] [-f <FORMAT>]
 **Options:**
 - `<TARGET:PORT>`: Target remote hostname and port (e.g. `gateway.corp.internal:443`).
 - `--offline`: Run offline policy matrix simulation instead of probing over TCP.
-- `--strict`: Assert strict CNSA 2.0 fail-closed policy evaluation in offline simulation mode.
+- `--strict`: Enforce strict CNSA 2.0 fail-closed gate (exits with code 1 on any vulnerable or non-resilient vector in **both** live and offline modes).
 - `-f, --format <FORMAT>`: Output format (`markdown` or `json`).
 
 ---
@@ -452,7 +463,7 @@ pqcanary acvp [<LIBRARY>] [-a, --algo <ALG>] [-v, --vector-file <PATH>] [-f <FOR
 ---
 
 ### 2.36. `composite-cert`
-Evaluates and validates hybrid & dual-key composite certificate chains against RFC 9758 dual-signature specifications and ITU-T X.509 v3 catalyst extensions (`altSignatureAlgorithm`, `altSignatureValue`).
+Evaluates and validates hybrid & dual-key composite certificate chains against IETF RFC 10073 / RFC 10082 dual-signature specifications and ITU-T X.509 v3 catalyst extensions (`altSignatureAlgorithm`, `altSignatureValue`).
 
 ```bash
 pqcanary composite-cert <PATH> [-f <FORMAT>]
@@ -473,36 +484,37 @@ pqcanary otel [PATH] [-s <NAME>] [-e <URL>] [-o <FILE>]
 
 **Options:**
 - `[PATH]`: Target codebase path to scan for cryptographic telemetry generation.
-- `-s, --service <NAME>`: OpenTelemetry service name (default: `pqcanary-scanner-agent`).
+- `-s, --service <NAME>`: OpenTelemetry service name (default: `crypto-service`).
 - `-e, --endpoint <URL>`: OpenTelemetry OTLP/HTTP collector endpoint (default: `http://localhost:4318/v1/logs`).
 - `-o, --output <FILE>`: Destination output file path.
 
 ---
 
 ### 2.38. `constant-time`
-Empirical microarchitectural side-channel analyzer executing Dudect Welch's two-sample t-test ($|t| > 4.5$ threshold) across fixed-vs-random input classes to detect cache-timing vulnerabilities and KyberSlash decapsulation timing leakage.
+Empirical microarchitectural side-channel analyzer executing Dudect Welch's two-sample t-test ($|t| > 4.5$ threshold) across fixed-vs-random input classes on live pure-Rust FIPS 203/204 primitives or user-supplied hardware/benchmark timing trace files.
 
 ```bash
-pqcanary constant-time [ROUTINE] [--samples <N>] [-f <FORMAT>]
+pqcanary constant-time [ROUTINE] [--samples <N>] [--samples-file <FILE>] [-f <FORMAT>]
 ```
 
 **Options:**
-- `ROUTINE`: Target cryptographic inner routine (default: `mlkem768_decaps_inner`).
-- `--samples <N>`: Trace sample execution count (default: `10000`).
-- `-f, --format <FORMAT>`: Output format (`markdown`, `json`, or `text`).
+- `ROUTINE`: Target cryptographic inner routine (default: `"ML-KEM-768: NTT Polynomial Multiplication"`; also benchmarks `mlkem768_ntt`, `mlkem768_decaps_inner`, `mldsa65_bounds_check`).
+- `--samples <N>`: Live timing sample count (default: `10000`).
+- `--samples-file <FILE>`: Optional external timing trace file (`class,ns` CSV/TSV or JSON `{ "class0": [...], "class1": [...] }` / `{ "fixed": [...], "random": [...] }`).
+- `-f, --format <FORMAT>`: Output format (`markdown` [default] or `json`).
 
 ---
 
 ### 2.39. `cbom-attest`
-Wraps CycloneDX 1.6 Cryptographic Bills of Materials in Dead Simple Signing Envelopes (DSSE) and in-toto SLSA Provenance v1.0 predicates. Computes cryptographic SHA-256 and SHA-512 artifact digests and generates Sigstore Cosign verification commands.
+Wraps CycloneDX 1.7 Cryptographic Bills of Materials in unsigned Dead Simple Signing Envelope (DSSE) templates and in-toto SLSA Provenance v1.0 predicates. Computes cryptographic SHA-256 and SHA-512 artifact digests and generates Sigstore Cosign signing/verification commands.
 
 ```bash
 pqcanary cbom-attest <CBOM_PATH> [--project <NAME>] [--signer <EMAIL>] [-o <FILE>]
 ```
 
 **Options:**
-- `<CBOM_PATH>`: Path to input CycloneDX 1.6 CBOM JSON file.
-- `--project <NAME>`: Project or artifact name (default: `pqcanary-inspected-project`).
+- `<CBOM_PATH>`: Path to input CycloneDX 1.7 CBOM JSON file.
+- `--project <NAME>`: Project or artifact name (default: `enterprise-service`).
 - `--signer <EMAIL>`: Fulcio identity or signer email (default: `security@example.com`).
 - `-o, --output <FILE>`: Destination output file path.
 
@@ -613,7 +625,7 @@ pqcanary datalake <CBOM_PATH> [--repo <NAME>] [-f <FORMAT>]
 ```
 
 **Options:**
-- `<CBOM_PATH>`: Path to input CycloneDX 1.6 CBOM JSON file.
+- `<CBOM_PATH>`: Path to input CycloneDX 1.7 CBOM JSON file.
 - `--repo <NAME>`: Repository identifier (default: `enterprise-repo`).
 - `-f, --format <FORMAT>`: Output format (`markdown` [default], `json`, `postgres`, `clickhouse`, or `inserts`).
 
@@ -665,10 +677,10 @@ pqcanary dynamic-symbols <TARGET_PATH> [-f <FORMAT>] [--hook-output <FILE>]
 ---
 
 ### 2.51. `acme-pqc` (alias `acme-enroll`)
-Synthesizes automated PKI enrollment workflows conforming to ACME (RFC 8555) and EST (RFC 7030) with NIST FIPS 204 ML-DSA-65 / ML-DSA-87 and composite dual-key certificates (RFC 9758). Generates Kubernetes `cert-manager` CRDs and HashiCorp Vault role policies.
+Synthesizes automated PKI enrollment workflows conforming to ACME (RFC 8555 / ARI RFC 9773) and EST (RFC 7030) with NIST FIPS 204 ML-DSA-65 / ML-DSA-87 and composite dual-key certificates (RFC 10073). Supports live SSRF-validated HTTPS ACME directory/ARI probing, real OpenSSL 3.5+ ML-DSA PKCS#10 CSR generation, Kubernetes `cert-manager` CRDs, and HashiCorp Vault role policies.
 
 ```bash
-pqcanary acme-pqc <DOMAIN> [--algo <ALGO>] [--directory <URL>] [--challenge <TYPE>] [-f <FORMAT>] [-o <FILE>]
+pqcanary acme-pqc <DOMAIN> [--algo <ALGO>] [--directory <URL>] [--challenge <TYPE>] [--live-directory] [--real-csr] [--key-out <FILE>] [-f <FORMAT>] [-o <FILE>]
 ```
 
 **Options:**
@@ -676,21 +688,27 @@ pqcanary acme-pqc <DOMAIN> [--algo <ALGO>] [--directory <URL>] [--challenge <TYP
 - `-a, --algo <ALGO>`: Post-quantum algorithm (`ML-DSA-65` [default] or `ML-DSA-87`).
 - `--directory <URL>`: ACME directory endpoint URL (default: `https://acme.enterprise.internal/directory`).
 - `-c, --challenge <TYPE>`: Challenge verification type (`dns-01` [default], `http-01`, or `tls-alpn-01`).
-- `-f, --format <FORMAT>`: Output format (`markdown` [default], `json`, `k8s`, or `vault`).
-- `-o, --output <FILE>`: Destination file path for the generated manifest.
+- `--live-directory`: Execute live SSRF-validated HTTPS ACME RFC 8555 + RFC 9773 ARI directory & `HEAD newNonce` probe.
+- `--real-csr`: Generate and cryptographically self-verify a real NIST FIPS 204 ML-DSA PKCS#10 CSR via OpenSSL 3.5+.
+- `--key-out <FILE>`: Optional file path to persist the generated ML-DSA private key (`0600` permissions) when using `--real-csr`.
+- `-f, --format <FORMAT>`: Output format (`markdown` [default], `json`, `k8s`, `vault`, or `csr`).
+- `-o, --output <FILE>`: Destination file path for the generated manifest or CSR.
 
 ---
 
 ### 2.52. `qrng-eval` (alias `entropy-test`)
-Evaluates physical noise source entropy samples conforming to NIST SP 800-90B Section 6 statistical estimators (Most Common Value, Collision Test, Markov Matrix, Universal Compression). Validates whether min-entropy $H_\infty \ge 0.999$ to safely seed NIST FIPS 203 ML-KEM lattice key generation.
+Evaluates physical noise source entropy samples (or live OS CSPRNG / hardware TRNG device reads) conforming to NIST SP 800-90B Section 5.1 & Section 6 statistical estimators (IID Permutation, Most Common Value, Collision Test, Markov Matrix, Universal Compression). Validates whether min-entropy $H_\infty \ge 0.95$ bits/bit (with 8-bit byte-occupancy verification) to safely seed NIST FIPS 203 ML-KEM lattice key generation.
 
 ```bash
-pqcanary qrng-eval <SOURCE> <SAMPLE_FILE> [-f <FORMAT>]
+pqcanary qrng-eval <SOURCE> [SAMPLE_FILE] [--live-os] [--device <PATH>] [--bytes <N>] [-f <FORMAT>]
 ```
 
 **Options:**
 - `<SOURCE>`: Descriptive noise source identifier or hardware descriptor name.
-- `<SAMPLE_FILE>`: Path to raw binary entropy sample file.
+- `[SAMPLE_FILE]`: Optional path to raw binary entropy sample file (omit when using `--live-os` or `--device`).
+- `--live-os`: Sample live OS CSPRNG bytes via `getrandom` syscall.
+- `--device <PATH>`: Sample live entropy bytes directly from a hardware device (e.g. `/dev/hwrng`).
+- `--bytes <N>`: Byte count to read when using `--live-os` or `--device` (default: `4096`).
 - `-f, --format <FORMAT>`: Output format (`markdown` [default] or `json`).
 
 ---
@@ -704,22 +722,60 @@ pqcanary cmvp-attest <MODULE_QUERY> [--firmware <VERSION>] [-f <FORMAT>]
 
 **Options:**
 - `<MODULE_QUERY>`: CMVP certificate number or hardware module name substring.
-- `--firmware <VERSION>`: Queried firmware version string (default: `7.8.1`).
+- `--firmware <VERSION>`: Optional queried firmware version string (default: `""`).
 - `-f, --format <FORMAT>`: Output format (`markdown` [default] or `json`).
 
 ---
 
 ### 2.54. `kmip-wire` (alias `kmip-test`)
-Encodes and decodes OASIS KMIP 2.1 / 3.0 binary TTLV (Tag-Type-Length-Value) wire protocol frames for enterprise key management with post-quantum attributes (FIPS 203 ML-KEM, FIPS 204 ML-DSA).
+Encodes, transmits over live TCP/TLS, and decodes OASIS KMIP 2.1 / 3.0 binary TTLV (Tag-Type-Length-Value) wire protocol frames for enterprise key management with post-quantum attributes (FIPS 203 ML-KEM, FIPS 204 ML-DSA).
 
 ```bash
-pqcanary kmip-wire [--algo <ALGO>] [--length <BITS>] [-f <FORMAT>]
+pqcanary kmip-wire [--algo <ALGO>] [--length <BITS>] [--endpoint <HOST:PORT>] [--plaintext] [-f <FORMAT>]
 ```
 
 **Options:**
 - `-a, --algo <ALGO>`: Post-quantum algorithm (`ML-KEM` [default] or `ML-DSA`).
 - `-l, --length <BITS>`: Cryptographic key length in bits (default: `768`).
+- `--endpoint <HOST:PORT>`: Optional live KMIP server endpoint for real TTLV exchange (default port `5696`).
+- `--plaintext`: Use raw unencrypted TCP instead of TLS 1.3 when transmitting to `--endpoint` (only for isolated lab/test KMIP servers).
 - `-f, --format <FORMAT>`: Output format (`markdown` [default] or `json`).
+
+---
+
+### 2.55. `dataflow` (alias `taint`)
+Runs the 8-language (`Rust`, `TypeScript`, `JavaScript`, `Python`, `Go`, `Java`, `C`, `C++`) cross-file interprocedural cryptographic dataflow & taint engine across a repository with guard/sanitizer sensitivity.
+
+```bash
+pqcanary dataflow [PATH] [-f <text|json|markdown>]
+```
+
+---
+
+### 2.56. `telemetry-ingest` (alias `telemetry`)
+Ingests empirical runtime cryptographic JSONL traces produced by `agents/native-preload/libpqcanary_preload.so`, `agents/jvm-agent/pqcanary-agent.jar` (JCA + JDK 21 JFR), `agents/windows-agent/pqcanary_win_agent.dll` (CNG/CryptoAPI/Schannel), or `agents/ebpf-tls/pqcanary_ebpf_tls.o`, computing live PQC readiness, QRAMM score, and optional CycloneDX 1.7 CBOM output.
+
+```bash
+pqcanary telemetry-ingest <TRACE_JSONL> [--cbom <OUT.JSON>] [-f <text|json>]
+```
+
+---
+
+### 2.57. `mtc-verify` (alias `verify-mtc`)
+Cryptographically verifies an IETF PLANTS Merkle Tree Certificate (MTC) RFC 6962 SHA-256 inclusion proof (including Landmark UTC validity windows) or append-only Landmark consistency proof.
+
+```bash
+pqcanary mtc-verify <PROOF.JSON> [--consistency] [-f <text|json>]
+```
+
+---
+
+### 2.58. `ir-scan` (alias `bytecode`)
+Analyzes compiler-resolved LLVM IR (`.ll` emitted by `clang -S -emit-llvm -g` or `rustc --emit=llvm-ir -g`) and compiled JVM bytecode (`.class`, `.jar`, `.war`), mapping verified sinks back to original source file/line numbers with OASIS SARIF 2.1.0 `codeFlows`.
+
+```bash
+pqcanary ir-scan <PATH> [-f <text|json|sarif>]
+```
 
 ---
 
@@ -728,7 +784,18 @@ pqcanary kmip-wire [--algo <ALGO>] [--length <BITS>] [-f <FORMAT>]
 | Variable | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `PQCANARY_SCAN_ROOT` | Path | Unset | Restricts all filesystem scans to paths within this canonical root directory. |
-| `PQCANARY_STRICT_NETWORK` | Boolean | `0` | When set to `1` or `true`, blocks network probing to RFC 1918 private subnets and localhost. |
-| `PQCANARY_API_TOKEN` | String | Unset | Configures a required Bearer token for authenticating REST API requests. |
-| `PQCANARY_CONFIG` | Path | Unset | Explicitly sets the configuration file path. |
-| `RUST_LOG` | String | `info` | Controls logging verbosity (`error`, `warn`, `info`, `debug`, `trace`). |
+| `PQCANARY_STRICT_NETWORK` | Boolean | `1` (enabled) | SSRF defense blocks private/loopback/link-local/metadata IPs by default; set to `0` or `false` only to allow RFC 1918/loopback probes (cloud metadata IPs remain unconditionally blocked). |
+| `PQCANARY_API_TOKEN` | String | Unset | Configures a global admin Bearer token for authenticating REST API requests (SHA-256 constant-time comparison). |
+| `PQCANARY_TENANT_TOKENS` | String | Unset | Comma-separated per-tenant RBAC tokens (`tenantA:tokA,tenantB:tokB`) paired with `X-PQCanary-Tenant`. |
+| `PQCANARY_FLEET_STATE_DIR` | Path | Unset | Directory for durable multi-tenant PQMesh fleet state persistence across daemon restarts. |
+| `PQCANARY_BIND_ADDR` | IP | `127.0.0.1` (`0.0.0.0` if token set) | Listen address for `pqcanary serve` (overridden by `--host`). |
+| `PQCANARY_ALLOWED_ORIGINS` | CSV | Localhost only | Comma-separated CORS allowlist origins for `pqcanary serve`. |
+| `PQCANARY_WEB_DIR` | Path | Unset | Directory containing built SolidStart Web UI static assets served by `pqcanary serve`. |
+| `PQCANARY_API_URL` | URL | `http://127.0.0.1:8080` | Head-node PQMesh URL used by `pqcanary mesh` and `--sync`. |
+| `PQCANARY_WEBHOOK_URL` | URL | Unset | SSRF-validated HTTPS webhook URL for forwarding PQMesh events from `pqcanary serve`. |
+| `PQCANARY_ALLOW_GIT_SSH` | Boolean | `0` | Must be set to `1` to allow `ssh://` remote Git cloning (only `https://`/`http://` allowed by default). |
+| `PQCANARY_ALLOW_LIVE_PKCS11_DLOPEN` | Boolean | `0` | Must be set to `1` (plus allowlisted system library directory) to invoke live `pkcs11-tool --module` instead of safe static ELF/PE inspection. |
+| `PQCANARY_TEMP_DIR` | Path | System temp | Override scratch directory for cloned Git repositories and temporary files. |
+| `PQCANARY_TRACE_FILE` | Path | Unset | JSONL telemetry log path for `agents/native-preload`, `agents/jvm-agent`, and `agents/windows-agent`. |
+| `PQCANARY_ENFORCE_GROUPS` | String | Unset | Optional OpenSSL TLS 1.3 group list override (e.g. `X25519MLKEM768:X25519`) for `libpqcanary_preload.so`. |
+| `PQCANARY_JVM_ENFORCE_GROUPS` | String | Unset | Optional `jdk.tls.namedGroups` override for `pqcanary-agent.jar`. |

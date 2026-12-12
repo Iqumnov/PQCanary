@@ -14,7 +14,7 @@ cd "${ROOT_DIR}"
 echo ""
 echo "[1/5] Building Native CLI & MCP Server..."
 cargo build --release --bin pqcanary --bin pqcanary-mcp
-echo "[✓] Binaries generated at target/release/pqcanary and target/release/pqcanary-mcp"
+echo "[OK] Binaries generated at target/release/pqcanary and target/release/pqcanary-mcp"
 
 echo ""
 echo "[2/5] Building WebAssembly & Browser Bundles..."
@@ -25,7 +25,7 @@ echo "[3/5] Building SolidStart Web UI Frontend..."
 cd "${ROOT_DIR}/web"
 pnpm run build
 cd "${ROOT_DIR}"
-echo "[✓] Web distribution generated at web/.output/public"
+echo "[OK] Web distribution generated at web/.output/public"
 
 echo ""
 echo "[4/5] Building Tauri Desktop Linux Packages (.deb / .AppImage)..."

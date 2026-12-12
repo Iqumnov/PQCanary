@@ -1,27 +1,56 @@
-// Import the Wasm initialization function and the exposed WasmScanner struct.
-// Note: This path assumes `wasm-pack build --target web` has been executed in the `core` directory.
+// Import the compiled Rust WebAssembly initialization function and WasmScanner exports.
 import init, { WasmScanner } from "../../../core/pkg/pqcanary_core.js";
 
-/// The WebWorker ensures that the intense multi-threaded Rust AST scanning
-/// does not block the Solid.js UI main thread, keeping the dashboard flawlessly at 60FPS.
-self.onmessage = async (event: MessageEvent<string>) => {
-  const targetDir = event.data;
+export type WorkerScanRequest =
+  | string
+  | { type: "scan_source"; source: string; fileName?: string }
+  | { type: "scan_files"; files: { path: string; content: string }[] };
 
-  try {
-    // Initialize the WebAssembly module payload
+let wasmInitialized = false;
+
+async function ensureWasmReady(): Promise<void> {
+  if (!wasmInitialized) {
     await init();
-    
-    // Instantiate the Rust Wasm engine with the target directory
-    const scanner = new WasmScanner(targetDir);
-    
-    // Execute the physical AST parsing and serialize the results
-    const resultJson = scanner.execute_scan();
-    
-    // Parse the JSON payload back into strictly typed TypeScript objects
-    const results = JSON.parse(resultJson);
-    
-    // Stream the results back to the Solid.js UI layer
-    self.postMessage({ status: "success", data: results });
+    wasmInitialized = true;
+  }
+}
+
+/// WebWorker running the compiled Rust WASM 199-rule scanner off the UI main thread
+/// so large multi-file browser audits stay responsive without blocking rendering.
+self.onmessage = async (event: MessageEvent<WorkerScanRequest>) => {
+  try {
+    await ensureWasmReady();
+
+    const payload = event.data;
+    if (typeof payload === "string") {
+      const resultJson = WasmScanner.scan_source(payload, "snippet.txt");
+      self.postMessage({ status: "success", data: JSON.parse(resultJson) });
+      return;
+    }
+
+    if (payload && payload.type === "scan_source") {
+      const resultJson = WasmScanner.scan_source(
+        payload.source || "",
+        payload.fileName || "snippet.txt"
+      );
+      self.postMessage({ status: "success", data: JSON.parse(resultJson) });
+      return;
+    }
+
+    if (payload && payload.type === "scan_files" && Array.isArray(payload.files)) {
+      const aggregated: unknown[] = [];
+      for (const file of payload.files) {
+        const resultJson = WasmScanner.scan_source(file.content || "", file.path || "unknown");
+        const parsed = JSON.parse(resultJson);
+        if (Array.isArray(parsed)) {
+          aggregated.push(...parsed);
+        }
+      }
+      self.postMessage({ status: "success", data: aggregated });
+      return;
+    }
+
+    self.postMessage({ status: "error", error: "Unsupported scan worker message payload." });
   } catch (error) {
     self.postMessage({ status: "error", error: String(error) });
   }

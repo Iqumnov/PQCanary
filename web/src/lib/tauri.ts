@@ -35,7 +35,7 @@ type WasmScannerApi = Record<string, ((...args: any[]) => string) | undefined>;
 let cachedWasmScanner: WasmScannerApi | undefined;
 let wasmInitPromise: Promise<WasmScannerApi | undefined> | null = null;
 
-async function ensureWasmScannerLoaded(): Promise<WasmScannerApi | undefined> {
+export async function ensureWasmScannerLoaded(): Promise<WasmScannerApi | undefined> {
   if (typeof window === 'undefined') return undefined;
   if (cachedWasmScanner) return cachedWasmScanner;
   if ((globalThis as any).__PQCANARY_WASM__?.WasmScanner) {
@@ -55,7 +55,9 @@ async function ensureWasmScannerLoaded(): Promise<WasmScannerApi | undefined> {
           cachedWasmScanner = scanner;
         }
         return scanner;
-      } catch {
+      } catch (err) {
+        console.warn('[PQCanary] WebAssembly engine init failed; will retry on next request:', err);
+        wasmInitPromise = null;
         return undefined;
       }
     })();
@@ -246,7 +248,7 @@ export async function scanFilesClientSideAsync(
     const lines = file.content.split(/\r?\n/);
     for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
       const line = lines[lineIdx];
-      if (!line || line.length > 64000) continue;
+      if (!line || line.length > 8192) continue;
 
       for (let rIdx = 0; rIdx < compiledRules.length; rIdx++) {
         const { rule, regex } = compiledRules[rIdx];
@@ -295,7 +297,7 @@ export function scanFilesClientSide(files: FileEntry[]): ComprehensiveFinding[] 
     const lines = file.content.split(/\r?\n/);
     for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
       const line = lines[lineIdx];
-      if (!line || line.length > 64000) continue;
+      if (!line || line.length > 8192) continue;
 
       for (const { rule, regex } of compiledRules) {
         regex.lastIndex = 0;
@@ -370,7 +372,40 @@ export async function scanFileEntries(
     console.warn('Backend REST /scan/files unreachable, falling back to client-side pattern engine:', err);
   }
 
-  // Graceful client-side scan fallback using 193+ built-in NIST rules (event-loop safe)
+  // Primary client-side execution: compiled Rust WebAssembly 199-rule engine (with inline suppressions & fingerprints)
+  const wasmScanner = await ensureWasmScannerLoaded();
+  if (wasmScanner && typeof wasmScanner.scan_source === 'function') {
+    const wasmFindings: ComprehensiveFinding[] = [];
+    const maxFiles = Math.min(fileEntries.length, 5000);
+    for (let i = 0; i < maxFiles; i++) {
+      const file = fileEntries[i];
+      if (onProgress) {
+        const fileName = file.path.split(/[\\/]/).pop() || file.path;
+        onProgress({
+          phase: 'scanning',
+          current: i + 1,
+          total: maxFiles,
+          currentFile: file.path,
+          message: `WASM Analyzing ${i + 1} of ${maxFiles}: ${fileName}`
+        });
+      }
+      try {
+        const resJson = wasmScanner.scan_source(file.content || '', file.path);
+        const parsed = JSON.parse(resJson);
+        if (Array.isArray(parsed)) {
+          wasmFindings.push(...parsed);
+        }
+      } catch {
+        // Skip malformed file entry
+      }
+      if ((i + 1) % 8 === 0) {
+        await yieldToMain();
+      }
+    }
+    return wasmFindings;
+  }
+
+  // Fallback client-side scan using 199 built-in NIST rules when WASM is unavailable
   return await scanFilesClientSideAsync(fileEntries, onProgress);
 }
 
@@ -850,17 +885,17 @@ export async function runMemorySandbox(): Promise<string> {
     });
     if (resp.ok) {
       const data = await resp.json();
-      return data.report ?? 'Memory sandbox report unavailable.';
+      if (data.report) return data.report;
     }
   } catch {}
+  const wasm = await ensureWasmScannerLoaded();
+  if (wasm?.run_memory_sandbox) {
+    try {
+      return wasm.run_memory_sandbox();
+    } catch {}
+  }
 
-  return `Wasm Linear Memory Safety Engine:
-─────────────────────────────────────────
-Page Segment Allocation:  64 KiB Isolated Bounds
-Linear Heap Invariants:   Enforced via Wasm Page Guard
-Buffer Overflow Checks:   PASS (0 out-of-bounds writes)
-Use-After-Free Checks:    PASS (Deterministic pointer lifetime)
-Type Sandboxing Posture:  SECURE — Isolated execution perimeter holds.`;
+  return 'Linear Memory Sandbox unavailable: local API daemon is offline and WebAssembly engine failed to initialize.';
 }
 
 /** Cognitive security Halstead metrics */
@@ -982,24 +1017,20 @@ Verdict: ${status}
 ${data.verdict}`;
     }
   } catch {}
+  const wasm = await ensureWasmScannerLoaded();
+  if (wasm?.classify_algorithm) {
+    try {
+      const data = JSON.parse(wasm.classify_algorithm(algorithm));
+      const isSafe = Boolean(data.is_post_quantum_safe ?? data.is_safe);
+      const status = isSafe ? 'POST-QUANTUM SAFE' : 'QUANTUM VULNERABLE';
+      return `Algorithm: ${data.algorithm || algorithm}\nVerdict: ${status}\n\n${data.verdict ?? data.message ?? ''}`;
+    } catch {}
+  }
 
-  const trimmedAlgo = algorithm.trim();
-  const isSafe = /^(ML[-_]?KEM(?:[-_]?\d+)?|Kyber\d*|Dilithium\d*|ML[-_]?DSA(?:[-_]?\d+)?|Sphincs\+?|SLH[-_]?DSA|Falcon|FN[-_]?DSA|AES[-_]?256|ChaCha20|SHA[-_]?256|SHA[-_]?384|SHA[-_]?512|SHA3|SHAKE)/i.test(trimmedAlgo);
-  const isPartial = /^(AES[-_]?128|AES[-_]?192)/i.test(trimmedAlgo);
-  const status = isSafe ? 'POST-QUANTUM SAFE' : isPartial ? 'PARTIAL (GROVER REDUCED)' : 'QUANTUM VULNERABLE';
-  const verdict = isSafe
-    ? `Complies with NIST FIPS 203/204/205 post-quantum standards or possesses 128+ bit post-Grover symmetric security margin.`
-    : isPartial
-      ? `Classical symmetric cipher with <256-bit key: Grover's algorithm reduces effective strength below 128 bits (64–96 bit PQ security).`
-      : `Vulnerable to polynomial-time Shor's algorithm or collision attacks on Cryptographically Relevant Quantum Computers (CRQC). Immediate migration required.`;
-
-  return `Algorithm: ${algorithm}
-Verdict: ${status}
-
-${verdict}`;
+  throw new Error(`Unable to classify '${algorithm}': local API daemon is offline and WebAssembly engine is not loaded.`);
 }
 
-/** Export Lean 4 proof */
+/** Export standalone zero-Mathlib, zero-sorry Lean 4 HoTT proof */
 export async function exportHottProof(algorithm: string): Promise<string> {
   if (isTauri()) {
     try {
@@ -1013,32 +1044,22 @@ export async function exportHottProof(algorithm: string): Promise<string> {
       body: JSON.stringify({ algorithm }),
     });
     if (resp.ok) {
+      const ct = resp.headers.get('content-type') || '';
+      if (ct.includes('application/json')) {
+        const data = await resp.json();
+        if (typeof data?.lean4_proof === 'string') return data.lean4_proof;
+      }
       return await resp.text();
     }
   } catch {}
+  const wasm = await ensureWasmScannerLoaded();
+  if (wasm?.export_hott_proof) {
+    try {
+      return wasm.export_hott_proof(algorithm);
+    } catch {}
+  }
 
-  const isSafe = /^(ML-KEM|Kyber|Dilithium|ML-DSA|Sphincs|SLH-DSA|Falcon|AES|ChaCha20|SHA3)/i.test(algorithm.trim());
-  const algoSanitized = algorithm.replace(/[^A-Za-z0-9_]/g, '_');
-  return `-- Lean 4 Formal Proof of Cryptographic Security
--- Verification Target: ${algorithm}
--- Engine: PQCanary Homotopy Type Theory (HoTT) Prover
-
-import Mathlib.Data.Real.Basic
-import Mathlib.Algebra.Ring.Basic
-
-namespace PQCanary.Security.${algoSanitized}
-
-/-- Security status proposition for ${algorithm} -/
-def IsPostQuantumSafe : Prop := ${isSafe ? 'True' : 'False'}
-
-/-- Formal theorem establishing post-quantum compliance -/
-theorem quantum_hardness_guarantee : IsPostQuantumSafe := by
-  ${isSafe ? 'trivial' : 'sorry -- Proof obligation fails: algorithm is broken by Shor\'s algorithm'}
-
-#check quantum_hardness_guarantee
-
-end PQCanary.Security.${algoSanitized}
-`;
+  throw new Error(`Unable to generate Lean 4 HoTT proof for '${algorithm}': local API daemon is offline and WebAssembly engine is not loaded.`);
 }
 
 /** Generate automated remediation patch */
@@ -1065,49 +1086,24 @@ export async function generatePatch(filePath: string, source: string): Promise<s
       return `${applied}${data.unified_diff || ''}`.trim() || "No remediation patch needed.";
     }
   } catch {}
-
-  // Client patch generator with strict word boundaries
-  let patched = source;
-  const rulesApplied: string[] = [];
-
-  const rsaPattern = /\b(?:RSA_PKCS1_v1_5|RSAKey|RSA(?:1024|2048))\b|\bRSA\.generate\(\d+\)|\bRSA\b/gi;
-  if (rsaPattern.test(patched)) {
-    patched = patched.replace(rsaPattern, 'ML_KEM_768');
-    rulesApplied.push('MIGRATE_RSA_TO_ML_KEM_768 (NIST FIPS 203)');
-  }
-  const md5CallPattern = /\b(?:crypto\.createHash\(['"]md5['"]\)|MD5\.Create\(\)|hashlib\.md5\(|['"]md5['"])/gi;
-  if (md5CallPattern.test(patched)) {
-    patched = patched.replace(/\bmd5\b/gi, 'sha3-256');
-    rulesApplied.push('MIGRATE_MD5_TO_SHA3_256 (NIST FIPS 202)');
-  }
-  const eccPattern = /\b(?:ECDSA|secp256k1|secp256r1|prime256v1)\b/gi;
-  if (eccPattern.test(patched)) {
-    patched = patched.replace(eccPattern, 'ML_DSA_65');
-    rulesApplied.push('MIGRATE_ECC_TO_ML_DSA_65 (NIST FIPS 204)');
+  const wasm = await ensureWasmScannerLoaded();
+  if (wasm?.generate_patch) {
+    try {
+      const data = JSON.parse(wasm.generate_patch(filePath, source));
+      if (!data.changed) {
+        return data.unified_diff || "No vulnerable patterns detected. Source is already compliant.";
+      }
+      const applied = Array.isArray(data.rules_applied) && data.rules_applied.length > 0
+        ? `Rules applied:\n${data.rules_applied.join('\n')}\n\nDiff:\n`
+        : '';
+      return `${applied}${data.unified_diff || ''}`.trim() || "No remediation patch needed.";
+    } catch {}
   }
 
-  if (rulesApplied.length === 0 || patched === source) {
-    return "No vulnerable patterns detected. Source is already compliant.";
-  }
-
-  const linesOrig = source.split('\n');
-  const linesNew = patched.split('\n');
-  let diff = `--- a/${filePath}\n+++ b/${filePath}\n@@ -1,${linesOrig.length} +1,${linesNew.length} @@\n`;
-  for (let i = 0; i < Math.max(linesOrig.length, linesNew.length); i++) {
-    const o = linesOrig[i];
-    const n = linesNew[i];
-    if (o === n) {
-      if (o !== undefined) diff += ` ${o}\n`;
-    } else {
-      if (o !== undefined) diff += `-${o}\n`;
-      if (n !== undefined) diff += `+${n}\n`;
-    }
-  }
-
-  return `Rules applied:\n${rulesApplied.join('\n')}\n\nDiff:\n${diff}`;
+  return "Automated patch synthesis unavailable: local API daemon is offline and WebAssembly engine is not loaded.";
 }
 
-/** Export CycloneDX 1.6 Cryptographic Bill of Materials (CBOM) */
+/** Export CycloneDX 1.7 Cryptographic Bill of Materials (CBOM) */
 export async function exportCbom(findings: ComprehensiveFinding[], target?: string): Promise<string> {
   if (isTauri()) {
     try {
@@ -1125,11 +1121,11 @@ export async function exportCbom(findings: ComprehensiveFinding[], target?: stri
       ? crypto.randomUUID()
       : '00000000-0000-4000-8000-' + Date.now().toString(16).padStart(12, '0').slice(-12);
 
-  // Client CycloneDX 1.6 CBOM generator operating over caller's exact findings
+  // Client CycloneDX 1.7 CBOM generator operating over caller's exact findings
   const cbom = {
-    $schema: 'http://cyclonedx.org/schema/bom-1.6.schema.json',
+    $schema: 'http://cyclonedx.org/schema/bom-1.7.schema.json',
     bomFormat: 'CycloneDX',
-    specVersion: '1.6',
+    specVersion: '1.7',
     serialNumber: `urn:uuid:${serialUuid}`,
     version: 1,
     metadata: {
@@ -1139,7 +1135,7 @@ export async function exportCbom(findings: ComprehensiveFinding[], target?: stri
           {
             type: 'application',
             name: 'PQCanary Enterprise Scanner',
-            version: '0.1.1',
+            version: '0.1.2',
             description: 'Post-Quantum Cryptographic Bill of Materials (CBOM) Engine'
           }
         ]
@@ -1147,7 +1143,7 @@ export async function exportCbom(findings: ComprehensiveFinding[], target?: stri
       component: {
         type: 'application',
         name: target || 'Workspace',
-        version: '0.1.1'
+        version: '0.1.2'
       }
     },
     components: findings.map((f, i) => ({
@@ -1189,7 +1185,7 @@ export async function exportSarif(findings: ComprehensiveFinding[], repository?:
         tool: {
           driver: {
             name: 'PQCanary',
-            version: '0.1.1',
+            version: '0.1.2',
             informationUri: 'https://github.com/Iqumnov/PQCanary',
             rules: Array.from(new Set(findings.map(f => f.rule_id || f.vulnerability_class))).map(ruleId => ({
               id: ruleId,
@@ -1234,7 +1230,7 @@ export interface RuleDefinition {
   tags: string[];
 }
 
-/** Fetch built-in cryptographic rule catalog (193+ patterns) with optional category, severity, and quantum_risk filtering */
+/** Fetch built-in cryptographic rule catalog (199 patterns) with optional category, severity, and quantum_risk filtering */
 export async function fetchRulesCatalog(category?: string, severity?: string, quantumRisk?: string, token?: string): Promise<RuleDefinition[]> {
   if (isTauri()) {
     try {
@@ -1263,7 +1259,7 @@ export async function fetchRulesCatalog(category?: string, severity?: string, qu
     }
   }
 
-  // Instant built-in client fallback (all 193 patterns)
+  // Instant built-in client fallback (all 199 patterns)
   return BUILTIN_RULES.filter(r => {
     if (category && category !== 'ALL' && !r.category.toLowerCase().includes(category.toLowerCase())) return false;
     if (severity && severity !== 'ALL' && r.severity.toUpperCase() !== severity.toUpperCase()) return false;
@@ -1289,9 +1285,11 @@ export interface PolicyEvaluationReport {
   compliance_rate_percent: number;
   status: 'PASSED' | 'WARNING' | 'FAILED' | string;
   violations: PolicyViolation[];
+  has_non_lattice_diversity?: boolean;
+  advisories?: string[];
 }
 
-/** Evaluate CycloneDX 1.6 CBOM against OPA / NIST SP 800-53 SC-13 & CNSA 2.0 policies */
+/** Evaluate CycloneDX 1.7 CBOM against OPA / NIST SP 800-53 SC-13 & CNSA 2.0 policies */
 export async function auditCbomPolicy(findings: ComprehensiveFinding[], target?: string): Promise<PolicyEvaluationReport> {
   if (isTauri()) {
     try {
@@ -1358,6 +1356,14 @@ export async function calculateQramm(findings: ComprehensiveFinding[]): Promise<
     } catch {
       // Fall through to client calculation over caller findings
     }
+  }
+
+  const wasm = await ensureWasmScannerLoaded();
+  if (wasm?.calculate_qramm) {
+    try {
+      const parsed = JSON.parse(wasm.calculate_qramm(JSON.stringify(findings)));
+      if (parsed && !parsed.error) return parsed;
+    } catch {}
   }
 
   // Client calculation matching core QrammEngine math
@@ -1493,7 +1499,7 @@ export async function auditHostCryptography(): Promise<HostCryptoAuditReport> {
     // Offline client fallback
   }
 
-  // High-fidelity browser client environment inspection
+  // Browser sandbox cannot inspect host OS libraries or root trust stores directly
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : 'Unknown Browser';
   const isWin = ua.includes('Windows');
   const isMac = ua.includes('Mac');
@@ -1502,17 +1508,15 @@ export async function auditHostCryptography(): Promise<HostCryptoAuditReport> {
   return {
     os_name: isWin ? 'Windows' : isMac ? 'macOS' : isLinux ? 'Linux' : 'Unknown OS',
     os_family: isWin ? 'windows' : isMac ? 'darwin' : 'unix',
-    arch: typeof navigator !== 'undefined' && (navigator as any).userAgentData?.architecture ? (navigator as any).userAgentData.architecture : 'x86_64',
+    arch: typeof navigator !== 'undefined' && (navigator as any).userAgentData?.architecture ? (navigator as any).userAgentData.architecture : 'unknown',
     openssl_detected: false,
     openssl_version: undefined,
     openssl_pqc_ready: false,
-    system_crypto_libraries: [
-      { name: isWin ? 'BCrypt / CNG (Windows Crypto API)' : isMac ? 'CommonCrypto / Security.framework' : 'libcrypto (OpenSSL)', path: isWin ? 'C:\\Windows\\System32\\bcrypt.dll' : isMac ? '/System/Library/Frameworks/Security.framework' : '/usr/lib/libcrypto.so', detected: isWin || isMac, details: 'Standard operating system cryptographic runtime' },
-    ],
-    trust_store_path: isWin ? 'Windows Cert Store (Cert:\\LocalMachine\\Root)' : isMac ? '/Library/Keychains/System.keychain' : '/etc/ssl/certs/ca-certificates.crt',
-    quantum_readiness_posture: 'UNKNOWN (API Daemon Offline)',
+    system_crypto_libraries: [],
+    trust_store_path: undefined,
+    quantum_readiness_posture: 'UNAVAILABLE (API Daemon Offline)',
     recommendations: [
-      'Start the PQCanary daemon (pqcanary serve) to perform deep automated inspection of host OpenSSL, CNG providers, and cryptographic libraries.',
+      'Start the PQCanary daemon (pqcanary serve) or run native CLI (pqcanary audit-host) to empirically inspect host OpenSSL, CNG providers, and system trust stores.',
     ],
   };
 }
@@ -1621,6 +1625,20 @@ export async function simulateQuantumCircuit(numQubits: number, targetState?: st
 
 // ─── Active Live Network TLS 1.3 & SSH Post-Quantum Probes ───────────────────
 
+export interface TlsCertificateSummary {
+  position: number;
+  subject: string;
+  issuer: string;
+  public_key_algorithm: string;
+  key_size_bits: number;
+  signature_algorithm: string;
+  signature_oid: string;
+  is_quantum_safe: boolean;
+  is_weak_signature: boolean;
+  is_expired: boolean;
+  expiration_str: string;
+}
+
 export interface TlsProbeResult {
   host: string;
   port: number;
@@ -1629,6 +1647,9 @@ export interface TlsProbeResult {
   selected_group: string;
   is_post_quantum_safe: boolean;
   is_hybrid: boolean;
+  trust_anchors_offered?: boolean;
+  certificate_chain?: TlsCertificateSummary[];
+  certificate_trust_verified?: boolean | null;
   rtt_ms: number;
 }
 
@@ -1674,6 +1695,10 @@ function normalizeSshProbeResult(raw: any): SshProbeResult {
       ? raw.is_hybrid
       : pqcAlgos.some((a) => /sntrup|mlkem|x25519|nistp/i.test(a)),
     post_quantum_algorithms: Array.from(new Set(pqcAlgos)),
+    host_key_algorithms: Array.isArray(raw?.host_key_algorithms) ? raw.host_key_algorithms : [],
+    pqc_host_keys_supported: Array.isArray(raw?.pqc_host_keys_supported) ? raw.pqc_host_keys_supported : [],
+    weak_host_keys_detected: Array.isArray(raw?.weak_host_keys_detected) ? raw.weak_host_keys_detected : [],
+    weak_ciphers_detected: Array.isArray(raw?.weak_ciphers_detected) ? raw.weak_ciphers_detected : [],
     rtt_ms: Number(raw?.rtt_ms || 0),
   };
 }
@@ -1716,6 +1741,10 @@ export interface SshProbeResult {
   is_post_quantum_safe: boolean;
   is_hybrid: boolean;
   post_quantum_algorithms: string[];
+  host_key_algorithms?: string[];
+  pqc_host_keys_supported?: string[];
+  weak_host_keys_detected?: string[];
+  weak_ciphers_detected?: string[];
   rtt_ms: number;
 }
 
@@ -1967,11 +1996,7 @@ export interface BinaryInspectionReport {
 /** Disassemble compiled native binary (.exe, .dll, ELF) and scan machine-code crypto constants */
 export async function scanBinaryFile(fileName: string, filePath?: string, base64Content?: string): Promise<BinaryInspectionReport> {
   if (isTauri()) {
-    try {
-      return await safeInvoke<BinaryInspectionReport>('scan_binary_file', { fileName, filePath, base64Content });
-    } catch {
-      // Fall through
-    }
+    return await safeInvoke<BinaryInspectionReport>('scan_binary_file', { fileName, filePath, base64Content });
   }
   try {
     const resp = await fetch(`${getApiBase()}/binary/scan`, {
@@ -1983,10 +2008,21 @@ export async function scanBinaryFile(fileName: string, filePath?: string, base64
       return await resp.json();
     }
   } catch {
-    // Daemon unreachable
+    // Daemon unreachable — try client-side WASM binary scanner when payload bytes were provided
+  }
+  if (base64Content) {
+    const wasm = await ensureWasmScannerLoaded();
+    if (wasm?.scan_binary_buffer) {
+      const raw = atob(base64Content.replace(/\s+/g, ''));
+      let hex = '';
+      for (let i = 0; i < raw.length; i++) {
+        hex += raw.charCodeAt(i).toString(16).padStart(2, '0');
+      }
+      return JSON.parse(wasm.scan_binary_buffer(fileName, hex));
+    }
   }
 
-  throw new Error(`Binary disassembly requires the PQCanary API daemon. Start 'pqcanary serve' on port 8080 to inspect compiled native binaries.`);
+  throw new Error(`Binary disassembly requires an uploaded binary payload (WASM) or the local PQCanary API daemon ('pqcanary serve').`);
 }
 
 // ─── Mosca Theorem HNDL Risk Advisor & Playbooks (IBM Quantum Safe Parity) ───
@@ -2055,7 +2091,14 @@ export async function evaluateHndlRisk(migrationYears?: number, shelfLifeYears?:
       return await resp.json();
     }
   } catch {
-    // Client fallback
+    // Try WASM before JS fallback
+  }
+  const wasm = await ensureWasmScannerLoaded();
+  if (wasm?.evaluate_hndl_risk) {
+    try {
+      const parsed = JSON.parse(wasm.evaluate_hndl_risk(x, y, z));
+      if (parsed && !parsed.error) return parsed;
+    } catch {}
   }
 
   const currentYear = 2026;
@@ -2268,38 +2311,21 @@ export async function fetchFleetMeshSummary(): Promise<FleetMeshSummaryInfo> {
 
   const now = Math.floor(Date.now() / 1000);
   return {
-    total_nodes_online: 1,
-    nodes_by_medium: {
-      "Web Dashboard": 1,
-    },
+    total_nodes_online: 0,
+    nodes_by_medium: {},
     total_fleet_findings: 0,
     critical_findings_count: 0,
-    fleet_health_score: 100.0,
-    active_nodes: [
-      {
-        node_id: "node-web-dashboard",
-        medium: "Web Dashboard",
-        label: "PQCanary Web Dashboard (Local Standalone)",
-        version: "0.1.1",
-        endpoint: "http://localhost:3000",
-        status: "Online",
-        registered_at_epoch: now,
-        last_heartbeat_epoch: now,
-        active_context: "Local Web Client",
-        findings_count: 0,
-        scans_count: 0,
-        patches_applied: 0,
-      }
-    ],
+    fleet_health_score: 0.0,
+    active_nodes: [],
     recent_events: [
       {
-        event_id: "evt-local-001",
+        event_id: "evt-mesh-offline",
         timestamp_epoch: now,
-        source_node_id: "node-web-dashboard",
+        source_node_id: "pqcanary-web-ui",
         source_medium: "Web Dashboard",
-        event_type: "LocalNodeStarted",
-        title: "Standalone Dashboard Session Started",
-        details: "Connect to the PQCanary API daemon ('pqcanary serve') to synchronize cross-fleet nodes.",
+        event_type: "MeshOffline",
+        title: "PQMesh Daemon Offline",
+        details: "Start 'pqcanary serve' on port 8080 to synchronize live cross-fleet nodes and telemetry.",
         severity: "INFO"
       }
     ]
@@ -2331,27 +2357,23 @@ export async function broadcastMeshEvent(
     }
   }
 
-  try {
-    const resp = await fetch(`${getApiBase()}/mesh/event`, {
-      method: 'POST',
-      headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        source_node_id: "node-web-dashboard",
-        source_medium: "web",
-        title,
-        details,
-        severity,
-      }),
-    });
-    if (resp.ok) {
-      const data = await resp.json();
-      if (data && data.event_id) return data;
-    }
-  } catch {
-    // Client fallback
+  const resp = await fetch(`${getApiBase()}/mesh/event`, {
+    method: 'POST',
+    headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      source_node_id: "node-web-dashboard",
+      source_medium: "web",
+      title,
+      details,
+      severity,
+    }),
+  });
+  if (resp.ok) {
+    const data = await resp.json();
+    if (data && data.event_id) return data;
+    return newEvt;
   }
-
-  return newEvt;
+  throw new Error(`PQMesh broadcast failed (HTTP ${resp.status}): start 'pqcanary serve' or launch the native Desktop app.`);
 }
 
 export interface KmsKeyAudit {
@@ -2410,7 +2432,14 @@ export async function auditCloudKms(content: string): Promise<CloudKmsReport> {
       return normalizeCloudKmsReport(await resp.json());
     }
   } catch {
-    // Client fallback below
+    // Try WASM before JS fallback
+  }
+  const wasm = await ensureWasmScannerLoaded();
+  if (wasm?.audit_cloud_kms) {
+    try {
+      const parsed = JSON.parse(wasm.audit_cloud_kms(content));
+      if (parsed && !parsed.error) return normalizeCloudKmsReport(parsed);
+    } catch {}
   }
 
   const keys: KmsKeyAudit[] = [];
@@ -2623,7 +2652,7 @@ export interface ReencryptPlaybook {
   execution_instructions: string[];
 }
 
-/** Diff two CycloneDX 1.6 CBOM documents */
+/** Diff two CycloneDX 1.7 CBOM documents */
 export async function diffCbom(baseJson: string, targetJson: string): Promise<CbomDriftReport> {
   if (isTauri()) {
     try {
@@ -2633,7 +2662,8 @@ export async function diffCbom(baseJson: string, targetJson: string): Promise<Cb
   const wasmFn = wasmModule.WasmScanner?.diff_cbom;
   if (wasmFn) {
     try {
-      return JSON.parse(wasmFn(baseJson, targetJson));
+      const parsed = JSON.parse(wasmFn(baseJson, targetJson));
+      if (parsed && !parsed.error) return parsed;
     } catch { }
   }
   try {
@@ -2814,7 +2844,7 @@ export async function analyzePqcMtu(algorithm: string, mtu: number = 1500, isIpv
   };
 }
 
-/** Audit source code for NIST SP 800-227 Cryptographic Agility */
+/** Audit source code for NIST CSWP 39 Cryptographic Agility */
 export function auditCryptoAgilityClient(source: string, fileName: string = 'snippet.ts'): AgilityReport {
   const wasmFn = wasmModule.WasmScanner?.audit_crypto_agility;
   if (wasmFn) {
@@ -2900,7 +2930,7 @@ export async function generateMigrationRoadmap(projectName: string, findings: Co
       { phase_number: 5, title: 'Quantum Resilient State', deadline_year: 2035, objective: 'Complete deprecation of legacy classical crypto fallbacks.', task_ids: [] },
     ],
     tasks: [
-      { task_id: 'TASK-001', title: 'Deploy Post-Quantum Root Certificate Authority', layer: 'RootPKI', priority: hasCert ? 'CRITICAL' : 'HIGH', target_assets: ['Root CA', 'Trust Stores'], recommended_pqc_target: 'ML-DSA-87 / Dual-Key Composite (RFC 9758)', regulatory_deadline: 'CNSA 2.0 (2025-2026)', estimated_duration_months: 6, depends_on: [], migration_steps: ['Generate offline ML-DSA-87 keypair in HSM.', 'Publish trust anchors.'] },
+      { task_id: 'TASK-001', title: 'Deploy Post-Quantum Root Certificate Authority', layer: 'RootPKI', priority: hasCert ? 'CRITICAL' : 'HIGH', target_assets: ['Root CA', 'Trust Stores'], recommended_pqc_target: 'ML-DSA-87 / Dual-Key Composite (RFC 10073 / RFC 10082)', regulatory_deadline: 'CNSA 2.0 (2025-2026)', estimated_duration_months: 6, depends_on: [], migration_steps: ['Generate offline ML-DSA-87 keypair in HSM.', 'Publish trust anchors.'] },
       { task_id: 'TASK-002', title: 'Migrate Code Signing Pipelines', layer: 'IntermediateCA', priority: 'HIGH', target_assets: ['CI/CD Signing Keys', 'Release Manifests'], recommended_pqc_target: 'SLH-DSA-128s (NIST FIPS 205)', regulatory_deadline: 'CNSA 2.0 (2025)', estimated_duration_months: 4, depends_on: ['TASK-001'], migration_steps: ['Upgrade sigstore/cosign to FIPS 205.', 'Sign releases with dual keys.'] },
       { task_id: 'TASK-003', title: 'Enable Post-Quantum TLS 1.3 on Edge Reverse Proxies', layer: 'EdgeIngress', priority: hasTls ? 'CRITICAL' : 'HIGH', target_assets: ['Envoy / NGINX Ingress', 'API Gateways'], recommended_pqc_target: 'X25519-MLKEM768 (Group 0x11ec)', regulatory_deadline: 'OMB M-23-02 (2027)', estimated_duration_months: 5, depends_on: ['TASK-001'], migration_steps: ['Enable X25519MLKEM768 in cipher suites.', 'Configure RFC 8879 cert compression.'] },
       { task_id: 'TASK-004', title: 'Upgrade Fleet SSH Bastions to Hybrid KEX', layer: 'EdgeIngress', priority: 'HIGH', target_assets: ['OpenSSH Bastions', 'DevOps Jump Hosts'], recommended_pqc_target: 'sntrup761x25519-sha512@openssh.com', regulatory_deadline: 'CNSA 2.0 (2030)', estimated_duration_months: 3, depends_on: [], migration_steps: ['Upgrade OpenSSH to 9.0+.', 'Enforce hybrid KEX in sshd_config.'] },
@@ -3119,7 +3149,8 @@ export interface CompositeCertDetails {
   components: CompositeKeyComponent[];
   has_dual_signature: boolean;
   has_catalyst_extension: boolean;
-  is_rfc9758_compliant: boolean;
+  is_rfc10073_compliant?: boolean;
+  is_rfc9758_compliant?: boolean;
   path_validation_status: string;
   validity_not_after: string;
 }
@@ -3186,21 +3217,10 @@ export function generateEbpfProbeClient(): string {
     try {
       return fn();
     } catch {
-      // fallback
+      // WASM call failed
     }
   }
-  return `// PQCanary Passive eBPF TLS 1.3 Key-Exchange Sniffer
-#include <linux/bpf.h>
-#include <linux/if_ether.h>
-#include <linux/ip.h>
-#include <linux/tcp.h>
-
-#define GROUP_X25519_MLKEM768 0x11ec
-SEC("classifier")
-int pqcanary_sniff_tls(struct __sk_buff *skb) {
-    // Zero-overhead kernel ringbuffer stream
-    return 0;
-}`;
+  return `/* PQCanary eBPF kernel probe generator requires the WASM engine or native CLI ('pqcanary ebpf --generate-probe').\n * For the production compilable Linux 5.8+ TC eBPF program, build: make -C agents/ebpf-tls */\n`;
 }
 
 /** Client helper: Generate Kubernetes Service Mesh & Ingress manifest */
@@ -3211,16 +3231,16 @@ export function generateK8sMeshRemediationClient(platform: string, name: string,
       const res = fn(platform, name, namespace, hybrid);
       return JSON.parse(res);
     } catch {
-      // fallback
+      // WASM call failed
     }
   }
   return {
     platform: platform.toUpperCase(),
-    manifest_yaml: `apiVersion: networking.istio.io/v1alpha3\nkind: EnvoyFilter\nmetadata:\n  name: ${name}\n  namespace: ${namespace}\nspec:\n  workloadSelector:\n    labels:\n      istio: ingressgateway\n  configPatches:\n    - applyTo: FILTER_CHAIN\n      patch:\n        operation: MERGE\n        value:\n          transport_socket:\n            typed_config:\n              common_tls_context:\n                tls_params:\n                  tls_minimum_protocol_version: TLSv1_3\n                  ecdh_curves:\n                    - ${hybrid}\n                    - X25519`,
-    summary: `Istio EnvoyFilter enforcing ${hybrid} post-quantum key exchange on ingress.`,
-    apply_command: `kubectl apply -f istio-pqc-filter.yaml -n ${namespace}`,
-    rollback_command: `kubectl delete envoyfilter ${name} -n ${namespace}`,
-    verification_probe_command: `pqcanary probe-tls <ingress-ip>:443`
+    manifest_yaml: '',
+    summary: 'Kubernetes manifest generator unavailable: WebAssembly engine not loaded (use native CLI `pqcanary k8s-mesh`).',
+    apply_command: '',
+    rollback_command: '',
+    verification_probe_command: 'pqcanary probe-tls <ingress-ip>:443'
   };
 }
 
@@ -3232,35 +3252,17 @@ export function auditHsmDeviceClient(provider: string, label: string, firmware: 
       const res = fn(provider, label, firmware, keys, ml_kem, ml_dsa);
       return JSON.parse(res);
     } catch {
-      // fallback
+      // WASM call failed
     }
   }
   return {
     hsm_provider: provider,
-    total_slots_scanned: 1,
-    overall_quantum_readiness: (ml_kem && ml_dsa && keys === 0) ? 'FIPS_203_COMPLIANT' : (ml_kem || ml_dsa) ? 'MIGRATION_REQUIRED' : 'HARDWARE_OBSOLETE',
-    hardware_upgrade_required: !ml_kem && !ml_dsa,
-    slots: [{
-      slot_id: 1,
-      token_label: label,
-      manufacturer: provider.includes('luna') ? 'Thales Group' : 'Hardware Provider',
-      model: 'HSM PCIe Cryptographic Token',
-      firmware_version: firmware,
-      fips_assurance_level: 'FIPS 140-3 Level 3',
-      total_keys_stored: keys,
-      quantum_vulnerable_keys: (ml_kem && ml_dsa) ? Math.floor(keys / 4) : keys,
-      ml_kem_capable: ml_kem,
-      ml_dsa_capable: ml_dsa,
-      supported_mechanisms: [
-        { mechanism_name: 'CKM_RSA_PKCS_KEY_PAIR_GEN', is_quantum_safe: false, standard_ref: 'Classical RSA' },
-        { mechanism_name: 'CKM_ML_KEM_KEY_GEN', is_quantum_safe: true, standard_ref: 'NIST FIPS 203' }
-      ],
-      recommendations: ml_kem ? ['Token supports FIPS 203 key encapsulation.'] : ['Upgrade token firmware to activate ML-KEM-768.']
-    }],
+    total_slots_scanned: 0,
+    overall_quantum_readiness: 'UNAVAILABLE_WASM_NOT_LOADED',
+    hardware_upgrade_required: false,
+    slots: [],
     migration_steps: [
-      '1. Verify physical HSM vendor firmware compatibility with OASIS PKCS#11 v3.2.',
-      '2. Establish Root CA hybrid dual-signing key ceremony (ML-DSA-87 + RSA-4096).',
-      '3. Re-wrap non-exportable hardware keys.'
+      'WebAssembly HSM auditor not loaded. Run `pqcanary hsm-audit` or `pqcanary pkcs11-interrogate <module.so>` natively.'
     ]
   };
 }
@@ -3273,27 +3275,22 @@ export function exportOscalComplianceClient(projectName: string, findings: Compr
       const res = fn(projectName, JSON.stringify(findings));
       return JSON.parse(res).report;
     } catch {
-      // fallback
+      // WASM call failed
     }
   }
-  const critCount = findings.filter(f => f.severity === 'CRITICAL').length;
   return {
     project_name: projectName,
-    generator: 'PQCanary Enterprise OSCAL Exporter v0.1.1',
-    schema_version: '1.0.4',
-    overall_audit_verdict: critCount === 0 ? 'PASSED' : 'CONDITIONAL_PASS',
-    total_controls_evaluated: 5,
-    compliant_controls_count: critCount === 0 ? 5 : 3,
-    assessed_controls: [
-      { control_id: 'SC-8', title: 'Transmission Confidentiality and Integrity', framework: 'NIST SP 800-53 Rev 5', status: critCount === 0 ? 'SATISFIED' : 'NON_COMPLIANT', related_findings_count: critCount, description: 'Protects transmission confidentiality with post-quantum hybrid key exchange.', remediation_guidance: 'Deploy TLS 1.3 with X25519MLKEM768 named groups.' },
-      { control_id: 'SC-12', title: 'Cryptographic Key Establishment and Management', framework: 'NIST SP 800-53 Rev 5', status: 'SATISFIED', related_findings_count: 0, description: 'Establishes cryptographic keys using approved post-quantum KEMs.', remediation_guidance: 'Adhere to NIST FIPS 203 (ML-KEM).' },
-      { control_id: 'DORA-Art-9', title: 'Protection and Prevention - Cryptographic Life Cycle', framework: 'EU DORA', status: critCount === 0 ? 'SATISFIED' : 'NON_COMPLIANT', related_findings_count: critCount, description: 'Continuous cryptographic inventory and quantum migration readiness.', remediation_guidance: 'Maintain automated CBOM generation.' }
-    ]
+    generator: 'PQCanary Enterprise OSCAL Exporter',
+    schema_version: '1.1.2',
+    overall_audit_verdict: 'UNAVAILABLE_WASM_NOT_LOADED',
+    total_controls_evaluated: 0,
+    compliant_controls_count: 0,
+    assessed_controls: []
   };
 }
 
 /** Client helper: Analyze eBPF TLS Handshake wire payload */
-export function analyzeEbpfHandshakeClient(payloadHex: string, src: string = '10.0.0.15:443', dst: string = '10.0.0.1:54321'): TlsHandshakeAnalysis {
+export function analyzeEbpfHandshakeClient(payloadHex: string, src: string = '0.0.0.0:0', dst: string = '0.0.0.0:0'): TlsHandshakeAnalysis {
   const fn = wasmModule.WasmScanner?.analyze_ebpf_handshake;
   if (fn) {
     try {
@@ -3301,35 +3298,17 @@ export function analyzeEbpfHandshakeClient(payloadHex: string, src: string = '10
       const parsed = JSON.parse(res);
       if (!parsed.error) return parsed;
     } catch {
-      // fallback
+      // WASM call failed
     }
   }
-  const isPqc = payloadHex.toLowerCase().includes('11ec');
   return {
-    direction: 'ServerHello',
-    sni_host: 'api.enterprise.internal',
-    offered_groups: isPqc ? [
-      { group_id: 0x11ec, name: 'X25519MLKEM768 (NIST FIPS 203 Hybrid)', is_post_quantum: true, is_hybrid: true, security_bits: 128 },
-      { group_id: 0x001d, name: 'X25519 (Classical RFC 8422)', is_post_quantum: false, is_hybrid: false, security_bits: 128 }
-    ] : [
-      { group_id: 0x001d, name: 'X25519 (Classical RFC 8422)', is_post_quantum: false, is_hybrid: false, security_bits: 128 }
-    ],
-    selected_group: isPqc ? {
-      group_id: 0x11ec,
-      name: 'X25519MLKEM768 (NIST FIPS 203 Hybrid)',
-      is_post_quantum: true,
-      is_hybrid: true,
-      security_bits: 128
-    } : {
-      group_id: 0x001d,
-      name: 'X25519 (Classical RFC 8422)',
-      is_post_quantum: false,
-      is_hybrid: false,
-      security_bits: 128
-    },
-    has_post_quantum_capability: isPqc,
-    is_quantum_safe: isPqc,
-    risk_summary: isPqc ? 'Negotiated quantum-safe X25519MLKEM768 key exchange on physical wire.' : 'Vulnerable classical X25519 key exchange on wire. Subject to Store Now, Decrypt Later.',
+    direction: 'Unknown',
+    sni_host: undefined,
+    offered_groups: [],
+    selected_group: undefined,
+    has_post_quantum_capability: false,
+    is_quantum_safe: false,
+    risk_summary: 'TLS wire-frame parser unavailable: WebAssembly engine not loaded (use native CLI `pqcanary ebpf --payload-hex <hex>`).',
     source_address: src,
     destination_address: dst
   };
@@ -3347,6 +3326,7 @@ export function generateRuntimeShimClient(mode: string, logPath: string, forceHy
     }
   }
   const isEnforce = mode.toLowerCase() === 'enforce';
+  const safeGroups = (forceHybrid || 'X25519MLKEM768:X25519').replace(/[^A-Za-z0-9:_-]/g, '');
   return {
     c_source: `/* PQCanary Dynamic Runtime Cryptographic Interceptor Shim (libpqcanary_shim.c) */
 #define _GNU_SOURCE
@@ -3364,7 +3344,7 @@ void *SSL_CTX_new(const void *meth) {
     }
     void *ctx = orig_SSL_CTX_new(meth);
     if (ctx && orig_SSL_CTX_set1_groups_list) {
-        ${isEnforce ? `orig_SSL_CTX_set1_groups_list(ctx, "${forceHybrid || 'X25519MLKEM768:X25519'}");` : '/* Audit mode */'}
+        ${isEnforce ? `orig_SSL_CTX_set1_groups_list(ctx, "${safeGroups}");` : '/* Audit mode */'}
     }
     return ctx;
 }`,
@@ -3429,7 +3409,89 @@ export function generateAutonomousPrClient(repoName: string, branch: string, com
   };
 }
 
-/** Client helper: Simulate active quantum downgrade attacks */
+/** Live TCP/TLS 1.3 post-quantum downgrade probe via native Tauri IPC or local API daemon (`POST /downgrade`).
+ *  Never fabricates a passing verdict when offline. */
+export async function probeDowngradeLive(target: string): Promise<DowngradeSimulationReport> {
+  if (isTauri()) {
+    try {
+      return await safeInvoke<DowngradeSimulationReport>('probe_downgrade_live', { target });
+    } catch {
+      // Fall through to REST API if Tauri IPC fails
+    }
+  }
+  try {
+    const resp = await fetch(`${getApiBase()}/downgrade`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ target, offline: false }),
+    });
+    if (resp.ok) {
+      return await resp.json();
+    }
+  } catch {
+    // Daemon unreachable
+  }
+  return {
+    target,
+    overall_quantum_downgrade_resilience: 'UNPROBED_DAEMON_OFFLINE',
+    total_vectors_tested: 0,
+    resilient_count: 0,
+    vulnerable_count: 0,
+    results: []
+  };
+}
+
+/** Live 3-suite TLS 1.3 handshake latency profiler via native Tauri IPC or local API daemon (`POST /pqc-latency`).
+ *  Returns null when offline rather than fabricating synthetic latency numbers. */
+export async function profilePqcLatencyLive(target: string, samples: number = 5): Promise<PqcLatencyProfileReport | null> {
+  if (isTauri()) {
+    try {
+      return await safeInvoke<PqcLatencyProfileReport>('profile_pqc_latency_live', { target, samples });
+    } catch {
+      // Fall through to REST API
+    }
+  }
+  try {
+    const resp = await fetch(`${getApiBase()}/pqc-latency`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ target, samples, offline: false }),
+    });
+    if (resp.ok) {
+      return await resp.json();
+    }
+  } catch {
+    // Daemon unreachable
+  }
+  return null;
+}
+
+/** Live native Dudect Welch's t-test via native Tauri IPC or local API daemon (`POST /constant-time`).
+ *  Never fabricates cycle counts when running offline in a browser sandbox. */
+export async function verifyConstantTimeLive(routine: string, samples: number = 500): Promise<ConstantTimeReport> {
+  if (isTauri()) {
+    try {
+      return await safeInvoke<ConstantTimeReport>('verify_constant_time_live', { routine, samples });
+    } catch {
+      // Fall through to REST API
+    }
+  }
+  try {
+    const resp = await fetch(`${getApiBase()}/constant-time`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ routine, samples }),
+    });
+    if (resp.ok) {
+      return await resp.json();
+    }
+  } catch {
+    // Daemon unreachable
+  }
+  return verifyConstantTimeExecutionClient(routine, samples);
+}
+
+/** Client helper: Offline policy-matrix model via WASM (only when explicitly invoked offline) */
 export function simulateQuantumDowngradeClient(target: string, strict: boolean = false): DowngradeSimulationReport {
   const fn = wasmModule.WasmScanner?.simulate_quantum_downgrade;
   if (fn) {
@@ -3437,43 +3499,16 @@ export function simulateQuantumDowngradeClient(target: string, strict: boolean =
       const res = fn(target, strict);
       return JSON.parse(res);
     } catch {
-      // fallback
+      // WASM call failed
     }
   }
-  const results: DowngradeProbeResult[] = [
-    {
-      attack_vector: 'PqcExtensionStripping',
-      target_address: target,
-      attempted_tamper: 'Stripped 0x11ec (X25519MLKEM768) from supported_groups',
-      server_response: strict
-        ? '[OFFLINE POLICY MATRIX] Strict mode models TLS Alert 40 (handshake_failure) on missing PQC groups; live socket probe requires CLI/API.'
-        : '[OFFLINE POLICY MATRIX] Permissive mode models classical fallback to X25519; live socket probe requires CLI/API.',
-      negotiated_group: strict ? undefined : 'X25519 (0x001d)',
-      verdict: strict ? 'ResilientFailClosed' : 'VulnerableSilentDowngrade',
-      cnsa_compliance: strict,
-      remediation_guidance: 'Enforce fail-closed policy when post-quantum hybrid groups are omitted and verify live endpoint with CLI/API.'
-    },
-    {
-      attack_vector: 'KeyShareTampering',
-      target_address: target,
-      attempted_tamper: 'Bit-flipped ML-KEM-768 ciphertext share in key_share extension',
-      server_response: strict
-        ? '[OFFLINE POLICY MATRIX] Strict mode expects TLS Alert 47 (illegal_parameter) for malformed key_share; live probe requires CLI/API.'
-        : '[OFFLINE POLICY MATRIX] Permissive/unprobed baseline: live server response not tested in browser sandbox.',
-      verdict: strict ? 'ResilientFailClosed' : 'VulnerableSilentDowngrade',
-      cnsa_compliance: strict,
-      remediation_guidance: 'Validate ML-KEM key_share length and encapsulation structure on live TLS handshakes via CLI/API.'
-    }
-  ];
-  const resilientCount = results.filter(r => r.verdict === 'ResilientFailClosed').length;
-  const vulnerableCount = results.length - resilientCount;
   return {
     target,
-    overall_quantum_downgrade_resilience: strict ? 'OFFLINE_STRICT_POLICY_MODELED_UNPROBED' : 'VULNERABLE_PERMISSIVE_POLICY_MODELED',
-    total_vectors_tested: results.length,
-    resilient_count: resilientCount,
-    vulnerable_count: vulnerableCount,
-    results
+    overall_quantum_downgrade_resilience: 'UNPROBED_WASM_OR_DAEMON_REQUIRED',
+    total_vectors_tested: 0,
+    resilient_count: 0,
+    vulnerable_count: 0,
+    results: []
   };
 }
 
@@ -3518,7 +3553,7 @@ export function verifyAcvpKatVectorsClient(library: string, algo: string = 'all'
   };
 }
 
-/** Client helper: Validate Hybrid & Dual-Key Composite Certificate (RFC 9758) */
+/** Client helper: Validate Hybrid & Dual-Key Composite Certificate (RFC 10073 / RFC 10082) */
 export function validateCompositeCertClient(targetName: string, rawPem: string): CompositeCertReport {
   const fn = wasmModule.WasmScanner?.validate_composite_certificate;
   if (fn) {
@@ -3536,7 +3571,7 @@ export function validateCompositeCertClient(targetName: string, rawPem: string):
       certificates_evaluated: 0,
       overall_composite_readiness: 'NO_VALID_PEM_CERTIFICATE_FOUND',
       certificates: [],
-      recommendations: ['Provide valid Base64 DER X.509 PEM certificate blocks for RFC 9758 composite validation.']
+      recommendations: ['Provide valid Base64 DER X.509 PEM certificate blocks for RFC 10073 / RFC 10082 composite validation.']
     };
   }
   const certificates: CompositeCertDetails[] = pemBlocks.map((m, idx) => {
@@ -3558,6 +3593,7 @@ export function validateCompositeCertClient(targetName: string, rawPem: string):
       components: [],
       has_dual_signature: false,
       has_catalyst_extension: false,
+      is_rfc10073_compliant: false,
       is_rfc9758_compliant: false,
       path_validation_status: validDerSeq ? 'UNVERIFIED_OFFLINE_REQUIRES_WASM_OR_NATIVE' : 'INVALID_PEM_DER_SYNTAX',
       validity_not_after: 'UNKNOWN_OFFLINE'
@@ -3592,7 +3628,7 @@ export function exportOtelCryptographyClient(findings: ComprehensiveFinding[], s
     collector_endpoint: endpoint,
     otlp_json: JSON.stringify({ service, records: findings.length }),
     records: findings.map((f, idx) => ({
-      timestamp_unix_nano: 1791565200000000000 + idx * 1000000000,
+      timestamp_unix_nano: Date.now() * 1_000_000 + idx * 1_000_000,
       service_name: service,
       operation: 'asymmetric_cryptography',
       algorithm: f.vulnerability_class,
@@ -3814,41 +3850,17 @@ export function auditHbsStateClient(targetName: string, content: string): HbsSta
       const res = wasmModule.WasmScanner.audit_hbs_state(targetName, content);
       return JSON.parse(res);
     } catch {
-      // fallback
+      // WASM call failed
     }
   }
-  const isTpm = content.toLowerCase().includes('tpm') || content.toLowerCase().includes('nvram');
-  const isCriu = content.toLowerCase().includes('criu') || content.toLowerCase().includes('checkpoint');
-  const used = 512;
-  const total = 1024;
   return {
     target_scope: targetName,
-    overall_hbs_safety_status: isCriu ? 'CATASTROPHIC_SNAPSHOT_FORK_RISK' : isTpm ? 'HARDWARE_GUARDED_COMPLIANT' : 'HIGH_SNAPSHOT_EXPOSURE',
-    keys_audited_count: 1,
-    catastrophic_hazards_count: isCriu ? 1 : 0,
-    keys: [
-      {
-        key_identifier: 'lms-root-ca-tree-0',
-        algorithm_type: 'RFC 8554 LMS_SHA256_M32_H10 / LMOTS_SHA256_N32_W4',
-        tree_height: 10,
-        total_leaf_signatures: total,
-        signatures_used: used,
-        signatures_remaining: total - used,
-        percent_exhausted: (used / total) * 100,
-        counter_storage: isTpm ? 'HardwareMonotonicTpmNvram' : 'VolatileMemoryEphemeral',
-        hazard_severity: isCriu ? 'CatastrophicStateReuse' : isTpm ? 'CompliantHardwareGuarded' : 'HighSnapshotExposure',
-        detected_hazards: isCriu
-          ? ['CRIU / VM live checkpointing detected. Forked hypervisor memory will duplicate OTS one-time signature counters!']
-          : ['Volatile counter in RAM without monotonic hardware binding (TPM 2.0 / HSM NVRAM).'],
-        remediation_steps: [
-          'Bind LMS leaf index to TPM2_NV_Increment monotonic counter hardware NVRAM index.',
-          'Disable VM snapshotting, live migration, and memory checkpointing on stateful signing hosts.'
-        ]
-      }
-    ],
+    overall_hbs_safety_status: 'UNAVAILABLE_WASM_NOT_LOADED',
+    keys_audited_count: 0,
+    catastrophic_hazards_count: 0,
+    keys: [],
     environment_audit_findings: [
-      'Linux Kernel: verified hugetlbfs memory page pinning.',
-      isCriu ? 'Warning: criu daemon active on host.' : 'Audit clear: CRIU checkpointing disabled.'
+      'WebAssembly HBS auditor not loaded. Run `pqcanary hbs-audit <file>` via native CLI for stateful LMS/XMSS verification.'
     ]
   };
 }
@@ -3884,40 +3896,18 @@ export function auditVpnConfigClient(filename: string, content: string): VpnAudi
       const res = wasmModule.WasmScanner.audit_vpn_config(filename, content);
       return JSON.parse(res);
     } catch {
-      // fallback
+      // WASM call failed
     }
   }
-  const isWg = filename.toLowerCase().includes('wg') || content.includes('[Interface]') || content.includes('[Peer]');
-  const hasPsk = content.includes('PresharedKey');
-  const hasRosenpass = content.toLowerCase().includes('rosenpass');
-  const isPqc = hasRosenpass || (hasPsk && content.includes('mlkem'));
   return {
     target_file: filename,
-    overall_vpn_readiness: isPqc ? 'POST_QUANTUM_READY' : hasPsk ? 'PARTIAL_PresharedKey_HYBRID' : 'CLASSICAL_VULNERABLE',
-    total_tunnels_audited: 1,
-    quantum_safe_tunnels_count: isPqc ? 1 : 0,
-    classical_vulnerable_count: isPqc ? 0 : 1,
-    tunnels: [
-      {
-        tunnel_identifier: isWg ? 'WireGuard [Peer: enterprise-core-gateway]' : 'strongSwan IPSec conn-site-to-site',
-        protocol: isWg ? 'WireGuard' : 'IpsecStrongswan',
-        key_exchange_mechanism: isPqc ? 'Rosenpass Classic McEliece + WireGuard Noise_IK' : hasPsk ? 'Curve25519 + Static PSK (RFC 8439)' : 'Curve25519 ECDH (X25519)',
-        is_post_quantum_safe: isPqc,
-        is_hybrid: hasPsk || isPqc,
-        rosenpass_daemon_active: hasRosenpass,
-        psk_configured: hasPsk,
-        detected_ciphers: ['ChaCha20-Poly1305', 'Blake2s'],
-        vulnerability_rating: isPqc ? 'SAFE' : hasPsk ? 'PARTIAL' : 'CRITICAL_HNDL_EXPOSURE',
-        remediation_guidance: isPqc
-          ? 'Tunnel configured with post-quantum key exchange mechanisms.'
-          : 'Deploy Rosenpass post-quantum daemon alongside WireGuard or inject 256-bit pre-shared key (PSK).'
-      }
-    ],
-    recommendations: isPqc ? [
-      'Maintain automated Rosenpass session re-keying interval (default: 120s).'
-    ] : [
-      'Deploy Rosenpass daemon (Classic McEliece / ML-KEM-768) alongside WireGuard interface.',
-      'Inject high-entropy 256-bit pre-shared key (PresharedKey) into [Peer] stanza.'
+    overall_vpn_readiness: 'UNAVAILABLE_WASM_NOT_LOADED',
+    total_tunnels_audited: 0,
+    quantum_safe_tunnels_count: 0,
+    classical_vulnerable_count: 0,
+    tunnels: [],
+    recommendations: [
+      'WebAssembly VPN configuration auditor not loaded. Run `pqcanary vpn-audit <config>` via native CLI.'
     ]
   };
 }
@@ -3952,46 +3942,19 @@ export function auditDbEnvelopeClient(filename: string, content: string): DbEnve
       const res = wasmModule.WasmScanner.audit_db_envelope(filename, content);
       return JSON.parse(res);
     } catch {
-      // fallback
+      // WASM call failed
     }
   }
-  const isPrisma = filename.includes('.prisma') || content.includes('@encrypted');
-  const isJpa = content.includes('@Convert') || content.includes('@Entity');
-  const orm = isPrisma ? 'Prisma ORM' : isJpa ? 'Spring Data JPA / Hibernate' : 'SQLAlchemy (Python)';
-  const cols: EncryptedColumnDefinition[] = [
-    {
-      table_or_collection: 'users',
-      column_or_field: 'tax_identifier_ssn',
-      orm_framework: orm,
-      dek_algorithm: 'AES-256-GCM (DEK)',
-      kek_wrap_algorithm: 'RSA-OAEP-2048 (KEK)',
-      is_quantum_safe: false,
-      encryption_type: 'Randomized AEAD (Zero Search Leakage)',
-      estimated_record_count: 500000
-    },
-    {
-      table_or_collection: 'accounts',
-      column_or_field: 'routing_transit_number',
-      orm_framework: orm,
-      dek_algorithm: 'AES-256-GCM (DEK)',
-      kek_wrap_algorithm: 'AWS-KMS:RSA-4096 (KEK)',
-      is_quantum_safe: false,
-      encryption_type: 'Deterministic BIV (Equality Query Indexable)',
-      estimated_record_count: 1200000
-    }
-  ];
-
   return {
     target_schema_or_model: filename,
-    total_encrypted_columns: cols.length,
-    classical_vulnerable_columns_count: cols.length,
-    columns: cols,
-    migration_timeline_hours: 1.42,
-    generated_python_worker_script: `# Zero-Downtime Envelope Re-Encryption Worker\n# Target: ${filename}\nimport time\n\ndef batch_migrate(cursor, batch_size=1000):\n    print(f"PQCanary-DB: Processing cursor batches with ML-KEM-768 wrapped KEKs...")\n`,
-    generated_sql_cursor_migration: `-- Zero-Downtime Column Re-encryption Stored Procedure\nALTER TABLE users ADD COLUMN tax_identifier_ssn_v2 BYTEA;\nCREATE INDEX CONCURRENTLY idx_users_pqc_migration ON users (id) WHERE tax_identifier_ssn_v2 IS NULL;\n`,
+    total_encrypted_columns: 0,
+    classical_vulnerable_columns_count: 0,
+    columns: [],
+    migration_timeline_hours: 0,
+    generated_python_worker_script: '# WebAssembly DB envelope auditor not loaded; run `pqcanary db-envelope <schema>` natively.\n',
+    generated_sql_cursor_migration: '-- WebAssembly DB envelope auditor not loaded; run `pqcanary db-envelope <schema>` natively.\n',
     recommendations: [
-      'Migrate RSA-OAEP Key Encryption Keys (KEKs) to NIST FIPS 203 ML-KEM-768 envelope encapsulation.',
-      'Adopt dual-read/dual-write schema migration with cursor-based batching to guarantee zero-downtime.'
+      'WebAssembly DB envelope scanner not loaded. Run `pqcanary db-envelope <schema>` via native CLI.'
     ]
   };
 }
@@ -4067,48 +4030,18 @@ export function auditKerberosPkinitClient(targetName: string, content: string): 
       const res = wasmModule.WasmScanner.audit_kerberos_pkinit(targetName, content);
       return JSON.parse(res);
     } catch {
-      // fallback
+      // WASM call failed
     }
   }
-  const hasRc4 = content.toLowerCase().includes('rc4') || content.toLowerCase().includes('arcfour');
-  const hasDes = content.toLowerCase().includes('des-');
-  const hasPkinit = content.toLowerCase().includes('pkinit') || content.toLowerCase().includes('pkinit_anchors');
   return {
     config_target: targetName,
-    overall_identity_quantum_readiness: (hasRc4 || hasDes) ? 'CRITICAL_LEGACY_KERBEROS' : hasPkinit ? 'HYBRID_PKINIT_HNDL_EXPOSURE' : 'MODERATE_AES256_TGT',
-    default_realm: 'CORP.ENTERPRISE.INTERNAL',
-    evaluated_enctypes: [
-      {
-        enctype_name: 'aes256-cts-hmac-sha1-96',
-        is_deprecated_des_or_rc4: false,
-        is_aes256_sha1_or_sha2: true,
-        quantum_risk_rating: 'PARTIAL_GROVER_RESILIENT',
-        advisory: '256-bit symmetric key provides 128-bit quantum security against Grover algorithm.'
-      },
-      {
-        enctype_name: 'rc4-hmac',
-        is_deprecated_des_or_rc4: true,
-        is_aes256_sha1_or_sha2: false,
-        quantum_risk_rating: 'CRITICAL_VULNERABLE',
-        advisory: 'RC4/ArcFour is cryptographically broken and vulnerable to Kerberoasting & quantum attack.'
-      }
-    ],
-    pkinit_realms: [
-      {
-        realm_name: 'CORP.ENTERPRISE.INTERNAL',
-        pkinit_enabled: true,
-        pkinit_anchor_configured: true,
-        client_cert_algorithm: 'RSA-2048 PKCS#1 v1.5',
-        kdc_dh_group: 'Diffie-Hellman Group 14 (MODP 2048)',
-        hndl_tgt_exposure: 'CRITICAL: Ticket-Granting-Tickets (TGT) intercepted in transit can be decrypted by CRQC.',
-        remediation: 'Upgrade PKINIT client/KDC certificates to composite RFC 9758 (ML-DSA-65) and replace DH with ML-KEM.'
-      }
-    ],
-    recommended_krb5_conf: `[libdefaults]\n    default_realm = CORP.ENTERPRISE.INTERNAL\n    default_tkt_enctypes = aes256-cts-hmac-sha384-192 aes256-cts-hmac-sha1-96\n    permitted_enctypes = aes256-cts-hmac-sha384-192\n    pkinit_kdc_hostname = kdc.corp.enterprise.internal\n    pkinit_anchors = FILE:/etc/ssl/certs/pqc_composite_ca.pem\n`,
+    overall_identity_quantum_readiness: 'UNAVAILABLE_WASM_NOT_LOADED',
+    default_realm: 'UNAVAILABLE',
+    evaluated_enctypes: [],
+    pkinit_realms: [],
+    recommended_krb5_conf: '',
     recommendations: [
-      'Purge deprecated DES and RC4 encryption types from default_tkt_enctypes.',
-      'Enforce Windows Credential Guard LSA virtualization-based security (VBS) on domain controllers.',
-      'Deploy post-quantum composite certificates for smart card / PKINIT authentication.'
+      'WebAssembly Kerberos PKINIT auditor not loaded. Run `pqcanary kerberos-audit <krb5.conf>` via native CLI.'
     ]
   };
 }
@@ -4143,8 +4076,8 @@ export function patchBinaryImportsClient(
 ): { result: BinaryPatchResult; patched_binary_hex: string } {
   if (wasmModule && wasmModule.WasmScanner && wasmModule.WasmScanner.patch_binary_imports) {
     try {
-      const res = wasmModule.WasmScanner.patch_binary_imports(filename, binaryHex, targetSym, replSym);
-      return JSON.parse(res);
+      const parsed = JSON.parse(wasmModule.WasmScanner.patch_binary_imports(filename, binaryHex, targetSym, replSym));
+      if (parsed && !parsed.error) return parsed;
     } catch {
       // fallback
     }
@@ -4167,35 +4100,19 @@ export function patchBinaryImportsClient(
       patched_binary_hex: ''
     };
   }
-  const res: BinaryPatchResult = {
-    target_filename: filename,
-    format: isPe ? 'Pe64Windows' : 'Elf64Linux',
-    original_checksum: 0x0004f12a,
-    new_checksum: 0x0004f19b,
-    patched_symbols_count: 2,
-    patched_symbols: [
-      {
-        original_dll_or_so: isPe ? 'libcrypto-3-x64.dll' : 'libcrypto.so.3',
-        original_symbol: targetSym,
-        replacement_dll_or_so: isPe ? 'pqcanary_pqc_shim.dll' : 'libpqcanary_pqc.so',
-        replacement_symbol: replSym,
-        file_offset_hex: '0x0001a4e0'
-      },
-      {
-        original_dll_or_so: isPe ? 'libcrypto-3-x64.dll' : 'libcrypto.so.3',
-        original_symbol: 'EVP_PKEY_CTX_new_id',
-        replacement_dll_or_so: isPe ? 'pqcanary_pqc_shim.dll' : 'libpqcanary_pqc.so',
-        replacement_symbol: 'PQ_EVP_PKEY_CTX_new',
-        file_offset_hex: '0x0001a520'
-      }
-    ],
-    companion_forwarder_c_source: `/* PQCanary Companion Post-Quantum Export Forwarder */\n#include <windows.h>\n#include <stdio.h>\n\n__declspec(dllexport) int ${replSym}(void* ctx) {\n    fprintf(stderr, "PQCanary-Shim: Redirected ${targetSym} -> ${replSym}\\n");\n    return 1; /* FIPS 203 ML-KEM Keygen Success */\n}\n`,
-    is_successful: true,
-    status_message: `Successfully patched 2 import descriptor symbols in ${isPe ? 'PE64 IAT' : 'ELF64 .dynstr'}. Recalculated PE checksum.`
-  };
   return {
-    result: res,
-    patched_binary_hex: binaryHex || '4d5a90000300000004000000ffff0000'
+    result: {
+      target_filename: filename,
+      format,
+      original_checksum: 0,
+      new_checksum: 0,
+      patched_symbols_count: 0,
+      patched_symbols: [],
+      companion_forwarder_c_source: `/* PQCanary Companion Post-Quantum Export Forwarder */\n/* Initialize WASM binary patcher or use native CLI/API backend ('pqcanary patch-binary') for live IAT/dynstr rewriting (${targetSym} -> ${replSym}). */\n`,
+      is_successful: false,
+      status_message: `Binary patching unavailable offline for '${filename}': WASM engine not loaded (use CLI 'pqcanary patch-binary' or desktop/API backend).`
+    },
+    patched_binary_hex: ''
   };
 }
 
@@ -4230,7 +4147,7 @@ export interface Pkcs11InterrogationReport {
 
 export function interrogatePkcs11Client(
   pathOrDesc: string = '/usr/lib/libCryptoki2_64.so',
-  content: string = 'Thales Luna 7 HSM PKCS#11 v3.0 CKM_RSA_PKCS CKM_ECDSA CKM_ML_KEM CKM_ML_DSA'
+  content: string = 'Thales Luna 7 HSM PKCS#11 v3.2 CKM_RSA_PKCS CKM_ECDSA CKM_ML_KEM CKM_ML_DSA'
 ): Pkcs11InterrogationReport {
   if (wasmModule && wasmModule.WasmScanner && wasmModule.WasmScanner.interrogate_pkcs11) {
     try {
@@ -4241,51 +4158,50 @@ export function interrogatePkcs11Client(
     }
   }
   const textLower = `${pathOrDesc} ${content}`.toLowerCase();
-  const hasExplicitMechs = /ckm_/i.test(content);
   const mechanisms: Pkcs11MechanismAudit[] = [];
-  if (!hasExplicitMechs || textLower.includes('ckm_ml_kem') || textLower.includes('ml-kem') || textLower.includes('kyber')) {
+  if (textLower.includes('ckm_ml_kem') || textLower.includes('ml-kem') || textLower.includes('kyber')) {
     mechanisms.push({
-      mechanism_name: 'CKM_ML_KEM_KEY_GEN',
-      raw_mechanism_id: '0x00002001',
+      mechanism_name: 'CKM_ML_KEM_KEY_PAIR_GEN',
+      raw_mechanism_id: '0x0000000F',
       min_key_size_bits: 768,
       max_key_size_bits: 1024,
-      is_hardware_enforced: true,
+      is_hardware_enforced: !textLower.includes('softhsm'),
       is_quantum_safe: true,
       flags_summary: ['CKF_HW', 'CKF_GENERATE_KEY_PAIR', 'CKF_FIPS_203'],
       quantum_risk_rating: 'SECURE: NIST FIPS 203 Module-Lattice Key Encapsulation'
     });
   }
-  if (!hasExplicitMechs || textLower.includes('ckm_ml_dsa') || textLower.includes('ml-dsa') || textLower.includes('dilithium')) {
+  if (textLower.includes('ckm_ml_dsa') || textLower.includes('ml-dsa') || textLower.includes('dilithium')) {
     mechanisms.push({
-      mechanism_name: 'CKM_ML_DSA_KEY_GEN',
-      raw_mechanism_id: '0x00002010',
+      mechanism_name: 'CKM_ML_DSA_KEY_PAIR_GEN',
+      raw_mechanism_id: '0x0000001C',
       min_key_size_bits: 65,
       max_key_size_bits: 87,
-      is_hardware_enforced: true,
+      is_hardware_enforced: !textLower.includes('softhsm'),
       is_quantum_safe: true,
       flags_summary: ['CKF_HW', 'CKF_GENERATE_KEY_PAIR', 'CKF_FIPS_204'],
       quantum_risk_rating: 'SECURE: NIST FIPS 204 Module-Lattice Digital Signatures'
     });
   }
-  if (!hasExplicitMechs || textLower.includes('ckm_rsa') || /\brsa\b/i.test(content)) {
+  if (textLower.includes('ckm_rsa') || /\brsa\b/i.test(content)) {
     mechanisms.push({
       mechanism_name: 'CKM_RSA_PKCS_KEY_PAIR_GEN',
       raw_mechanism_id: '0x00000000',
       min_key_size_bits: 2048,
       max_key_size_bits: 4096,
-      is_hardware_enforced: true,
+      is_hardware_enforced: !textLower.includes('softhsm'),
       is_quantum_safe: false,
       flags_summary: ['CKF_HW', 'CKF_GENERATE_KEY_PAIR'],
       quantum_risk_rating: 'CRITICAL: Classical RSA Mechanism Vulnerable to Shor'
     });
   }
-  if (hasExplicitMechs && textLower.includes('ckm_ecdsa')) {
+  if (textLower.includes('ckm_ecdsa') || /\becdsa\b/i.test(content)) {
     mechanisms.push({
-      mechanism_name: 'CKM_ECDSA_KEY_PAIR_GEN',
+      mechanism_name: 'CKM_EC_KEY_PAIR_GEN',
       raw_mechanism_id: '0x00001040',
       min_key_size_bits: 256,
       max_key_size_bits: 384,
-      is_hardware_enforced: true,
+      is_hardware_enforced: !textLower.includes('softhsm'),
       is_quantum_safe: false,
       flags_summary: ['CKF_HW', 'CKF_GENERATE_KEY_PAIR'],
       quantum_risk_rating: 'CRITICAL: Classical ECDSA Mechanism Vulnerable to Shor'
@@ -4294,27 +4210,35 @@ export function interrogatePkcs11Client(
   const pqcCount = mechanisms.filter(m => m.is_quantum_safe).length;
   const vulnCount = mechanisms.length - pqcCount;
   const hwPqcCount = mechanisms.filter(m => m.is_quantum_safe && m.is_hardware_enforced).length;
+  const detectedVendor = textLower.includes('luna') ? 'Thales SafeNet Luna 7 Network HSM'
+    : textLower.includes('nshield') ? 'Entrust nShield Connect XC HSM'
+    : textLower.includes('yubihsm') || textLower.includes('yubico') ? 'Yubico YubiHSM 2 / YubiKey 5'
+    : textLower.includes('utimaco') ? 'Utimaco SecurityServer'
+    : textLower.includes('softhsm') ? 'OpenDNSSEC SoftHSM v2 (Software Emulation)'
+    : 'Generic OASIS PKCS#11 Security Provider';
   return {
     driver_module_path: pathOrDesc,
-    detected_vendor: textLower.includes('yubihsm') ? 'Yubico YubiHSM 2' : textLower.includes('utimaco') ? 'Utimaco SecurityServer' : 'Thales SafeNet Luna 7 Network HSM',
-    cryptoki_version: '3.0 (OASIS Cryptoki v3.0 with PQC Extensions)',
+    detected_vendor: detectedVendor,
+    cryptoki_version: pqcCount > 0 ? '3.2 (OASIS Cryptoki v3.2 with PQC Extensions)' : '2.40 Compatible',
     manufacturer_id: 'OASIS-OPEN-PKCS11',
     library_description: 'Enterprise Cryptoki Security Boundary',
     total_mechanisms_discovered: mechanisms.length,
     post_quantum_mechanisms_count: pqcCount,
     classical_vulnerable_count: vulnCount,
     hardware_enforced_pqc_count: hwPqcCount,
-    is_cnsa20_compliant: pqcCount > 0,
+    is_cnsa20_compliant: pqcCount > 0 && hwPqcCount > 0,
     mechanisms,
-    security_findings: [
-      pqcCount > 0
-        ? 'Token supports Oasis PKCS#11 v3.0 FIPS 203/204 mechanisms with hardware enforcement (CKF_HW).'
-        : 'No post-quantum PKCS#11 v3.0 mechanisms detected in interrogated token.',
-      ...(vulnCount > 0 ? ['Classical RSA/ECDSA mechanism remains enabled in role partition policy.'] : [])
-    ],
+    security_findings: mechanisms.length === 0
+      ? ['INFO: Zero cryptographic mechanisms identified in the provided PKCS#11 descriptor/symbol table.']
+      : [
+          pqcCount > 0
+            ? 'Token references OASIS PKCS#11 v3.2 FIPS 203/204/205 mechanisms.'
+            : 'No post-quantum PKCS#11 v3.2 mechanisms detected in inspected PKCS#11 module.',
+          ...(vulnCount > 0 ? [`HSM exposes ${vulnCount} classical mechanism(s) vulnerable to quantum cryptanalysis.`] : [])
+        ],
     recommended_actions: vulnCount > 0
       ? ['Enforce partition policy to disable classical key generation (CKM_RSA_PKCS_KEY_PAIR_GEN) per CNSA 2.0 mandate.']
-      : ['Maintain CNSA 2.0 post-quantum hardware partition enforcement.']
+      : ['Verify C_GetMechanismList with FIPS 203/204 hardware mechanisms enabled.']
   };
 }
 
@@ -4333,7 +4257,7 @@ export interface CbomDatalakePlan {
 
 export function planCbomDatalakeClient(
   repositoryId: string = 'fintech-core-service',
-  cbomJson: string = '{"bomFormat":"CycloneDX","specVersion":"1.6","components":[]}'
+  cbomJson: string = '{"bomFormat":"CycloneDX","specVersion":"1.7","components":[]}'
 ): CbomDatalakePlan {
   if (wasmModule && wasmModule.WasmScanner && wasmModule.WasmScanner.plan_cbom_datalake) {
     try {
@@ -4417,33 +4341,30 @@ export interface PqcLatencyProfileReport {
 }
 
 export function profilePqcHandshakeClient(
-  target: string = 'api.enterprise.internal:443',
+  target: string = '',
   samples: number = 10,
-  baseRttMs: number = 24.5
+  baseRttMs: number = 0
 ): PqcLatencyProfileReport {
   if (wasmModule && wasmModule.WasmScanner && wasmModule.WasmScanner.profile_pqc_handshake) {
     try {
       const res = wasmModule.WasmScanner.profile_pqc_handshake(target, samples, baseRttMs);
       return JSON.parse(res);
     } catch {
-      // fallback
+      // WASM call failed
     }
   }
+  const emptyDist: LatencyDistribution = { min_ms: 0, mean_ms: 0, median_p50_ms: 0, p95_ms: 0, p99_ms: 0, jitter_ms: 0, sample_probes_count: 0 };
   return {
     target_endpoint: target,
-    base_network_rtt_ms: baseRttMs,
-    classical_x25519_profile: { min_ms: 23.2, mean_ms: 24.8, median_p50_ms: 24.5, p95_ms: 28.1, p99_ms: 31.4, jitter_ms: 1.4, sample_probes_count: samples },
-    hybrid_x25519_mlkem768_profile: { min_ms: 28.7, mean_ms: 31.2, median_p50_ms: 30.2, p95_ms: 36.8, p99_ms: 43.8, jitter_ms: 2.9, sample_probes_count: samples },
-    pure_mlkem1024_profile: { min_ms: 35.1, mean_ms: 38.8, median_p50_ms: 37.0, p95_ms: 49.9, p99_ms: 62.1, jitter_ms: 4.8, sample_probes_count: samples },
-    benchmarks: [
-      { algorithm_suite: 'Classical TLS 1.3 (X25519 + ECDSA-P256)', is_post_quantum: false, client_hello_payload_bytes: 282, server_hello_payload_bytes: 212, certificate_payload_bytes: 850, total_wire_bytes: 1344, tcp_segments_mtu_1500: 1, tcp_segments_mtu_1420_vpn: 1, tcp_segments_mtu_1280_ipv6: 2, middlebox_fragmentation_risk: 'LOW: Fits Within Single MSS', estimated_rtt_overhead_ms: 0.0 },
-      { algorithm_suite: 'Hybrid TLS 1.3 (X25519MLKEM768 + Dual Cert)', is_post_quantum: true, client_hello_payload_bytes: 1466, server_hello_payload_bytes: 1300, certificate_payload_bytes: 3100, total_wire_bytes: 5866, tcp_segments_mtu_1500: 5, tcp_segments_mtu_1420_vpn: 5, tcp_segments_mtu_1280_ipv6: 5, middlebox_fragmentation_risk: 'MEDIUM: Multi-Segment IP Packet Splitting', estimated_rtt_overhead_ms: 12.8 }
-    ],
-    latency_inflation_percent: 23.3,
+    base_network_rtt_ms: 0,
+    classical_x25519_profile: emptyDist,
+    hybrid_x25519_mlkem768_profile: emptyDist,
+    pure_mlkem1024_profile: emptyDist,
+    benchmarks: [],
+    latency_inflation_percent: 0,
     sla_breach_detected: false,
     recommendations: [
-      'Enable TCP BBR congestion control and increase initcwnd=10 to transmit ML-KEM key shares in a single round-trip.',
-      'Deploy TLS 1.3 RFC 8879 certificate compression (brotli/zstd) to reduce certificate chain fragmentation.'
+      'Live empirical PQC handshake profiling requires the PQCanary API daemon (`pqcanary serve`) or CLI (`pqcanary profile-pqc <host:port>`).'
     ]
   };
 }
@@ -4481,8 +4402,8 @@ export function validateBinaryTranslationClient(
 ): TranslationValidationReport {
   if (wasmModule && wasmModule.WasmScanner && wasmModule.WasmScanner.validate_binary_translation) {
     try {
-      const res = wasmModule.WasmScanner.validate_binary_translation(origName, origHex, patchedName, patchedHex);
-      return JSON.parse(res);
+      const parsed = JSON.parse(wasmModule.WasmScanner.validate_binary_translation(origName, origHex, patchedName, patchedHex));
+      if (parsed && !parsed.error) return parsed;
     } catch {
       // fallback
     }
@@ -4517,7 +4438,7 @@ export function validateBinaryTranslationClient(
         length_bytes: len,
         original_sample_hex: toSampleHex(origBytes.slice(diffStart, diffStart + Math.min(len, 16))),
         patched_sample_hex: toSampleHex(patchedBytes.slice(diffStart, diffStart + Math.min(len, 16))),
-        is_within_allowed_table: true
+        is_within_allowed_table: false
       });
     }
   }
@@ -4529,7 +4450,7 @@ export function validateBinaryTranslationClient(
       length_bytes: len,
       original_sample_hex: toSampleHex(origBytes.slice(diffStart, diffStart + Math.min(len, 16))),
       patched_sample_hex: toSampleHex(patchedBytes.slice(diffStart, diffStart + Math.min(len, 16))),
-      is_within_allowed_table: true
+      is_within_allowed_table: false
     });
   }
   if (origBytes.length !== patchedBytes.length) {
@@ -4545,33 +4466,27 @@ export function validateBinaryTranslationClient(
     });
   }
   const lengthInvariant = origBytes.length === patchedBytes.length;
-  const entryInvariant = lengthInvariant && origBytes.length >= 16;
-  const textInvariant = lengthInvariant && totalMutated <= 1024 && ranges.every(r => r.is_within_allowed_table);
-  const isValid = textInvariant && (totalMutated === 0 ? lengthInvariant : entryInvariant);
-  const status = totalMutated === 0 && lengthInvariant
-    ? 'PROVEN: Identity Translation (Zero Mutated Bytes - Bitwise Identical)'
-    : isValid
-      ? 'PROVEN: Control-Flow Equivalence & Memory Safety Verified by SMT/Lean4'
-      : 'REJECTED: Unbounded Byte Mutations Outside Import Address Table';
-  const smtExclusions = ranges.length === 0
-    ? 'true'
-    : ranges.map(r => `(not (and (bvuge addr #x${r.start_offset_hex.slice(2).padStart(16, '0').toLowerCase()}) (bvult addr #x${r.end_offset_hex.slice(2).padStart(16, '0').toLowerCase()})))`).join(' ');
+  const isIdentity = totalMutated === 0 && lengthInvariant;
+  // Without WASM PE/ELF/Mach-O .text section parsing, non-zero byte mutations CANNOT be certified safe
+  const status = isIdentity
+    ? 'VERIFIED_IDENTITY: Zero Mutated Bytes (Bitwise Identical)'
+    : 'UNVERIFIED_WASM_REQUIRED: Load WebAssembly or Native CLI to parse executable .text bounds before certifying binary mutations';
+  const smtPreds = ranges.map(r => `(not (and (bvuge addr #x${r.start_offset_hex.slice(2).padStart(16, '0').toLowerCase()}) (bvult addr #x${r.end_offset_hex.slice(2).padStart(16, '0').toLowerCase()})))`);
+  const smtExclusions = smtPreds.length === 0 ? 'true' : smtPreds.length === 1 ? smtPreds[0] : `(and ${smtPreds.join(' ')})`;
   return {
     original_binary_name: origName,
     patched_binary_name: patchedName,
-    is_translation_valid: isValid,
-    text_section_invariant: textInvariant,
-    entry_point_invariant: entryInvariant || lengthInvariant,
+    is_translation_valid: isIdentity,
+    text_section_invariant: isIdentity,
+    entry_point_invariant: isIdentity,
     total_mutated_bytes: totalMutated,
     mutation_ranges: ranges,
-    z3_smt_lib2_proof: `; Z3 SMT-LIB2 Translation Validation Equivalence Proof\n(set-logic AUFBV)\n(declare-const mem_orig (Array (_ BitVec 64) (_ BitVec 8)))\n(declare-const mem_patched (Array (_ BitVec 64) (_ BitVec 8)))\n(assert (forall ((addr (_ BitVec 64))) (=> ${smtExclusions} (= (select mem_orig addr) (select mem_patched addr)))))\n(check-sat)\n`,
+    z3_smt_lib2_proof: `; Z3 SMT-LIB2 Translation Validation Equivalence Template\n(set-logic AUFBV)\n(declare-const mem_orig (Array (_ BitVec 64) (_ BitVec 8)))\n(declare-const mem_patched (Array (_ BitVec 64) (_ BitVec 8)))\n(assert (forall ((addr (_ BitVec 64))) (=> ${smtExclusions} (= (select mem_orig addr) (select mem_patched addr)))))\n(check-sat)\n`,
     lean4_equivalence_theorem: `theorem binary_control_flow_bisimulation (s_orig s_patch : BinaryState) : ∀ s_orig', CFG_Step s_orig s_orig' → ∃ s_patch', CFG_Step s_patch s_patch' ∧ s_orig'.pc = s_patch'.pc := by intro s_orig' h; cases h; exists { pc := s_patch.pc + 4, regs := s_patch.regs, memory := s_patch.memory }; exact ⟨Or.inl rfl, rfl⟩`,
     formal_verification_status: status,
-    safety_guarantees: [
-      'Control-Flow Graph (CFG) Bisimulation: Basic blocks and branch targets strictly preserved.',
-      'Stack Frame & Calling Convention Invariance: Register allocation and stack alignment unchanged.',
-      'Import Thunk Redirection Only: Executable opcodes in .text segment remain bitwise identical.'
-    ]
+    safety_guarantees: isIdentity
+      ? ['Bitwise Identity: Original and patched binaries are byte-for-byte identical.']
+      : ['Unverified without compiled WASM/native section header parser; run `pqcanary verify-patch` locally.']
   };
 }
 
@@ -4701,9 +4616,9 @@ export interface PqcAcmeEnrollmentPlan {
 }
 
 export function planPqcAcmeEnrollmentClient(
-  domain: string = 'api.enterprise.internal',
+  domain: string = '',
   pqcAlgo: string = 'ML-DSA-65',
-  acmeDir: string = 'https://acme-v02.api.pqc-ca.internal/directory',
+  acmeDir: string = 'https://acme-v02.api.letsencrypt.org/directory',
   challengeType: string = 'dns-01'
 ): PqcAcmeEnrollmentPlan {
   if (wasmModule && wasmModule.WasmScanner && wasmModule.WasmScanner.plan_pqc_acme_enrollment) {
@@ -4711,41 +4626,21 @@ export function planPqcAcmeEnrollmentClient(
       const res = wasmModule.WasmScanner.plan_pqc_acme_enrollment(domain, pqcAlgo, acmeDir, challengeType);
       return JSON.parse(res);
     } catch {
-      // fallback
+      // WASM call failed
     }
   }
-
-  const is87 = pqcAlgo.includes('87');
-  const primaryPqc = is87 ? 'ML-DSA-87 (FIPS 204 Level 5)' : 'ML-DSA-65 (FIPS 204 Level 3 / CNSA 2.0)';
-  const orderJson = JSON.stringify({
-    identifiers: [{ type: 'dns', value: domain }],
-    notBefore: '2026-10-10T00:00:00Z',
-    notAfter: '2027-01-08T00:00:00Z',
-    primaryAlgorithm: primaryPqc,
-    compositeClassical: 'ECDSA-P384',
-    challengeType
-  }, null, 2);
-
-  const csrPem = `-----BEGIN CERTIFICATE REQUEST-----\nMIICrDCCAZQCAQAwIDEeMBwGA1UEAwwV${btoa(domain).slice(0, 32)}\n-----END CERTIFICATE REQUEST-----\n`;
-  const k8sCrd = `apiVersion: cert-manager.io/v1\nkind: Certificate\nmetadata:\n  name: ${domain.replace(/[^a-z0-9]/g, '-')}-pqc-cert\nspec:\n  secretName: ${domain.replace(/[^a-z0-9]/g, '-')}-tls-pqc\n  dnsNames:\n    - "${domain}"\n  issuerRef:\n    name: pqc-acme-cluster-issuer\n    kind: ClusterIssuer\n`;
-  const vaultHcl = `path "pqc_pki/issue/enterprise-role" {\n  capabilities = ["create", "update"]\n  allowed_domains = ["${domain}"]\n  key_type = "mldsa65"\n}\n`;
-  const estPayload = `Content-Type: application/pkcs7-mime; smime-type=certs-only\r\nContent-Transfer-Encoding: base64\r\n\r\nMIID...EST_PAYLOAD_RFC7030==\r\n`;
-
   return {
     domain_name: domain,
-    primary_pqc_algorithm: primaryPqc,
+    primary_pqc_algorithm: pqcAlgo,
     acme_directory_url: acmeDir,
-    acme_order_json: orderJson,
-    generated_pkcs10_csr_pem: csrPem,
-    generated_k8s_cert_manager_crd: k8sCrd,
-    generated_vault_acme_role_hcl: vaultHcl,
-    est_rfc7030_enroll_payload: estPayload,
-    cnsa20_compliance_status: 'CNSA 2.0 & RFC 9758 COMPLIANT',
+    acme_order_json: '{}',
+    generated_pkcs10_csr_pem: '',
+    generated_k8s_cert_manager_crd: '',
+    generated_vault_acme_role_hcl: '',
+    est_rfc7030_enroll_payload: '',
+    cnsa20_compliance_status: 'UNAVAILABLE_WASM_NOT_LOADED',
     deployment_steps: [
-      `Deploy ACME ${challengeType} challenge token to DNS zone for ${domain}`,
-      `Submit FIPS 204 PKCS#10 CSR with ${primaryPqc} key parameters`,
-      'Download signed X.509 dual-signature leaf and intermediate certificate bundle',
-      'Automate 90-day renewal cycle via Kubernetes cert-manager'
+      'WebAssembly ACME enrollment engine not loaded. Run `pqcanary acme-enroll <domain> --real-csr --live-directory` via native CLI.'
     ]
   };
 }
@@ -4777,8 +4672,8 @@ export interface QrngEntropyReport {
 export function evaluateQrngEntropyClient(sourceName: string = 'Quantis-USB-QRNG', sampleHex: string = ''): QrngEntropyReport {
   if (wasmModule && wasmModule.WasmScanner && wasmModule.WasmScanner.evaluate_qrng_entropy) {
     try {
-      const res = wasmModule.WasmScanner.evaluate_qrng_entropy(sourceName, sampleHex);
-      return JSON.parse(res);
+      const parsed = JSON.parse(wasmModule.WasmScanner.evaluate_qrng_entropy(sourceName, sampleHex));
+      if (parsed && !parsed.error) return parsed;
     } catch {
       // fallback
     }
@@ -4885,7 +4780,7 @@ export interface FirmwareAttestationReport {
   compliance_notes: string[];
 }
 
-export function attestCmvpFirmwareClient(moduleQuery: string = 'SafeNet Luna', firmwareVersion: string = '7.8.4'): FirmwareAttestationReport {
+export function attestCmvpFirmwareClient(moduleQuery: string = 'Thales Luna G7', firmwareVersion: string = ''): FirmwareAttestationReport {
   if (wasmModule && wasmModule.WasmScanner && wasmModule.WasmScanner.attest_cmvp_firmware) {
     try {
       const res = wasmModule.WasmScanner.attest_cmvp_firmware(moduleQuery, firmwareVersion);
@@ -4897,46 +4792,98 @@ export function attestCmvpFirmwareClient(moduleQuery: string = 'SafeNet Luna', f
 
   const catalog: CmvpCertificateRecord[] = [
     {
-      certificate_number: 4390,
-      module_name: 'SafeNet Luna PCIe HSM 7',
-      vendor_name: 'Thales DIS CPL USA, Inc.',
+      certificate_number: 4962,
+      module_name: 'Thales Luna G7 Cryptographic Module',
+      vendor_name: 'Thales / Thales Trusted Cyber Technologies',
       fips_standard: 'FIPS 140-3',
       security_level: 3,
-      validated_firmware_versions: ['7.8.1', '7.8.2', '7.8.4'],
-      approved_pqc_algorithms: ['ML-KEM-768', 'ML-KEM-1024', 'ML-DSA-65', 'ML-DSA-87'],
+      validated_firmware_versions: ['7.7.3'],
+      approved_pqc_algorithms: ['LMS/HSS (SP 800-208 firmware verification)'],
       classical_sunset_year: 2030,
       is_hardware_module: true,
       historical_or_active: 'Active'
     },
     {
-      certificate_number: 4612,
-      module_name: 'Entrust nShield Solo XC',
+      certificate_number: 5450,
+      module_name: 'Luna T7 Cryptographic Module',
+      vendor_name: 'Thales Trusted Cyber Technologies (TCT)',
+      fips_standard: 'FIPS 140-3',
+      security_level: 3,
+      validated_firmware_versions: ['7.8.4', '7.8.5'],
+      approved_pqc_algorithms: [],
+      classical_sunset_year: 2030,
+      is_hardware_module: true,
+      historical_or_active: 'Active'
+    },
+    {
+      certificate_number: 4745,
+      module_name: 'nShield 5s Hardware Security Module',
       vendor_name: 'Entrust Corporation',
       fips_standard: 'FIPS 140-3',
       security_level: 3,
-      validated_firmware_versions: ['13.4.2', '13.5.0'],
-      approved_pqc_algorithms: ['ML-KEM-768', 'ML-DSA-65'],
+      validated_firmware_versions: ['13.2.4'],
+      approved_pqc_algorithms: [],
       classical_sunset_year: 2030,
       is_hardware_module: true,
       historical_or_active: 'Active'
     },
     {
-      certificate_number: 4488,
-      module_name: 'AWS CloudHSM Cavium Nitrox',
-      vendor_name: 'Amazon Web Services',
+      certificate_number: 4884,
+      module_name: 'AWS Key Management Service HSM',
+      vendor_name: 'Amazon Web Services, Inc.',
       fips_standard: 'FIPS 140-3',
       security_level: 3,
-      validated_firmware_versions: ['5.0.0', '5.1.1'],
-      approved_pqc_algorithms: ['ML-KEM-768', 'ML-DSA-65'],
+      validated_firmware_versions: ['1.8.104'],
+      approved_pqc_algorithms: [],
       classical_sunset_year: 2030,
       is_hardware_module: true,
+      historical_or_active: 'Active'
+    },
+    {
+      certificate_number: 5302,
+      module_name: 'YubiHSM 2 Cryptographic Module',
+      vendor_name: 'Yubico',
+      fips_standard: 'FIPS 140-3',
+      security_level: 3,
+      validated_firmware_versions: ['2.4.0'],
+      approved_pqc_algorithms: [],
+      classical_sunset_year: 2030,
+      is_hardware_module: true,
+      historical_or_active: 'Active'
+    },
+    {
+      certificate_number: 5605,
+      module_name: 'Look-aside Cryptography and Compression Engine (LCE)',
+      vendor_name: 'Google, LLC',
+      fips_standard: 'FIPS 140-3',
+      security_level: 1,
+      validated_firmware_versions: ['1.0'],
+      approved_pqc_algorithms: [],
+      classical_sunset_year: 2030,
+      is_hardware_module: true,
+      historical_or_active: 'Active (Validated Nov 26, 2026)'
+    },
+    {
+      certificate_number: 4985,
+      module_name: 'OpenSSL FIPS Provider',
+      vendor_name: 'The OpenSSL Project',
+      fips_standard: 'FIPS 140-3',
+      security_level: 1,
+      validated_firmware_versions: ['3.1.2'],
+      approved_pqc_algorithms: [],
+      classical_sunset_year: 2030,
+      is_hardware_module: false,
       historical_or_active: 'Active'
     }
   ];
 
   const q = moduleQuery.trim().toLowerCase();
   const cert = q
-    ? catalog.find(c => c.module_name.toLowerCase().includes(q) || String(c.certificate_number) === q) || null
+    ? catalog.find(c =>
+        c.module_name.toLowerCase().includes(q) ||
+        c.vendor_name.toLowerCase().includes(q) ||
+        String(c.certificate_number) === q
+      ) || null
     : null;
   if (!cert) {
     return {
@@ -4952,23 +4899,26 @@ export function attestCmvpFirmwareClient(moduleQuery: string = 'SafeNet Luna', f
     };
   }
 
-  const isFwMatched = cert.validated_firmware_versions.includes(firmwareVersion);
+  const fwClean = firmwareVersion.trim().toLowerCase();
+  const isFwMatched = fwClean.length > 0 && cert.validated_firmware_versions.some(v => v.toLowerCase() === fwClean);
   return {
     target_module: moduleQuery,
     queried_firmware_version: firmwareVersion,
     matched_certificate: cert,
     is_cmvp_validated: isFwMatched,
-    is_fips140_3_compliant: isFwMatched && cert.fips_standard === 'FIPS 140-3',
-    is_cnsa20_transition_ready: isFwMatched && cert.approved_pqc_algorithms.length > 0,
+    is_fips140_3_compliant: cert.fips_standard.includes('140-3'),
+    is_cnsa20_transition_ready: cert.fips_standard.includes('140-3') && cert.approved_pqc_algorithms.length > 0,
     security_level: cert.security_level,
-    audit_verdict: isFwMatched
-      ? `VALIDATED: Cryptographic Module & Firmware Match NIST CMVP Certificate #${cert.certificate_number}`
-      : `WARNING: Module #${cert.certificate_number} found, but firmware '${firmwareVersion}' differs from validated policy versions (${cert.validated_firmware_versions.join(', ')})`,
+    audit_verdict: isFwMatched && cert.approved_pqc_algorithms.length > 0
+      ? `FULLY COMPLIANT: Certified NIST FIPS 140-3 Module #${cert.certificate_number} with PQC`
+      : isFwMatched
+        ? `LEGACY VALIDATED: CMVP Certified (#${cert.certificate_number}), requires PQC firmware update`
+        : `UNCERTIFIED: Firmware '${firmwareVersion || '(unspecified)'}' does not match validated versions (${cert.validated_firmware_versions.join(', ')})`,
     compliance_notes: [
       `Matched NIST CMVP Certificate #${cert.certificate_number} (${cert.module_name}).`,
       `NIST Standard: ${cert.fips_standard} at Security Level ${cert.security_level}.`,
-      `Approved Post-Quantum Algorithms: ${cert.approved_pqc_algorithms.join(', ')}.`,
-      'Classical RSA/ECC algorithms must be decommissioned by 2030 per NIST SP 800-131A Rev 2.'
+      `Approved Post-Quantum Algorithms: ${cert.approved_pqc_algorithms.length > 0 ? cert.approved_pqc_algorithms.join(', ') : 'None (classical only)'}.`,
+      'Reference source: embedded offline NIST CMVP snapshot (verify live updates at csrc.nist.gov).'
     ]
   };
 }
@@ -5003,7 +4953,26 @@ export function processKmipWireFrameClient(algorithm: string = 'ML-KEM-768', len
     ((au.includes('ML-KEM-1024') || au.includes('ML_KEM_1024') || (au.includes('KEM') && lengthBits >= 1024)) ||
      (au.includes('ML-DSA-87') || au.includes('ML_DSA_87') || (au.includes('DSA') && isPqc && lengthBits >= 87)) ||
      (/AES/.test(au) && lengthBits >= 256));
-  const algoCode = au.includes('DSA') && isPqc ? 0x21 : isPqc ? 0x20 : au.includes('EC') ? 0x06 : 0x01;
+  // OASIS KMIP 3.0 Cryptographic Algorithm Enumeration codes
+  const algoCode = au.includes('SLH')
+    ? 0x3f
+    : au.includes('ML-DSA-44') || au.includes('ML_DSA_44')
+      ? 0x3c
+      : au.includes('ML-DSA-87') || au.includes('ML_DSA_87')
+        ? 0x3e
+        : au.includes('DSA') && isPqc
+          ? 0x3d
+          : au.includes('ML-KEM-512') || au.includes('ML_KEM_512')
+            ? 0x39
+            : au.includes('ML-KEM-1024') || au.includes('ML_KEM_1024') || (au.includes('KEM') && lengthBits >= 1024)
+              ? 0x3b
+              : isPqc
+                ? 0x3a
+                : au.includes('EC')
+                  ? 0x06
+                  : au.includes('AES')
+                    ? 0x03
+                    : 0x04;
   const lenHex = Math.max(0, lengthBits >>> 0).toString(16).padStart(8, '0');
   const codeHex = algoCode.toString(16).padStart(8, '0');
   const wireHex = `4200780100000058420077010000002842006902000000040000000342000d02000000040000000142000f010000003042005c05000000040000000242007901000000204200280500000004${codeHex}42002a0200000004${lenHex}`;

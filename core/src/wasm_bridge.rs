@@ -5,8 +5,10 @@ use crate::scanner::sarif::SarifGenerator;
 use crate::scanner::baseline::BaselineEngine;
 use crate::scanner::cbom::CbomGenerator;
 use crate::refactor::cognitive_security::CognitiveSecurityAnalyzer;
+#[cfg(feature = "experimental-models")]
 use crate::omega::qpu_offload::QpuOffloadEngine;
 use crate::omega::hott_prover::HottProver;
+#[cfg(feature = "experimental-models")]
 use crate::omega::thermodynamics::ThermodynamicsAnalyzer;
 use crate::refactor::autonomous_pr::SemanticPatcher;
 use crate::scanner::cbom_diff::CbomDiffEngine;
@@ -41,6 +43,16 @@ use crate::scanner::pqc_acme_enrollment::PqcAcmeEnrollmentEngine;
 use crate::scanner::qrng_entropy_evaluator::QrngEntropyEvaluator;
 use crate::scanner::cmvp_firmware_registry::CmvpFirmwareRegistry;
 use crate::scanner::kmip_wire_protocol::KmipWireProtocol;
+use crate::scanner::qramm::QrammEngine;
+use crate::scanner::hndl_advisor::HndlAdvisor;
+use crate::scanner::binary_scanner::BinaryScanner;
+use crate::scanner::certificate_scanner::CertificateScanner;
+use crate::scanner::dependency_scanner::DependencyScanner;
+use crate::scanner::cloud_kms::CloudKmsAuditor;
+use crate::scanner::acvp_validator::AcvpValidator;
+use crate::scanner::dataflow_engine::InterproceduralDataflowEngine;
+use crate::scanner::runtime_telemetry::RuntimeTelemetryEngine;
+use crate::scanner::mtc_verifier::{MtcConsistencyProof, MtcInclusionProof, MtcVerifier};
 
 /// The WebAssembly bridge exposing PQCanary core engines directly to the browser.
 ///
@@ -69,7 +81,7 @@ impl WasmScanner {
         serde_json::to_string(&results).unwrap_or_else(|_| "[]".to_string())
     }
 
-    /// Scan an in-memory source code string directly in the browser using the 193+ pattern engine.
+    /// Scan an in-memory source code string directly in the browser using the 199-rule pattern engine.
     /// Honors inline suppressions (// pqcanary:ignore) and calculates cryptographic fingerprints.
     #[wasm_bindgen]
     pub fn scan_source(source_code: &str, file_name: &str) -> String {
@@ -85,7 +97,7 @@ impl WasmScanner {
                 }
 
                 let line_start = source_code[..mat.start()].rfind('\n').map(|idx| idx + 1).unwrap_or(0);
-                let col = (mat.start() - line_start + 1) as u32;
+                let col = source_code[line_start..mat.start()].chars().count() as u32 + 1;
 
                 let snippet = extract_code_snippet(&lines, line_number, 2);
                 let line_content = lines.get((line_number as usize).saturating_sub(1)).copied().unwrap_or(pat.def.description);
@@ -114,7 +126,10 @@ impl WasmScanner {
     /// Export scan findings as OASIS SARIF 2.1.0 JSON format for GitHub Code Scanning
     #[wasm_bindgen]
     pub fn export_sarif(findings_json: &str, repository_name: Option<String>) -> String {
-        let findings: Vec<ComprehensiveFinding> = serde_json::from_str(findings_json).unwrap_or_default();
+        let findings: Vec<ComprehensiveFinding> = match serde_json::from_str(findings_json) {
+            Ok(f) => f,
+            Err(e) => return serde_json::json!({ "error": format!("Invalid findings_json: {}", e) }).to_string(),
+        };
         let sarif = SarifGenerator::generate_sarif(&findings, repository_name.as_deref());
         serde_json::to_string_pretty(&sarif).unwrap_or_else(|_| "{}".to_string())
     }
@@ -143,10 +158,13 @@ impl WasmScanner {
         serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string())
     }
 
-    /// Export CycloneDX 1.6 Cryptographic Bill of Materials (CBOM)
+    /// Export CycloneDX 1.7 (ECMA-424) Cryptographic Bill of Materials (CBOM)
     #[wasm_bindgen]
     pub fn export_cbom(findings_json: &str, target_path: &str) -> String {
-        let findings: Vec<ComprehensiveFinding> = serde_json::from_str(findings_json).unwrap_or_default();
+        let findings: Vec<ComprehensiveFinding> = match serde_json::from_str(findings_json) {
+            Ok(f) => f,
+            Err(e) => return serde_json::json!({ "error": format!("Invalid findings_json: {}", e) }).to_string(),
+        };
         let cbom = CbomGenerator::generate_cbom(&findings, target_path);
         serde_json::to_string_pretty(&cbom).unwrap_or_else(|_| "{}".to_string())
     }
@@ -168,6 +186,7 @@ impl WasmScanner {
     }
 
     /// Run exact unitary statevector quantum circuit simulation directly in WebAssembly
+    #[cfg(feature = "experimental-models")]
     #[wasm_bindgen]
     pub fn simulate_quantum(num_qubits: u32, target_bitstring: &str, shots: u32) -> String {
         let engine = QpuOffloadEngine::new(None);
@@ -180,10 +199,14 @@ impl WasmScanner {
     pub fn classify_algorithm(algorithm: &str) -> String {
         let prover = HottProver::new();
         let classification = prover.classify_algorithm(algorithm);
+        let safe = classification.is_safe();
+        let msg = classification.severity_message();
         serde_json::json!({
             "algorithm": algorithm,
-            "is_safe": classification.is_safe(),
-            "message": classification.severity_message(),
+            "is_safe": safe,
+            "is_post_quantum_safe": safe,
+            "message": msg,
+            "verdict": msg,
         }).to_string()
     }
 
@@ -195,6 +218,7 @@ impl WasmScanner {
     }
 
     /// Simulate the Landauer thermodynamic limit for the given gate counts.
+    #[cfg(feature = "experimental-models")]
     #[wasm_bindgen]
     pub fn simulate_thermodynamics(total_gates: usize, erased_bits: usize) -> String {
         let analyzer = ThermodynamicsAnalyzer::at_room_temperature();
@@ -222,7 +246,7 @@ impl WasmScanner {
         }).to_string()
     }
 
-    /// Compare two CycloneDX 1.6 CBOM documents and compute cryptographic drift
+    /// Compare two CycloneDX 1.7 CBOM documents and compute cryptographic drift
     #[wasm_bindgen]
     pub fn diff_cbom(base_json: &str, target_json: &str) -> String {
         match CbomDiffEngine::diff_json_strings(base_json, target_json) {
@@ -238,7 +262,7 @@ impl WasmScanner {
         serde_json::to_string(&res).unwrap_or_else(|_| "{}".to_string())
     }
 
-    /// Audit cryptographic agility (NIST SP 800-227) on source code directly in WebAssembly
+    /// Audit cryptographic agility (NIST CSWP 39 / SP 800-227) on source code directly in WebAssembly
     #[wasm_bindgen]
     pub fn audit_crypto_agility(source_code: &str, file_name: &str) -> String {
         let findings = AgilityScanner::audit_source(file_name, source_code);
@@ -301,7 +325,7 @@ impl WasmScanner {
         serde_json::to_string(&res).unwrap_or_else(|_| "{}".to_string())
     }
 
-    /// Audit Hardware Security Module (HSM) PKCS#11 v3.0 / KMIP tokens
+    /// Audit Hardware Security Module (HSM) PKCS#11 v3.2 / KMIP tokens
     #[wasm_bindgen]
     pub fn audit_hsm_device(provider: &str, label: &str, firmware: &str, keys_stored: usize, has_ml_kem: bool, has_ml_dsa: bool) -> String {
         let prov = match provider.to_lowercase().as_str() {
@@ -352,15 +376,12 @@ impl WasmScanner {
                 modified_files.push(f.file_path.clone());
             }
         }
-        if modified_files.is_empty() {
-            modified_files.push("src/crypto.ts".to_string());
-        }
         let evt = GitWebhookPushEvent {
             provider: GitPlatformProvider::GitHub,
             repository_name: repo_name.to_string(),
             default_branch: if branch.is_empty() { "main".to_string() } else { branch.to_string() },
-            commit_sha: if commit_sha.is_empty() { "a1b2c3d4e5f6".to_string() } else { commit_sha.to_string() },
-            author_name: if author.is_empty() { "Developer".to_string() } else { author.to_string() },
+            commit_sha: if commit_sha.is_empty() { "HEAD".to_string() } else { commit_sha.to_string() },
+            author_name: if author.is_empty() { "unknown".to_string() } else { author.to_string() },
             modified_files,
         };
         match AutonomousBotEngine::process_event(&evt, &findings) {
@@ -398,7 +419,7 @@ impl WasmScanner {
         serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string())
     }
 
-    /// Inspect and validate Hybrid & Dual-Key X.509 Composite Certificate (RFC 9758)
+    /// Inspect and validate Hybrid & Dual-Key X.509 Composite Certificate (RFC 10073)
     #[wasm_bindgen]
     pub fn validate_composite_certificate(target_name: &str, raw_pem: &str) -> String {
         let report = CompositeCertValidator::audit_certificate(target_name, raw_pem);
@@ -571,6 +592,166 @@ impl WasmScanner {
         let decoded = KmipWireProtocol::decode_response_frame(&wire);
         serde_json::to_string(&decoded).unwrap_or_else(|_| "{}".to_string())
     }
+
+    /// Compute QRAMM (Quantum Readiness Assessment & Migration Maturity) score from findings JSON
+    #[wasm_bindgen]
+    pub fn calculate_qramm(findings_json: &str) -> String {
+        let findings: Vec<ComprehensiveFinding> = serde_json::from_str(findings_json).unwrap_or_default();
+        let score = QrammEngine::calculate_score(&findings);
+        serde_json::to_string(&score).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// Evaluate CycloneDX 1.7 CBOM JSON against CNSA 2.0 / NIST SP 800-131A / FIPS 203-205 policy gates
+    #[wasm_bindgen]
+    pub fn audit_cbom_policy(cbom_json: &str) -> String {
+        match serde_json::from_str::<crate::scanner::cbom::CycloneDxCbom>(cbom_json) {
+            Ok(cbom) => {
+                let eval = CbomGenerator::evaluate_quantum_policy(&cbom);
+                serde_json::to_string(&eval).unwrap_or_else(|_| "{}".to_string())
+            }
+            Err(e) => serde_json::json!({ "error": format!("Invalid CycloneDX CBOM JSON: {}", e) }).to_string(),
+        }
+    }
+
+    /// Evaluate Harvest-Now-Decrypt-Later (Mosca X + Y > Z) risk horizon directly in WebAssembly
+    #[wasm_bindgen]
+    pub fn evaluate_hndl_risk(migration_years: f32, shelf_life_years: f32, crqc_horizon_years: f32) -> String {
+        let report = HndlAdvisor::evaluate_risk(
+            if migration_years >= 0.0 && migration_years.is_finite() { Some(migration_years) } else { None },
+            if shelf_life_years >= 0.0 && shelf_life_years.is_finite() { Some(shelf_life_years) } else { None },
+            if crqc_horizon_years >= 0.0 && crqc_horizon_years.is_finite() { Some(crqc_horizon_years) } else { None },
+        );
+        serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// Inspect an ELF / PE / Mach-O binary buffer (hex-encoded) for embedded crypto constants & symbols
+    #[wasm_bindgen]
+    pub fn scan_binary_buffer(filename: &str, binary_hex: &str) -> String {
+        let bytes = match decode_hex_strict(binary_hex) {
+            Ok(b) => b,
+            Err(e) => return serde_json::json!({ "error": e }).to_string(),
+        };
+        let report = BinaryScanner::scan_buffer(filename, &bytes);
+        serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// Audit an X.509 PEM certificate directly in WebAssembly
+    #[wasm_bindgen]
+    pub fn scan_certificate_pem(filename: &str, pem_content: &str) -> String {
+        let path = std::path::Path::new(filename);
+        let findings = CertificateScanner::scan_certificate_file(path, pem_content, None);
+        serde_json::to_string(&findings).unwrap_or_else(|_| "[]".to_string())
+    }
+
+    /// Scan a dependency manifest (Cargo.toml, package.json, go.mod, pom.xml, requirements.txt, etc.)
+    #[wasm_bindgen]
+    pub fn scan_dependency_manifest(filename: &str, manifest_content: &str) -> String {
+        let path = std::path::Path::new(filename);
+        let findings = DependencyScanner::scan_manifest(path, manifest_content);
+        serde_json::to_string(&findings).unwrap_or_else(|_| "[]".to_string())
+    }
+
+    /// Audit cloud KMS IaC/JSON/YAML definitions (AWS KMS, GCP KMS, Azure Key Vault, HashiCorp Vault)
+    #[wasm_bindgen]
+    pub fn audit_cloud_kms(config_content: &str) -> String {
+        let report = CloudKmsAuditor::audit_raw_content(config_content);
+        serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// Validate a NIST ACVP JSON test vector package (FIPS 203/204/205, Draft FIPS 206/207, SP 800-208)
+    #[wasm_bindgen]
+    pub fn validate_acvp_package(acvp_json: &str) -> String {
+        match AcvpValidator::validate_package(acvp_json) {
+            Ok(report) => serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string()),
+            Err(e) => serde_json::json!({ "error": e }).to_string(),
+        }
+    }
+
+    /// Run 8-language cross-file interprocedural cryptographic dataflow analysis in WebAssembly.
+    /// Accepts a JSON array of `{"path":"...","content":"..."}` objects.
+    #[wasm_bindgen]
+    pub fn analyze_dataflow(files_json: &str) -> String {
+        #[derive(serde::Deserialize)]
+        struct InputFile {
+            path: String,
+            content: String,
+        }
+        let parsed: Vec<InputFile> = match serde_json::from_str(files_json) {
+            Ok(v) => v,
+            Err(e) => return serde_json::json!({ "error": format!("Invalid files JSON array: {}", e) }).to_string(),
+        };
+        let pairs: Vec<(String, String)> = parsed.into_iter().map(|f| (f.path, f.content)).collect();
+        let report = InterproceduralDataflowEngine::analyze_files(&pairs);
+        serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// Ingest live runtime cryptographic JSONL telemetry (C LD_PRELOAD, JVM, eBPF) directly in WebAssembly
+    #[wasm_bindgen]
+    pub fn ingest_runtime_telemetry(jsonl: &str) -> String {
+        let report = RuntimeTelemetryEngine::ingest_jsonl(jsonl);
+        serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// Verify an IETF PLANTS Merkle Tree Certificate (MTC) RFC 6962 inclusion proof & Landmark validity window
+    #[wasm_bindgen]
+    pub fn verify_mtc_inclusion(proof_json: &str) -> String {
+        let proof: MtcInclusionProof = match serde_json::from_str(proof_json) {
+            Ok(p) => p,
+            Err(e) => return serde_json::json!({ "error": format!("Invalid MTC inclusion proof JSON: {}", e) }).to_string(),
+        };
+        match MtcVerifier::verify_inclusion_proof(&proof) {
+            Ok(res) => serde_json::to_string(&res).unwrap_or_else(|_| "{}".to_string()),
+            Err(e) => serde_json::json!({ "error": e }).to_string(),
+        }
+    }
+
+    /// Verify an RFC 6962 / IETF PLANTS MTC Landmark append-only consistency proof
+    #[wasm_bindgen]
+    pub fn verify_mtc_consistency(proof_json: &str) -> String {
+        let proof: MtcConsistencyProof = match serde_json::from_str(proof_json) {
+            Ok(p) => p,
+            Err(e) => return serde_json::json!({ "error": format!("Invalid MTC consistency proof JSON: {}", e) }).to_string(),
+        };
+        match MtcVerifier::verify_consistency_proof(&proof) {
+            Ok(res) => serde_json::to_string(&res).unwrap_or_else(|_| "{}".to_string()),
+            Err(e) => serde_json::json!({ "error": e }).to_string(),
+        }
+    }
+
+    /// Execute the real Linear Memory Allocator safety verifier (UAF, double-free, OOB guard checks) directly in WASM
+    #[wasm_bindgen]
+    pub fn run_memory_sandbox() -> String {
+        MasterOrchestrator::new("").run_memory_sandbox_test()
+    }
+
+    /// Evaluate external empirical cycle/ns timing traces (JSON or CSV) via Dudect Welch's t-test directly in WASM
+    #[wasm_bindgen]
+    pub fn evaluate_constant_time_samples(routine_name: &str, samples_text: &str) -> String {
+        match ConstantTimeVerifier::evaluate_samples_from_text(routine_name, samples_text) {
+            Ok(eval) => serde_json::to_string(&eval).unwrap_or_else(|_| "{}".to_string()),
+            Err(e) => serde_json::json!({ "error": e }).to_string(),
+        }
+    }
+
+    /// Analyze textual LLVM IR (`.ll`) SSA dataflow directly in WebAssembly
+    #[wasm_bindgen]
+    pub fn analyze_llvm_ir(ir_file: &str, ir_source: &str) -> String {
+        let rep = crate::scanner::llvm_ir_analyzer::LlvmIrAnalyzer::analyze_ir(ir_file, ir_source);
+        serde_json::to_string(&rep).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// Analyze a compiled JVM `.class` bytecode buffer (hex-encoded) directly in WebAssembly
+    #[wasm_bindgen]
+    pub fn analyze_jvm_class_hex(class_path: &str, class_hex: &str) -> String {
+        let bytes = match decode_hex_strict(class_hex) {
+            Ok(b) => b,
+            Err(e) => return serde_json::json!({ "error": e }).to_string(),
+        };
+        match crate::scanner::jvm_bytecode_analyzer::JvmBytecodeAnalyzer::analyze_class_bytes(class_path, &bytes) {
+            Ok(rep) => serde_json::to_string(&rep).unwrap_or_else(|_| "{}".to_string()),
+            Err(e) => serde_json::json!({ "error": e }).to_string(),
+        }
+    }
 }
 
 fn decode_hex_strict(input: &str) -> Result<Vec<u8>, String> {
@@ -594,6 +775,9 @@ fn decode_hex_strict(input: &str) -> Result<Vec<u8>, String> {
     }
     let mut out = Vec::with_capacity(clean.len() / 2);
     for (idx, chunk) in clean.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+        if !chunk[0].is_ascii_hexdigit() || !chunk[1].is_ascii_hexdigit() {
+            return Err(format!("Invalid non-hexadecimal byte at byte offset {}", idx));
+        }
         let pair = std::str::from_utf8(chunk)
             .map_err(|_| format!("Invalid UTF-8 byte in hex at byte index {}", idx))?;
         let byte = u8::from_str_radix(pair, 16)

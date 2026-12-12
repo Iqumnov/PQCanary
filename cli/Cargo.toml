@@ -1,6 +1,6 @@
 [package]
 name = "pqcanary-cli"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "PQCanary CLI — post-quantum cryptographic security scanner for CI/CD pipelines"
 authors = ["Matvei Igumnov"]
@@ -10,8 +10,12 @@ license = "Apache-2.0"
 name = "pqcanary"
 path = "src/main.rs"
 
+[features]
+default = ["experimental-models"]
+experimental-models = ["pqcanary-core/experimental-models"]
+
 [dependencies]
-pqcanary-core = { path = "../core" }
+pqcanary-core = { path = "../core", default-features = false }
 serde_json = "1.0"
 clap = { version = "4.5", features = ["derive", "color"] }
 tokio = { version = "1.36", features = ["full"] }

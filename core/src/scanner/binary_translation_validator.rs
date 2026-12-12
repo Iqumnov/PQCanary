@@ -138,10 +138,14 @@ impl BinaryTranslationValidator {
         let lean_proof = Self::synthesize_lean4_theorem(orig_name, patched_name, &diff_ranges);
 
         let mut guarantees = Vec::new();
-        guarantees.push("Control-Flow Graph (CFG) Bisimulation: Basic blocks and branch targets strictly preserved.".to_string());
-        guarantees.push("Stack Frame & Calling Convention Invariance: Register allocation and stack alignment unchanged.".to_string());
-        guarantees.push("Import Thunk Redirection Only: Executable opcodes in .text segment remain bitwise identical.".to_string());
-        guarantees.push("PE Checksum Integrity: Microsoft 16-bit one's complement addition updated correctly.".to_string());
+        if is_valid {
+            guarantees.push("Executable Segment Boundary Check: No byte mutations detected inside parsed .text/__text section.".to_string());
+            guarantees.push("Header & Entry-Point Invariance: Binary magic, file length, and entry-point offset remain bitwise identical.".to_string());
+            if orig_bytes.starts_with(b"MZ") {
+                guarantees.push("PE Header Integrity: DOS/PE entry point preserved; verify Authenticode/checksum before deployment.".to_string());
+            }
+            guarantees.push("Exportable Proof Artifacts: Accompanying SMT-LIB2 and Lean 4 specification templates generated for external checking.".to_string());
+        }
 
         TranslationValidationReport {
             original_binary_name: orig_name.to_string(),
@@ -154,9 +158,9 @@ impl BinaryTranslationValidator {
             z3_smt_lib2_proof: smt_proof,
             lean4_equivalence_theorem: lean_proof,
             formal_verification_status: if total_mutations == 0 {
-                "PROVEN: Identity Translation (Zero Mutated Bytes - Bitwise Identical)".to_string()
+                "VERIFIED_IDENTITY: Zero Mutated Bytes (Bitwise Identical)".to_string()
             } else if is_valid {
-                "PROVEN: Control-Flow Equivalence & Memory Safety Verified by SMT/Lean4".to_string()
+                "VERIFIED_STATIC_DIFF: .text & Entry-Point Invariants Checked (SMT-LIB2 & Lean 4 Templates Exported)".to_string()
             } else {
                 "REJECTED: Unbounded Byte Mutations Outside Import Address Table".to_string()
             },
@@ -188,10 +192,10 @@ impl BinaryTranslationValidator {
                 if hdr_end <= data.len() && &data[e_lfanew..e_lfanew + 4] == b"PE\0\0" {
                     let num_sections = u16::from_le_bytes([data[e_lfanew + 6], data[e_lfanew + 7]]) as usize;
                     let opt_size = u16::from_le_bytes([data[e_lfanew + 20], data[e_lfanew + 21]]) as usize;
-                    let sec_table = hdr_end + opt_size;
-                    for i in 0..num_sections {
-                        let off = sec_table + i * 40;
-                        if off + 40 > data.len() {
+                    let sec_table = hdr_end.checked_add(opt_size)?;
+                    for i in 0..num_sections.min(4096) {
+                        let Some(off) = sec_table.checked_add(i * 40) else { break; };
+                        if off.checked_add(40).is_none_or(|e| e > data.len()) {
                             break;
                         }
                         if &data[off..off + 5] == b".text" {
@@ -210,9 +214,9 @@ impl BinaryTranslationValidator {
             let e_shentsize = u16::from_le_bytes([data[58], data[59]]) as usize;
             let e_shnum = u16::from_le_bytes([data[60], data[61]]) as usize;
             let e_shstrndx = u16::from_le_bytes([data[62], data[63]]) as usize;
-            if e_shoff > 0 && e_shentsize >= 64 && e_shnum > 0 && e_shstrndx < e_shnum {
+            if e_shoff > 0 && e_shentsize >= 64 && e_shnum > 0 && e_shnum <= 4096 && e_shstrndx < e_shnum {
                 if let Some(str_hdr_off) = e_shoff.checked_add(e_shstrndx * e_shentsize) {
-                    if str_hdr_off + 40 <= data.len() {
+                    if str_hdr_off.checked_add(40).is_some_and(|e| e <= data.len()) {
                         let shstr_off = u64::from_le_bytes([
                             data[str_hdr_off + 24], data[str_hdr_off + 25], data[str_hdr_off + 26], data[str_hdr_off + 27],
                             data[str_hdr_off + 28], data[str_hdr_off + 29], data[str_hdr_off + 30], data[str_hdr_off + 31],
@@ -223,7 +227,7 @@ impl BinaryTranslationValidator {
                         ]) as usize;
                         for idx in 0..e_shnum {
                             let sh_off = match e_shoff.checked_add(idx * e_shentsize) {
-                                Some(o) if o + 40 <= data.len() => o,
+                                Some(o) if o.checked_add(40).is_some_and(|e| e <= data.len()) => o,
                                 _ => break,
                             };
                             let sh_name = u32::from_le_bytes([data[sh_off], data[sh_off + 1], data[sh_off + 2], data[sh_off + 3]]) as usize;
@@ -251,9 +255,9 @@ impl BinaryTranslationValidator {
             let e_phentsize = u16::from_le_bytes([data[54], data[55]]) as usize;
             let e_phnum = u16::from_le_bytes([data[56], data[57]]) as usize;
             if e_phoff > 0 && e_phentsize >= 56 {
-                for idx in 0..e_phnum {
+                for idx in 0..e_phnum.min(4096) {
                     let ph_off = match e_phoff.checked_add(idx * e_phentsize) {
-                        Some(o) if o + 40 <= data.len() => o,
+                        Some(o) if o.checked_add(40).is_some_and(|e| e <= data.len()) => o,
                         _ => break,
                     };
                     let p_type = u32::from_le_bytes([data[ph_off], data[ph_off + 1], data[ph_off + 2], data[ph_off + 3]]);
@@ -277,16 +281,17 @@ impl BinaryTranslationValidator {
             // Mach-O 64-bit little-endian: scan LC_SEGMENT_64 (0x19) for __text section
             let ncmds = u32::from_le_bytes([data[16], data[17], data[18], data[19]]) as usize;
             let mut lc_off = 32usize;
-            for _ in 0..ncmds {
-                if lc_off + 8 > data.len() { break; }
+            for _ in 0..ncmds.min(4096) {
+                if lc_off.checked_add(8).is_none_or(|e| e > data.len()) { break; }
                 let cmd = u32::from_le_bytes([data[lc_off], data[lc_off + 1], data[lc_off + 2], data[lc_off + 3]]);
                 let cmdsize = u32::from_le_bytes([data[lc_off + 4], data[lc_off + 5], data[lc_off + 6], data[lc_off + 7]]) as usize;
-                if cmdsize < 8 || lc_off + cmdsize > data.len() { break; }
+                let Some(lc_end) = lc_off.checked_add(cmdsize) else { break; };
+                if cmdsize < 8 || lc_end > data.len() { break; }
                 if cmd == 0x19 && cmdsize >= 72 {
                     let nsects = u32::from_le_bytes([data[lc_off + 64], data[lc_off + 65], data[lc_off + 66], data[lc_off + 67]]) as usize;
-                    for s_idx in 0..nsects {
-                        let s_off = lc_off + 72 + s_idx * 80;
-                        if s_off + 52 > lc_off + cmdsize { break; }
+                    for s_idx in 0..nsects.min(4096) {
+                        let Some(s_off) = lc_off.checked_add(72).and_then(|b| b.checked_add(s_idx * 80)) else { break; };
+                        if s_off.checked_add(52).is_none_or(|e| e > lc_end) { break; }
                         if data[s_off..s_off + 7].starts_with(b"__text\0") {
                             let sec_size = u64::from_le_bytes([
                                 data[s_off + 40], data[s_off + 41], data[s_off + 42], data[s_off + 43],

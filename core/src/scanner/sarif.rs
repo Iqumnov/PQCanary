@@ -88,8 +88,37 @@ pub struct SarifResult {
     pub level: String,
     pub message: SarifMessage,
     pub locations: Vec<SarifLocation>,
+    #[serde(rename = "codeFlows", skip_serializing_if = "Option::is_none")]
+    pub code_flows: Option<Vec<SarifCodeFlow>>,
+    #[serde(rename = "partialFingerprints", skip_serializing_if = "Option::is_none")]
+    pub partial_fingerprints: Option<HashMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub properties: Option<SarifResultProperties>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SarifCodeFlow {
+    #[serde(rename = "threadFlows")]
+    pub thread_flows: Vec<SarifThreadFlow>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SarifThreadFlow {
+    pub locations: Vec<SarifThreadFlowLocation>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SarifThreadFlowLocation {
+    pub location: SarifLocationWithMessage,
+    #[serde(rename = "nestingLevel", skip_serializing_if = "Option::is_none")]
+    pub nesting_level: Option<u32>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SarifLocationWithMessage {
+    #[serde(rename = "physicalLocation")]
+    pub physical_location: SarifPhysicalLocation,
+    pub message: SarifMessage,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -273,7 +302,7 @@ impl SarifGenerator {
                     if is_windows_abs {
                         (format!("file:///{}", normalized_path), None)
                     } else if normalized_path.starts_with('/') {
-                        (normalized_path, None)
+                        (format!("file://{}", normalized_path), None)
                     } else {
                         (normalized_path, Some("%SRCROOT%".to_string()))
                     }
@@ -284,7 +313,7 @@ impl SarifGenerator {
                 if is_windows_abs {
                     (format!("file:///{}", normalized_path), None)
                 } else if normalized_path.starts_with('/') {
-                    (normalized_path, None)
+                    (format!("file://{}", normalized_path), None)
                 } else {
                     (normalized_path, Some("%SRCROOT%".to_string()))
                 }
@@ -295,6 +324,88 @@ impl SarifGenerator {
 
             let snippet_opt = finding.snippet.as_ref().map(|s| SarifSnippet {
                 text: s.clone(),
+            });
+
+            let partial_fingerprints = finding.fingerprint.as_ref().map(|fp| {
+                let mut m = HashMap::new();
+                m.insert("primaryLocationLineHash".to_string(), fp.clone());
+                m
+            });
+
+            // Hydrate OASIS SARIF 2.1.0 structured `codeFlows` / `threadFlows` for interprocedural/IR provenance chains
+            let code_flows = finding.snippet.as_deref().and_then(|snip| {
+                if !snip.contains(" => ") {
+                    return None;
+                }
+                let mut tf_locs = Vec::new();
+                for (step_idx, raw_hop) in snip.split(" => ").enumerate() {
+                    let hop = raw_hop.trim();
+                    // Format: `<file>:<line> <detail>` (handles Windows `C:\path:12 ...` by scanning first `:<digits> `)
+                    let mut parsed_loc: Option<(&str, u32, &str)> = None;
+                    let bytes = hop.as_bytes();
+                    for idx in 0..bytes.len() {
+                        if bytes[idx] == b':' && idx > 1 {
+                            let rest = &hop[idx + 1..];
+                            let digits_len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+                            if digits_len > 0 {
+                                let after = &rest[digits_len..];
+                                if after.is_empty() || after.starts_with(' ') {
+                                    if let Ok(ln) = rest[..digits_len].parse::<u32>() {
+                                        parsed_loc = Some((&hop[..idx], ln.max(1), after.trim()));
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some((hop_file, hop_line, detail)) = parsed_loc {
+                        let hop_norm = hop_file.replace('\\', "/");
+                        let (hop_raw_uri, hop_base_id) = if let Some(base) = base_dir {
+                            if let Ok(rel) = Path::new(hop_file).strip_prefix(Path::new(base)) {
+                                let clean = rel.to_string_lossy().replace('\\', "/").trim_start_matches('/').to_string();
+                                (if clean.is_empty() { hop_norm } else { clean }, Some("%SRCROOT%".to_string()))
+                            } else if hop_norm.starts_with('/') {
+                                (format!("file://{}", hop_norm), None)
+                            } else {
+                                (hop_norm, Some("%SRCROOT%".to_string()))
+                            }
+                        } else if hop_norm.starts_with('/') {
+                            (format!("file://{}", hop_norm), None)
+                        } else {
+                            (hop_norm, Some("%SRCROOT%".to_string()))
+                        };
+                        tf_locs.push(SarifThreadFlowLocation {
+                            location: SarifLocationWithMessage {
+                                physical_location: SarifPhysicalLocation {
+                                    artifact_location: SarifArtifactLocation {
+                                        uri: encode_uri(&hop_raw_uri),
+                                        uri_base_id: hop_base_id,
+                                    },
+                                    region: SarifRegion {
+                                        start_line: hop_line,
+                                        start_column: Some(1),
+                                        snippet: None,
+                                    },
+                                },
+                                message: SarifMessage {
+                                    text: if detail.is_empty() {
+                                        format!("Step {}: {}:{}", step_idx + 1, hop_file, hop_line)
+                                    } else {
+                                        detail.to_string()
+                                    },
+                                },
+                            },
+                            nesting_level: Some(if step_idx == 0 { 0 } else { 1 }),
+                        });
+                    }
+                }
+                if tf_locs.len() >= 2 {
+                    Some(vec![SarifCodeFlow {
+                        thread_flows: vec![SarifThreadFlow { locations: tf_locs }],
+                    }])
+                } else {
+                    None
+                }
             });
 
             sarif_results.push(SarifResult {
@@ -316,6 +427,8 @@ impl SarifGenerator {
                         },
                     },
                 }],
+                code_flows,
+                partial_fingerprints,
                 properties: Some(SarifResultProperties {
                     severity: Some(finding.severity.clone()),
                     category: Some(finding.vulnerability_class.clone()),

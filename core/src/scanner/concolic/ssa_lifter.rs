@@ -599,6 +599,11 @@ impl SsaLifter {
                         "*=" => SsaInstruction::Mul(new_ssa.clone(), prev_ssa, right_var),
                         "/=" => SsaInstruction::Div(new_ssa.clone(), prev_ssa, right_var),
                         "%=" => SsaInstruction::Mod(new_ssa.clone(), prev_ssa, right_var),
+                        "&=" => SsaInstruction::BitAnd(new_ssa.clone(), prev_ssa, right_var),
+                        "|=" => SsaInstruction::BitOr(new_ssa.clone(), prev_ssa, right_var),
+                        "^=" => SsaInstruction::BitXor(new_ssa.clone(), prev_ssa, right_var),
+                        "<<=" => SsaInstruction::Shl(new_ssa.clone(), prev_ssa, right_var),
+                        ">>=" | ">>>=" => SsaInstruction::Shr(new_ssa.clone(), prev_ssa, right_var),
                         _ => SsaInstruction::Add(new_ssa.clone(), prev_ssa, right_var),
                     };
                     self.instructions.push(instr);

@@ -227,7 +227,7 @@ pub fn builtin_remediation_rules() -> Vec<RemediationRule> {
             id: "CWE-330-MATH-RANDOM-JS",
             description: "Math.random() is not cryptographically secure. Replace with crypto.getRandomValues().",
             detect_pattern: "Math.random()",
-            replacement: "crypto.getRandomValues(new Uint8Array(1))[0] / 255",
+            replacement: "(crypto.getRandomValues(new Uint32Array(1))[0] / 4294967296)",
         },
         RemediationRule {
             id: "CWE-261-PLAINTEXT-JWT",
@@ -284,30 +284,32 @@ pub fn builtin_remediation_rules() -> Vec<RemediationRule> {
             replacement: "arc4random()",
         },
 
-        // ── Post-Quantum Cryptography Migrations ──
+        // ── Go (stdlib crypto & Go 1.24+ TLS 1.3 X25519MLKEM768) ──
         RemediationRule {
-            id: "PQC-MIGRATE-RSA-PY",
-            description: "Python RSA key generation is vulnerable to Shor's algorithm. Migrate to Open Quantum Safe (liboqs-python) ML-KEM.",
-            detect_pattern: "RSA.generate(",
-            replacement: "oqs.KeyEncapsulation('ML-KEM-768').generate_keypair()  # Migrated from RSA.generate(",
+            id: "PQC-MIGRATE-TLS-CURVE-GO",
+            description: "Go classical tls.CurveP256 lacks post-quantum key exchange. Upgrade to Go 1.24+ tls.X25519MLKEM768.",
+            detect_pattern: "tls.CurveP256",
+            replacement: "tls.X25519MLKEM768",
         },
         RemediationRule {
-            id: "PQC-MIGRATE-RSA-GO",
-            description: "Go rsa.GenerateKey is vulnerable to Shor's algorithm. Migrate to Cloudflare Circl ML-KEM-768.",
-            detect_pattern: "rsa.GenerateKey(rand.Reader",
-            replacement: "mlkem768.GenerateKeyPair()  // Migrated from rsa.GenerateKey(",
+            id: "CWE-327-MD5-GO",
+            description: "Go md5.New() is collision-broken. Replace with sha256.New().",
+            detect_pattern: "md5.New()",
+            replacement: "sha256.New()",
         },
+        RemediationRule {
+            id: "CWE-327-SHA1-GO",
+            description: "Go sha1.New() is collision-broken. Replace with sha256.New().",
+            detect_pattern: "sha1.New()",
+            replacement: "sha256.New()",
+        },
+
+        // ── Post-Quantum Cryptography Migrations (complete balanced call expressions only) ──
         RemediationRule {
             id: "PQC-MIGRATE-RSA-RS",
-            description: "Rust Rsa::generate is vulnerable to Shor's algorithm. Migrate to pqcrypto_kyber::kyber768 or fips203.",
+            description: "Rust Rsa::generate(2048) is vulnerable to Shor's algorithm. Migrate to NIST FIPS 203 ml_kem::MlKem768.",
             detect_pattern: "Rsa::generate(2048)",
-            replacement: "pqcrypto_kyber::kyber768::keypair()  // Migrated to NIST FIPS 203 ML-KEM",
-        },
-        RemediationRule {
-            id: "PQC-MIGRATE-RSA-NODE",
-            description: "Node.js generateKeyPairSync for RSA is vulnerable. Migrate to ML-KEM or @noble/post-quantum.",
-            detect_pattern: "generateKeyPairSync('rsa'",
-            replacement: "mlkem768.keygen()  // Migrated from generateKeyPairSync('rsa'",
+            replacement: "ml_kem::MlKem768::generate(&mut rand_core::OsRng)",
         },
     ]
 }
@@ -376,19 +378,89 @@ impl SemanticPatcher {
 
         let mut patched_lines: Vec<String> = source.lines().map(str::to_string).collect();
         let mut rules_applied = Vec::new();
+        let mut in_block_comment = vec![false; patched_lines.len()];
+        {
+            let mut inside_comment = false;
+            for (i, line) in patched_lines.iter().enumerate() {
+                in_block_comment[i] = inside_comment;
+                let mut idx = 0usize;
+                let bytes = line.as_bytes();
+                let mut str_delim: Option<u8> = None;
+                while idx < bytes.len() {
+                    if inside_comment {
+                        if idx + 1 < bytes.len() && bytes[idx] == b'*' && bytes[idx + 1] == b'/' {
+                            inside_comment = false;
+                            idx += 2;
+                        } else {
+                            idx += 1;
+                        }
+                    } else if let Some(q) = str_delim {
+                        if bytes[idx] == b'\\' && idx + 1 < bytes.len() {
+                            idx += 2;
+                        } else if bytes[idx] == q {
+                            str_delim = None;
+                            idx += 1;
+                        } else {
+                            idx += 1;
+                        }
+                    } else if bytes[idx] == b'"' || bytes[idx] == b'\'' {
+                        str_delim = Some(bytes[idx]);
+                        idx += 1;
+                    } else if idx + 1 < bytes.len() && bytes[idx] == b'/' && bytes[idx + 1] == b'*' {
+                        inside_comment = true;
+                        in_block_comment[i] = true;
+                        idx += 2;
+                    } else if idx + 1 < bytes.len() && bytes[idx] == b'/' && bytes[idx + 1] == b'/' {
+                        break;
+                    } else {
+                        idx += 1;
+                    }
+                }
+            }
+        }
 
         for rule in &self.rules {
             let needs_word_boundary = rule.detect_pattern.as_bytes().first().is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
-            for line in patched_lines.iter_mut() {
+            for (line_idx, line) in patched_lines.iter_mut().enumerate() {
+                if in_block_comment[line_idx] {
+                    continue;
+                }
                 let trimmed = line.trim_start();
                 if trimmed.starts_with("//") || trimmed.starts_with('#') || trimmed.starts_with("/*") || trimmed.starts_with('*') {
                     continue;
                 }
                 if line.contains(rule.detect_pattern) {
                     let original_line = line.clone();
+                    // Locate inline comment boundary (outside string literals) so we never rewrite trailing comments
+                    let mut code_limit = line.len();
+                    {
+                        let bytes = line.as_bytes();
+                        let mut k = 0;
+                        let mut q: Option<u8> = None;
+                        while k < bytes.len() {
+                            if let Some(delim) = q {
+                                if bytes[k] == b'\\' && k + 1 < bytes.len() {
+                                    k += 2;
+                                    continue;
+                                }
+                                if bytes[k] == delim {
+                                    q = None;
+                                }
+                            } else if bytes[k] == b'"' || bytes[k] == b'\'' {
+                                q = Some(bytes[k]);
+                            } else if bytes[k] == b'#'
+                                || (k + 1 < bytes.len() && bytes[k] == b'/' && (bytes[k + 1] == b'/' || bytes[k + 1] == b'*'))
+                            {
+                                code_limit = k;
+                                break;
+                            }
+                            k += 1;
+                        }
+                    }
                     let mut new_line = String::with_capacity(line.len());
                     let mut scan = 0usize;
-                    while let Some(rel) = line[scan..].find(rule.detect_pattern) {
+                    while scan < code_limit {
+                        let Some(rel) = line[scan..code_limit].find(rule.detect_pattern) else { break };
                         let abs = scan + rel;
                         let boundary_ok = !needs_word_boundary || abs == 0 || {
                             let prev = line.as_bytes()[abs - 1];

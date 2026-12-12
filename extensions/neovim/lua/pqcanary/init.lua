@@ -23,8 +23,23 @@ M.config = {
   auto_quickfix = false,
   prefer_cli = false,
   mesh_url = "http://localhost:8080",
-  enable_mesh_sync = true,
+  enable_mesh_sync = false,
 }
+
+local function is_valid_mesh_url(url)
+  if type(url) ~= "string" then return false end
+  local trimmed = url:gsub("^%s+", ""):gsub("%s+$", "")
+  if not trimmed:match("^https?://[A-Za-z0-9%.%-_:%[%]]+[/A-Za-z0-9%.%-_]*$") then
+    return false
+  end
+  local is_loopback = trimmed:match("^https?://localhost[:/]") or trimmed:match("^https?://localhost$")
+    or trimmed:match("^https?://127%.0%.0%.1[:/]") or trimmed:match("^https?://127%.0%.0%.1$")
+    or trimmed:match("^https?://%[::1%][:/]") or trimmed:match("^https?://%[::1%]$")
+  if not is_loopback and not trimmed:match("^https://") then
+    return false
+  end
+  return true
+end
 
 -- Per-buffer stats cache
 M.buffer_stats = {}
@@ -93,7 +108,7 @@ function M.scan_buffer(bufnr, force)
     end
   end
 
-  if M.config.prefer_cli and file_path ~= "" then
+  if M.config.prefer_cli and file_path ~= "" and not vim.bo[bufnr].modified then
     local dispatched = scanner.scan_with_cli(bufnr, file_path, function(diagnostics, stats)
       apply_results(diagnostics, stats)
     end, M.config.min_severity)
@@ -206,14 +221,32 @@ function M.apply_fix()
   end
 
   local line = vim.api.nvim_buf_get_lines(bufnr, cur_line_idx, cur_line_idx + 1, false)[1] or ""
-  local new_line = string.sub(line, 1, diag.col) .. replacement .. string.sub(line, diag.end_col + 1)
+  local char_before = diag.col > 0 and string.sub(line, diag.col, diag.col) or ""
+  local char_after = diag.end_col < #line and string.sub(line, diag.end_col + 1, diag.end_col + 1) or ""
+  local is_quoted = (char_before == '"' and char_after == '"')
+    or (char_before == "'" and char_after == "'")
+    or (char_before == "`" and char_after == "`")
+  local ft = vim.bo[bufnr].filetype or ""
+  local is_config_ft = ft == "yaml" or ft == "toml" or ft == "json" or ft == "dosini" or ft == "conf" or ft == "cfg"
 
-  vim.api.nvim_buf_set_lines(bufnr, cur_line_idx, cur_line_idx + 1, false, { new_line })
-  nvim_patches_count = nvim_patches_count + 1
-  vim.notify(
-    string.format("PQCanary: Replaced '%s' with '%s' (NIST FIPS PQC Compliant)", matched_text, replacement),
-    vim.log.levels.INFO
-  )
+  if is_quoted or is_config_ft then
+    local new_line = string.sub(line, 1, diag.col) .. replacement .. string.sub(line, diag.end_col + 1)
+    vim.api.nvim_buf_set_lines(bufnr, cur_line_idx, cur_line_idx + 1, false, { new_line })
+    nvim_patches_count = nvim_patches_count + 1
+    vim.notify(
+      string.format("PQCanary: Replaced '%s' with '%s' (NIST FIPS PQC Compliant)", matched_text, replacement),
+      vim.log.levels.INFO
+    )
+  else
+    local cmt = (ft == "python" or ft == "sh" or ft == "yaml" or ft == "toml" or ft == "ruby") and "#" or "//"
+    local todo_line = string.format("%s TODO(PQCanary): Replace '%s' with '%s' (%s)", cmt, matched_text, replacement, tostring(rule.id or "PQC"))
+    vim.api.nvim_buf_set_lines(bufnr, cur_line_idx, cur_line_idx, false, { todo_line })
+    nvim_patches_count = nvim_patches_count + 1
+    vim.notify(
+      string.format("PQCanary: Inserted safe TODO remediation comment for '%s' -> '%s' (avoids breaking code syntax).", matched_text, replacement),
+      vim.log.levels.INFO
+    )
+  end
 
   -- Re-scan immediately and broadcast remediation event to PQMesh
   M.scan_buffer(bufnr, true)
@@ -241,7 +274,7 @@ function M.status_info()
 
   local lines = {
     "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
-    string.format(" 🛡️  PQCanary Quantum Security Posture: Grade %s", stats.grade),
+    string.format(" [PQCanary] Quantum Security Posture: Grade %s", stats.grade),
     "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
     string.format(" Total Issues Found : %d", stats.total),
     string.format(" • Critical (RSA/ECC) : %d", stats.counts.CRITICAL or 0),
@@ -263,9 +296,9 @@ function M.get_status(bufnr)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
   local stats = M.buffer_stats[bufnr]
   if not stats or stats.total == 0 then
-    return "🛡️ PQ: A+"
+    return "PQ: A+"
   end
-  return string.format("🛡️ PQ: %s (%d vuln)", stats.grade, (stats.counts.CRITICAL or 0) + (stats.counts.HIGH or 0))
+  return string.format("PQ: %s (%d vuln)", stats.grade, (stats.counts.CRITICAL or 0) + (stats.counts.HIGH or 0))
 end
 
 --- Toggle PQCanary active state
@@ -284,7 +317,7 @@ end
 --- Synchronize node state and findings with the PQMesh fleet bus
 --- @param active_context string|nil
 function M.sync_mesh(active_context)
-  if not M.config.enable_mesh_sync then return end
+  if not M.config.enable_mesh_sync or not is_valid_mesh_url(M.config.mesh_url) then return end
   local ctx = active_context or vim.fn.expand("%:t")
   if ctx == "" then ctx = "Neovim Active Buffer" end
 
@@ -299,7 +332,7 @@ function M.sync_mesh(active_context)
     node_id = "node-neovim-wkst",
     medium = "neovim",
     label = "Neovim Editor",
-    version = "0.1.1",
+    version = "0.1.2",
     endpoint = "nvim://localhost",
     active_context = ctx,
     findings_count = total_findings,
@@ -307,7 +340,8 @@ function M.sync_mesh(active_context)
     patches_applied = nvim_patches_count,
   })
 
-  local cmd = { "curl", "-s", "-X", "POST", M.config.mesh_url .. "/mesh/register", "-H", "Content-Type: application/json", "-d", payload }
+  local base_url = M.config.mesh_url:gsub("/+$", "")
+  local cmd = { "curl", "-s", "--max-time", "3", "-X", "POST", "-H", "Content-Type: application/json", "-d", payload, "--", base_url .. "/mesh/register" }
   if vim.fn.executable("curl") == 1 then
     vim.fn.jobstart(cmd, { detach = true })
   end
@@ -318,7 +352,7 @@ end
 --- @param details string
 --- @param severity string|nil
 function M.broadcast_mesh_event(title, details, severity)
-  if not M.config.enable_mesh_sync then return end
+  if not M.config.enable_mesh_sync or not is_valid_mesh_url(M.config.mesh_url) then return end
   local sev = severity or "INFO"
   local payload = vim.json.encode({
     source_node_id = "node-neovim-wkst",
@@ -327,7 +361,8 @@ function M.broadcast_mesh_event(title, details, severity)
     details = details,
     severity = sev,
   })
-  local cmd = { "curl", "-s", "-X", "POST", M.config.mesh_url .. "/mesh/event", "-H", "Content-Type: application/json", "-d", payload }
+  local base_url = M.config.mesh_url:gsub("/+$", "")
+  local cmd = { "curl", "-s", "--max-time", "3", "-X", "POST", "-H", "Content-Type: application/json", "-d", payload, "--", base_url .. "/mesh/event" }
   if vim.fn.executable("curl") == 1 then
     vim.fn.jobstart(cmd, { detach = true })
   end
@@ -339,7 +374,12 @@ function M.mesh_status()
     vim.notify("PQCanary: curl not found to query PQMesh fleet.", vim.log.levels.WARN)
     return
   end
-  local cmd = { "curl", "-s", M.config.mesh_url .. "/mesh/summary" }
+  if not is_valid_mesh_url(M.config.mesh_url) then
+    vim.notify("PQCanary: Invalid mesh_url '" .. tostring(M.config.mesh_url) .. "'. Use http://localhost:<port> or https://.", vim.log.levels.ERROR)
+    return
+  end
+  local base_url = M.config.mesh_url:gsub("/+$", "")
+  local cmd = { "curl", "-s", "--max-time", "4", "--", base_url .. "/mesh/summary" }
   vim.fn.jobstart(cmd, {
     stdout_buffered = true,
     on_stdout = function(_, data)
@@ -405,7 +445,14 @@ function M.setup(opts)
     M.mesh_status()
   end, { desc = "Inspect distributed PQMesh fleet status across all mediums" })
 
-  -- Start periodic PQMesh fleet heartbeat
+  -- Stop any prior heartbeat timer before creating a new one (prevents duplicate uv_timer leaks on re-setup)
+  if mesh_heartbeat_timer then
+    pcall(function()
+      mesh_heartbeat_timer:stop()
+      mesh_heartbeat_timer:close()
+    end)
+    mesh_heartbeat_timer = nil
+  end
   if M.config.enable_mesh_sync then
     M.sync_mesh("Neovim Editor Online")
     local uv = vim.uv or vim.loop
@@ -446,6 +493,26 @@ function M.setup(opts)
         debounce_timers[b] = nil
       end
       M.buffer_stats[b] = nil
+    end,
+  })
+
+  vim.api.nvim_create_autocmd("VimLeavePre", {
+    group = group,
+    callback = function()
+      if mesh_heartbeat_timer then
+        pcall(function()
+          mesh_heartbeat_timer:stop()
+          mesh_heartbeat_timer:close()
+        end)
+        mesh_heartbeat_timer = nil
+      end
+      for b, t in pairs(debounce_timers) do
+        pcall(function()
+          t:stop()
+          t:close()
+        end)
+        debounce_timers[b] = nil
+      end
     end,
   })
 end

@@ -11,9 +11,10 @@ PQCanary evaluates cryptographic assets against the final standards published by
 | Standard | Algorithm Name | Mathematical Primitive | Parameter Sets | Primary Use Case |
 | :--- | :--- | :--- | :--- | :--- |
 | **FIPS 203** | **ML-KEM** (Kyber) | Module Learning With Errors (M-LWE) | ML-KEM-512 (Cat 1)<br>ML-KEM-768 (Cat 3)<br>ML-KEM-1024 (Cat 5) | General public-key encryption and key encapsulation |
-| **FIPS 204** | **ML-DSA** (Dilithium) | Module Learning With Errors (M-LWE) | ML-DSA-44 (Cat 2)<br>ML-DSA-65 (Cat 3)<br>ML-DSA-87 (Cat 5) | General digital signatures for identity and transactions |
+| **FIPS 204** | **ML-DSA** (Dilithium) | Module-LWE & Module-SIS | ML-DSA-44 (Cat 2)<br>ML-DSA-65 (Cat 3)<br>ML-DSA-87 (Cat 5) | General digital signatures for identity and transactions |
 | **FIPS 205** | **SLH-DSA** (SPHINCS+) | Stateless Hash-Based Trees | SLH-DSA-SHA2-128/192/256<br>SLH-DSA-SHAKE-128/192/256 | High-assurance signatures without lattice assumptions |
-| **FIPS 206** | **FN-DSA** (Falcon) | Fast-Fourier Lattice Vectors | Falcon-512<br>Falcon-1024 | Compact digital signatures for constrained bandwidth |
+| **Draft FIPS 206** | **FN-DSA** (Falcon) | Fast-Fourier Lattice Vectors (NTRU) | FN-DSA-512 (Cat 1)<br>FN-DSA-1024 (Cat 5) | Compact digital signatures for constrained bandwidth (draft) |
+| **Draft FIPS 207** | **HQC** | Hamming Quasi-Cyclic Codes | HQC-128 (Cat 1)<br>HQC-192 (Cat 3)<br>HQC-256 (Cat 5) | Non-lattice code-based backup KEM (NIST selected March 2025) |
 
 ---
 
@@ -23,9 +24,9 @@ For National Security Systems (NSS) and high-consequence enterprise environments
 
 | Security Domain | Classical Requirement | CNSA 2.0 Algorithm | Adoption Milestone | Exclusivity Deadline |
 | :--- | :--- | :--- | :--- | :--- |
-| **Software & Firmware Signing** | RSA-4096 / ECDSA P-384 | ML-DSA-87 / SLH-DSA-256 | Immediate (2025) | 2030 (Classical Forbidden) |
+| **Software & Firmware Signing** | RSA-4096 / ECDSA P-384 | LMS / XMSS (SP 800-208) & ML-DSA-87 | Immediate (2025) | 2030 (Classical Forbidden) |
 | **Web Browsers & Servers (TLS)** | RSA-2048 / ECDHE P-256 | ML-KEM-1024 & ML-DSA-87 | Preferred (2026) | 2033 (Classical Forbidden) |
-| **Cloud Key Management (KMS)** | AES-128 / RSA-2048 | AES-256 / ML-KEM-1024 | Planning (2025) | 2031 (Classical Forbidden) |
+| **Cloud Services & Key Management (KMS)** | AES-128 / RSA-2048 | AES-256 / ML-KEM-1024 | Preferred (2025–2026) | 2033 (Classical Forbidden) |
 | **Network Infrastructure (VPN)** | IKEv2 / IPsec ECDHE | ML-KEM-1024 / PQC Hybrid | Immediate (2026) | 2030 (Classical Forbidden) |
 | **Symmetric Encryption** | AES-128 / AES-192 | AES-256 | Mandatory | Mandatory |
 | **Cryptographic Hashing** | SHA-256 | SHA-384 / SHA-512 | Mandatory | Mandatory |
@@ -63,10 +64,10 @@ Using `pqcanary hndl -x <MIGRATION> -y <SHELF_LIFE> -z <THREAT>`, PQCanary calcu
 
 ## 4. Quantum Risk Assessment and Migration Model (QRAMM)
 
-PQCanary provides an automated implementation of the QRAMM framework, assigning organizations a composite Post-Quantum Readiness Score (0 to 100) based on five capability dimensions:
+PQCanary implements an automated QRAMM evaluator (`core/src/scanner/qramm.rs`), grouping discovered cryptographic assets into three Cryptographic Vulnerability Identification practices (**`CVI-1.1`** Public-Key & Asymmetric Discovery, **`CVI-1.2`** Symmetric, Hash & Secret Discovery, and **`CVI-1.3`** Transport, Certificate & Protocol Compliance) and computing a composite Post-Quantum Readiness Score (0 to 100):
 
-1. **Cryptographic Discovery & Inventory (25%)**: Completeness of CBOM asset identification across source, binaries, and network endpoints.
-2. **Vulnerability Mitigation (25%)**: Proportion of classical asymmetric keys (RSA, ECC) replaced with NIST PQC or hybrid algorithms.
-3. **Cryptographic Agility (20%)**: Decoupling of cipher implementations from business logic to enable seamless key and algorithm rotation.
-4. **Hardware & Physical Security (15%)**: Protection against thermodynamic and differential fault side channels.
-5. **Policy & Compliance Governance (15%)**: Automated CI/CD quality gates preventing classical cryptographic regressions.
+$$\text{Readiness Score} = \frac{N_{\text{safe}} + 0.8 \cdot N_{\text{hybrid}} + 0.3 \cdot N_{\text{partial}}}{N_{\text{total}}} \times 100$$
+
+To prevent deceptive high scores when unmitigated critical risks exist, the engine enforces strict posture caps:
+- Capped at **$\le 49.0$** whenever any `CRITICAL` cryptographic finding is present.
+- Capped at **$\le 79.0$** whenever any quantum-`VULNERABLE` finding remains unmitigated.

@@ -17,6 +17,9 @@ web/src-tauri/gen/apple/
 *.dll
 *.so
 *.dylib
+*.jar
+*.class
+agents/**/*.o
 *.msi
 *.apk
 *.aab

@@ -1,6 +1,6 @@
 /**
  * PQCanary Browser Extension Popup Controller
- * Executes live website cryptographic audits using the 193 PQCanary rule catalog.
+ * Executes live website cryptographic audits using the 199 PQCanary rule catalog.
  * Copyright (C) 2026 Matvei Igumnov - Apache License 2.0
  */
 
@@ -106,7 +106,9 @@ document.addEventListener("DOMContentLoaded", async () => {
       };
     }
 
-    const findings = executeRuleAudit(pageData);
+    const storedPrefs = await chrome.storage.local.get(["minSeverity"]).catch(() => ({}));
+    const minSeverity = String(storedPrefs.minSeverity || "LOW").toUpperCase();
+    const findings = executeRuleAudit(pageData, minSeverity);
     renderAuditResults(findings, pageData);
 
     btnScanSite.disabled = false;
@@ -133,25 +135,32 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   function compileRuleRegex(rawPattern) {
-    let flags = "";
+    const flagSet = new Set();
     let stripped = rawPattern.replace(/\(\?([imsx-]+)\)/g, (_, spec) => {
       const pos = spec.split("-")[0];
-      if (pos.includes("i") && !flags.includes("i")) flags += "i";
-      if (pos.includes("m") && !flags.includes("m")) flags += "m";
-      if (pos.includes("s") && !flags.includes("s")) flags += "s";
+      if (pos.includes("i")) flagSet.add("i");
+      if (pos.includes("m")) flagSet.add("m");
+      if (pos.includes("s")) flagSet.add("s");
       return "";
     });
-    if (/\(\?[imsx-]+:/i.test(stripped)) {
-      return null;
-    }
+    stripped = stripped.replace(/\(\?([imsx-]+):/g, (_, spec) => {
+      const pos = spec.split("-")[0];
+      if (pos.includes("i")) flagSet.add("i");
+      if (pos.includes("m")) flagSet.add("m");
+      if (pos.includes("s")) flagSet.add("s");
+      return "(?:";
+    });
     try {
-      return new RegExp(stripped, flags);
+      return new RegExp(stripped, Array.from(flagSet).join(""));
     } catch {
       return null;
     }
   }
 
-  function executeRuleAudit(pageData) {
+  const SEVERITY_RANKS = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1, INFO: 0 };
+
+  function executeRuleAudit(pageData, minSeverity = "LOW") {
+    const minRank = SEVERITY_RANKS[String(minSeverity || "LOW").toUpperCase()] ?? 1;
     const findings = [];
     const seenRuleIds = new Set();
 
@@ -184,7 +193,7 @@ document.addEventListener("DOMContentLoaded", async () => {
             seenRuleIds.add("ASYM-RSA-001");
           }
         }
-        if (/ecdsa|ecdh|curve25519|p-256|p-384|p-521/i.test(algo)) {
+        if (/ecdsa|ecdh|ed25519|x25519|curve25519|p-256|p-384|p-521/i.test(algo)) {
           if (!seenRuleIds.has("ASYM-ECC-001")) {
             findings.push({
               id: "ASYM-ECC-001",
@@ -195,6 +204,45 @@ document.addEventListener("DOMContentLoaded", async () => {
               remediation: "Upgrade key exchange to NIST FIPS 203 (ML-KEM-768) and digital signatures to NIST FIPS 204 (ML-DSA-65)."
             });
             seenRuleIds.add("ASYM-ECC-001");
+          }
+        }
+        if (/sha-?1|md5/i.test(algo)) {
+          if (!seenRuleIds.has("HASH-WEAK-WEBCRYPTO")) {
+            findings.push({
+              id: "HASH-WEAK-WEBCRYPTO",
+              name: "Deprecated Hash Algorithm in WebCrypto API",
+              severity: "HIGH",
+              quantum_risk: "Vulnerable",
+              description: `Active WebCrypto API invoked with broken hash "${algo}". SHA-1/MD5 are collision-broken classically.`,
+              remediation: "Replace with SHA-256, SHA-384, or SHA-512."
+            });
+            seenRuleIds.add("HASH-WEAK-WEBCRYPTO");
+          }
+        }
+        if (/pbkdf2/i.test(algo)) {
+          if (!seenRuleIds.has("KDF-PBKDF2-WEBCRYPTO")) {
+            findings.push({
+              id: "KDF-PBKDF2-WEBCRYPTO",
+              name: "PBKDF2 Password KDF Detected in WebCrypto",
+              severity: "LOW",
+              quantum_risk: "Partial",
+              description: `Active WebCrypto API invoked "${algo}". Verify iteration count (>= 600,000 for SHA-256) or migrate to Argon2id.`,
+              remediation: "Ensure OWASP-recommended PBKDF2 iteration counts or migrate password hashing to Argon2id."
+            });
+            seenRuleIds.add("KDF-PBKDF2-WEBCRYPTO");
+          }
+        }
+        if (/aes-(?:gcm|cbc|ctr|kw)-128\b/i.test(algo)) {
+          if (!seenRuleIds.has("SYM-AES128-WEBCRYPTO")) {
+            findings.push({
+              id: "SYM-AES128-WEBCRYPTO",
+              name: "128-Bit AES Key in WebCrypto API",
+              severity: "MEDIUM",
+              quantum_risk: "Partial",
+              description: `Active WebCrypto API invoked 128-bit symmetric cipher "${algo}". Grover's algorithm halves symmetric key security.`,
+              remediation: "Upgrade symmetric encryption to AES-256-GCM for CNSA 2.0 / post-quantum 128-bit security margin."
+            });
+            seenRuleIds.add("SYM-AES128-WEBCRYPTO");
           }
         }
       }
@@ -225,7 +273,7 @@ document.addEventListener("DOMContentLoaded", async () => {
           });
           seenRuleIds.add("LIB-ELLIPTIC");
         }
-        if (sig.includes("Node Forge") && !seenRuleIds.has("LIB-FORGE")) {
+        if (sig.includes("Forge") && !seenRuleIds.has("LIB-FORGE")) {
           findings.push({
             id: "LIB-FORGE",
             name: "Classical Node Forge Crypto Library",
@@ -291,6 +339,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       const qrLower = (rule.quantum_risk || "").toLowerCase();
       const sevUpper = (rule.severity || "").toUpperCase();
       if (qrLower === "safe" && sevUpper !== "CRITICAL" && sevUpper !== "HIGH" && sevUpper !== "MEDIUM") continue;
+      if ((SEVERITY_RANKS[sevUpper] ?? 0) < minRank) continue;
       const regex = compileRuleRegex(rule.regex_pattern);
       if (regex && (regex.test(combinedCode) || regex.test(pageData.url))) {
         findings.push({
@@ -307,7 +356,10 @@ document.addEventListener("DOMContentLoaded", async () => {
       }
     }
 
-    return findings;
+    return findings.filter(f => {
+      const sev = (f.severity || "INFO").toUpperCase();
+      return sev === "INFO" || (SEVERITY_RANKS[sev] ?? 0) >= minRank;
+    });
   }
 
   function renderAuditResults(findings, pageData) {
@@ -327,13 +379,13 @@ document.addEventListener("DOMContentLoaded", async () => {
     findingsPillEl.textContent = totalCount;
 
     // Determine Security Health Grade
-    let grade = safeCount > 0 ? "A+" : "A";
+    let grade = safeCount > 0 ? "A+" : "OK";
     let gradeClass = "grade-a";
-    let statusText = safeCount > 0 ? "Post-Quantum Safe & Compliant" : "CLEAN: Zero Quantum Security Deficits";
+    let statusText = safeCount > 0 ? "Post-Quantum Cryptography Detected" : "DOM & Client Scripts Clean";
     let summaryText = safeCount > 0
-      ? "Conforms to NIST FIPS 203 (ML-KEM) and FIPS 204 (ML-DSA) standards."
-      : "Analyzed webpage contains no classical cryptographic vulnerabilities.";
-    let badgeColor = "#10B981";
+      ? "Page scripts reference FIPS 203/204 primitives. Use Deep Audit to verify live TLS 1.3 server key_share."
+      : "No classical cryptography detected in inspected page scripts. Use Deep Audit for live TLS 1.3 key_share probing.";
+    let badgeColor = safeCount > 0 ? "#10B981" : "#3B82F6";
 
     if (!pageData.isHttps) {
       grade = "F";
@@ -393,15 +445,17 @@ document.addEventListener("DOMContentLoaded", async () => {
             <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
             <polyline points="22 4 12 14.01 9 11.01"/>
           </svg>
-          <div style="color: #10B981; font-weight: 500;">Zero Quantum Deficits Detected</div>
+          <div style="color: #10B981; font-weight: 500;">No Vulnerable Client Scripts Detected</div>
           <div style="font-size: 0.68rem; color: #71717a; margin-top: 2px;">
-            Target conforms to post-quantum standards.
+            Client DOM scripts and WebCrypto calls appear clean. Use Deep Audit to verify live TLS 1.3 key_share.
           </div>
         </div>
       `;
     } else {
+      const allowedSevs = new Set(["critical", "high", "medium", "low", "info"]);
       findingsListEl.innerHTML = findings.map(f => {
-        const severityClass = `severity-${(f.severity || "info").toLowerCase()}`;
+        const rawSev = (f.severity || "info").toLowerCase();
+        const severityClass = `severity-${allowedSevs.has(rawSev) ? rawSev : "info"}`;
         return `
           <div class="pq-finding-card ${severityClass}">
             <div class="pq-finding-top">

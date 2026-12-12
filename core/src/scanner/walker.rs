@@ -40,8 +40,7 @@ impl MonorepoWalker {
                                || name == ".vscode" || name == "node_modules" || name == "target"
                                || name == "dist" || name == "build" || name == ".next" || name == "out"
                                || name == ".vinxi" || name == ".output" || name == ".turbo" || name == ".cache"
-                               || name == "vendor" || name == ".notes" || name == "inspiration"
-                               || name == "artei-main"
+                               || name == "vendor" || name == ".notes"
                            {
                                return false;
                            }

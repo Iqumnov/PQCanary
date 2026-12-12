@@ -12,7 +12,7 @@ The **PQCanary Browser Extension** audits the cryptographic security of the webs
 ### Features
 - **Real-Time Website Scan**: Inspects active DOM, loaded JavaScript bundles, and WebCrypto API invocations (`window.crypto.subtle`).
 - **Executive Security Health Grade**: Computes grades from **A+** (Post-Quantum Safe) to **F** (Insecure Plaintext Transport).
-- **193+ Cryptographic Rules Engine**: Runs the full PQCanary rule catalog directly in the browser with zero external dependencies.
+- **199 Cryptographic Rules Engine**: Runs the full PQCanary rule catalog directly in the browser with zero external dependencies.
 - **1-Click Deep Scan**: Directly links into the full PQCanary Web Dashboard for network TLS cipher suite analysis.
 - **Glassmorphism Dark Theme**: Matches PQCanary's aesthetic with interactive button physics and amber status badges.
 
@@ -24,7 +24,7 @@ The **PQCanary Browser Extension** audits the cryptographic security of the webs
 2. Navigate to `chrome://extensions` (or `edge://extensions`, `brave://extensions`).
 3. Enable **Developer mode** toggle in the top-right corner.
 4. Click **Load unpacked**.
-5. Select this folder: `pqcanary/extensions/browser`.
+5. Select this folder: `PQCanary/extensions/browser`.
 6. The PQCanary shield icon will appear in your browser toolbar!
 
 For Firefox:
@@ -39,6 +39,7 @@ For Firefox:
 - `manifest.json`: Manifest V3 specification.
 - `popup.html` & `popup.css`: Extension interface.
 - `popup.js`: Controller that orchestrates DOM analysis, runs rules, and calculates the health grade.
-- `content.js`: Injected script that extracts loaded script sources and captures runtime WebCrypto API usages.
+- `content.js`: Isolated-world script injected at `document_start` that extracts loaded script sources and bridges runtime WebCrypto telemetry via a private `MessageChannel`.
+- `injected.js`: MAIN-world script registered at `document_start` that hooks `window.crypto.subtle` (`generateKey`, `importKey`, `encrypt`, `decrypt`, `sign`, `verify`, `deriveKey`, `digest`) to capture live browser cryptographic algorithm calls.
 - `background.js`: Service worker managing tab events and toolbar badge colors.
-- `rules.js`: Synchronized 193+ post-quantum cryptographic detection signatures.
+- `rules.js`: Synchronized 199 post-quantum cryptographic detection signatures.

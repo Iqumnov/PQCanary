@@ -22,8 +22,15 @@ spec:
         app.kubernetes.io/name: pqcanary
         app.kubernetes.io/component: node-agent
     spec:
-      hostPID: true
+      automountServiceAccountToken: false
+      hostPID: false
       hostNetwork: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       tolerations:
         - operator: Exists
           effect: NoSchedule
@@ -31,13 +38,17 @@ spec:
           effect: NoExecute
       containers:
         - name: node-auditor
-          image: ghcr.io/iqumnov/pqcanary:latest
+          image: ghcr.io/iqumnov/pqcanary:0.1.2
           imagePullPolicy: IfNotPresent
           command:
             - "/usr/local/bin/pqcanary"
             - "serve"
             - "--port"
             - "8080"
+          ports:
+            - name: http-api
+              containerPort: 8080
+              protocol: TCP
           env:
             - name: NODE_NAME
               valueFrom:
@@ -51,10 +62,16 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
-            - name: SCAN_INTERVAL_SECONDS
-              value: "60"
-            - name: RUST_LOG
-              value: "info,pqcanary=debug"
+            - name: PQCANARY_BIND_ADDR
+              value: "0.0.0.0"
+            - name: PQCANARY_SCAN_ROOT
+              value: "/host/etc/ssl"
+            - name: PQCANARY_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: pqcanary-secrets
+                  key: api-token
+                  optional: false
           resources:
             requests:
               cpu: "100m"
@@ -71,33 +88,71 @@ spec:
             capabilities:
               drop:
                 - ALL
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http-api
+            initialDelaySeconds: 5
+            periodSeconds: 15
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http-api
+            initialDelaySeconds: 2
+            periodSeconds: 10
+            timeoutSeconds: 2
           volumeMounts:
-            - name: host-proc
-              mountPath: /host/proc
-              readOnly: true
             - name: host-etc-ssl
               mountPath: /host/etc/ssl
-              readOnly: true
-            - name: host-etc-pki
-              mountPath: /host/etc/pki
-              readOnly: true
-            - name: containerd-sock
-              mountPath: /run/containerd/containerd.sock
               readOnly: true
             - name: tmp-scratch
               mountPath: /tmp/pqcanary-temp
       volumes:
-        - name: host-proc
-          hostPath:
-            path: /proc
         - name: host-etc-ssl
           hostPath:
             path: /etc/ssl
-        - name: host-etc-pki
-          hostPath:
-            path: /etc/pki
-        - name: containerd-sock
-          hostPath:
-            path: /run/containerd/containerd.sock
+            type: Directory
         - name: tmp-scratch
-          emptyDir: {}
+          emptyDir:
+            sizeLimit: 256Mi
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: pqcanary-node-agent-policy
+  namespace: pqcanary
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: pqcanary
+      app.kubernetes.io/component: node-agent
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: pqcanary
+              app.kubernetes.io/component: security-daemon
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: pqcanary
+              app.kubernetes.io/component: security-daemon
+      ports:
+        - protocol: TCP
+          port: 8080
+    - to:
+        - namespaceSelector: {}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53

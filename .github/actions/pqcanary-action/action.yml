@@ -43,15 +43,17 @@ runs:
       uses: actions/cache@v4
       with:
         path: ~/.cargo/bin/pqcanary*
-        key: pqcanary-${{ runner.os }}-0.1.1-${{ hashFiles('cli/src/main.rs', 'Cargo.lock') }}
+        key: pqcanary-${{ runner.os }}-0.1.2-${{ github.action_ref }}
 
     - name: Install PQCanary
       shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
       run: |
         if ! command -v pqcanary &> /dev/null; then
           echo "Building and installing PQCanary CLI from action source..."
-          ACTION_ROOT="${{ github.action_path }}/../.."
-          cargo install --path "${ACTION_ROOT}/cli" --bin pqcanary --locked || cargo build --manifest-path "${ACTION_ROOT}/Cargo.toml" --release --bin pqcanary
+          ACTION_ROOT="$(cd "${ACTION_PATH}/../../.." && pwd)"
+          cargo install --path "${ACTION_ROOT}/cli" --bin pqcanary --locked || cargo build --manifest-path "${ACTION_ROOT}/Cargo.toml" --release --bin pqcanary --locked
           if [ -f "${ACTION_ROOT}/target/release/pqcanary" ]; then
             echo "${ACTION_ROOT}/target/release" >> "$GITHUB_PATH"
           elif [ -f "${ACTION_ROOT}/target/release/pqcanary.exe" ]; then
@@ -61,22 +63,28 @@ runs:
 
     - name: Execute Cryptographic Audit & SARIF Generation
       shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
+        INPUT_SARIF_OUTPUT: ${{ inputs.sarif-output }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
       run: |
-        echo "Executing PQCanary audit on path: ${{ inputs.path }}"
+        echo "Executing PQCanary audit on path: ${INPUT_PATH}"
         BASELINE_ARGS=()
-        if [ -n "${{ inputs.baseline }}" ]; then
-          BASELINE_ARGS=(--baseline "${{ inputs.baseline }}")
+        if [ -n "${INPUT_BASELINE}" ]; then
+          BASELINE_ARGS=(--baseline "${INPUT_BASELINE}")
         fi
-        pqcanary scan "${{ inputs.path }}" \
+        SCAN_EXIT=0
+        pqcanary scan "${INPUT_PATH}" \
           --format sarif \
-          --output "${{ inputs.sarif-output }}" \
+          --output "${INPUT_SARIF_OUTPUT}" \
           "${BASELINE_ARGS[@]}" \
-          --fail-on "${{ inputs.fail-on }}" || SCAN_EXIT=$?
-        
-        echo "Scan completed with status: ${SCAN_EXIT:-0}"
-        if [ "${SCAN_EXIT:-0}" -ne 0 ] && [ "${{ inputs.fail-on }}" != "none" ]; then
-          echo "::error::PQCanary quality gate breached (${{ inputs.fail-on }} vulnerabilities detected)."
-          exit $SCAN_EXIT
+          --fail-on "${INPUT_FAIL_ON}" || SCAN_EXIT=$?
+
+        echo "Scan completed with status: ${SCAN_EXIT}"
+        if [ "${SCAN_EXIT}" -ne 0 ] && [ "${INPUT_FAIL_ON}" != "none" ]; then
+          echo "::error::PQCanary quality gate breached (${INPUT_FAIL_ON} vulnerabilities detected)."
+          exit "${SCAN_EXIT}"
         fi
 
     - name: Upload SARIF to GitHub Code Scanning

@@ -57,36 +57,49 @@ impl AutonomousBotEngine {
         let branch_name = format!("pqcanary/remediate-quantum-debt-{}", short_sha);
         let title = format!("feat(crypto): Autonomous Post-Quantum Migration ({} vulnerabilities remediated)", actionable.len());
 
+        let patcher = crate::refactor::autonomous_pr::SemanticPatcher::new();
         let mut diff_patch = String::new();
         let mut affected = Vec::new();
+        let mut concrete_patches_generated = 0usize;
 
         for (idx, f) in actionable.iter().enumerate() {
             affected.push(f.file_path.clone());
-            if idx < 5 {
+            if idx < 10 {
+                if let Some(ref snip) = f.snippet {
+                    let res = patcher.patch_file(&f.file_path, snip);
+                    if res.is_changed() {
+                        diff_patch.push_str(&res.unified_diff);
+                        diff_patch.push('\n');
+                        concrete_patches_generated += 1;
+                        continue;
+                    }
+                }
                 diff_patch.push_str(&format!(
-                    "--- a/{}\n+++ b/{}\n@@ -{},5 +{},5 @@\n-// LEGACY: {}\n+// PQCANARY-REMEDIATED: Conforms to NIST FIPS 203 / FIPS 204\n+// {}\n\n",
-                    f.file_path, f.file_path, f.line_number, f.line_number, f.description, f.remediation
+                    "# Advisory finding at {}:{} ({}) — manual cryptographic migration required: {}\n",
+                    f.file_path, f.line_number, f.vulnerability_class, f.remediation
                 ));
             }
         }
         affected.sort();
         affected.dedup();
 
-        let lean4_proof = r#"/-- Machine-checked Lean 4 Post-Quantum Security Invariant --/
-theorem pqcanary_remediation_lattice_soundness
-  (p : LatticeParameterSet)
-  (h_sec : PostQuantumSecurityLevel p >= 128) :
-  PostQuantumSecurityLevel p >= 128 :=
-  h_sec
-"#.to_string();
+        let target_pqc_alg = if actionable.iter().any(|f| {
+            let v = f.vulnerability_class.to_ascii_uppercase();
+            v.contains("SIG") || v.contains("ECDSA") || v.contains("DSA")
+        }) {
+            "ML-DSA-65"
+        } else {
+            "ML-KEM-768"
+        };
+        let lean4_proof = crate::omega::hott_prover::HottProver::new().export_lean_proof(target_pqc_alg);
 
         let mut body = String::new();
-        body.push_str("## PQCanary Autonomous Post-Quantum Remediation\n\n");
+        body.push_str("## PQCanary Autonomous Post-Quantum Remediation (Draft PR)\n\n");
         body.push_str(&format!("* **Trigger Commit:** `{}` (Author: {})\n", event.commit_sha, event.author_name));
         body.push_str(&format!("* **Target Branch:** `{}`\n", event.default_branch));
-        body.push_str(&format!("* **Vulnerabilities Remediated:** {}\n\n", actionable.len()));
+        body.push_str(&format!("* **Actionable Findings:** {} ({} automated patches synthesized)\n\n", actionable.len(), concrete_patches_generated));
 
-        body.push_str("### Remediated Security Findings\n\n");
+        body.push_str("### Flagged Cryptographic Findings\n\n");
         body.push_str("| Finding | Severity | File | Remediation |\n");
         body.push_str("| :--- | :--- | :--- | :--- |\n");
         for f in actionable.iter().take(10) {
@@ -95,15 +108,15 @@ theorem pqcanary_remediation_lattice_soundness
             ));
         }
 
-        body.push_str("\n### Machine-Checked Lean 4 Formal Verification Proof\n\n```lean\n");
+        body.push_str("\n### Standalone Lean 4 HoTT Security Proof (Zero-Mathlib, Zero-`sorry`)\n\n```lean\n");
         body.push_str(&lean4_proof);
         body.push_str("```\n\n");
 
-        body.push_str("### Quality Gate Status\n");
-        body.push_str("* **CNSA 2.0 / OMB M-23-02 Conformance:** Passed\n");
-        body.push_str("* **Zero Classical Downgrade Guarantee:** Verified\n");
-        body.push_str("* **AST Concrete Syntax Tree Checks:** 0 Regressions\n\n");
-        body.push_str("> Generated automatically by PQCanary Continuous DevSecOps Autonomous Agent.");
+        body.push_str("### Pre-Merge Verification Checklist\n");
+        body.push_str("* **CI / Unit Test Execution:** Pending repository CI workflow run\n");
+        body.push_str("* **Cryptographic Compatibility Review:** Required before merging from Draft\n");
+        body.push_str("* **Standards Reference:** NIST FIPS 203/204/205, CNSA 2.0, OMB M-23-02\n\n");
+        body.push_str("> Synthesized by PQCanary DevSecOps Bot as a Draft PR for engineer review.");
 
         let api_payload = serde_json::json!({
             "title": title,
@@ -111,7 +124,7 @@ theorem pqcanary_remediation_lattice_soundness
             "head": branch_name,
             "base": event.default_branch,
             "maintainer_can_modify": true,
-            "draft": false
+            "draft": true
         });
 
         Some(AutonomousPullRequest {
@@ -122,7 +135,7 @@ theorem pqcanary_remediation_lattice_soundness
             affected_files: affected,
             patch_diff: diff_patch,
             lean4_formal_proof: lean4_proof,
-            quality_gate_passed: true,
+            quality_gate_passed: concrete_patches_generated > 0,
             github_api_payload_json: api_payload.to_string(),
         })
     }

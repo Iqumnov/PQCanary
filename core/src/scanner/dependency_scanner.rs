@@ -148,11 +148,20 @@ pub static KNOWN_CRYPTO_LIBRARIES: &[KnownCryptoLib] = &[
     KnownCryptoLib {
         name: "pqcrypto-kyber",
         ecosystem: "cargo",
-        is_quantum_safe: true,
-        is_hybrid: true,
+        is_quantum_safe: false,
+        is_hybrid: false,
         algorithms_provided: &["Kyber512", "Kyber768", "Kyber1024"],
-        description: "Post-quantum lattice-based key encapsulation mechanism.",
-        remediation: "NIST post-quantum KEM active.",
+        description: "Pre-standard Round-3 Kyber bindings (wire/domain-separation incompatible with finalized NIST FIPS 203 ML-KEM).",
+        remediation: "Migrate from pre-standard 'pqcrypto-kyber' to finalized NIST FIPS 203 'ml-kem', 'fips203', or 'pqcrypto-mlkem'.",
+    },
+    KnownCryptoLib {
+        name: "pqcrypto-mlkem",
+        ecosystem: "cargo",
+        is_quantum_safe: true,
+        is_hybrid: false,
+        algorithms_provided: &["ML-KEM-512", "ML-KEM-768", "ML-KEM-1024"],
+        description: "Rust bindings to finalized NIST FIPS 203 ML-KEM implementation.",
+        remediation: "Finalized NIST FIPS 203 ML-KEM active.",
     },
     KnownCryptoLib {
         name: "fips203",
@@ -251,11 +260,20 @@ pub static KNOWN_CRYPTO_LIBRARIES: &[KnownCryptoLib] = &[
     KnownCryptoLib {
         name: "pqcrypto-dilithium",
         ecosystem: "cargo",
-        is_quantum_safe: true,
+        is_quantum_safe: false,
         is_hybrid: false,
         algorithms_provided: &["Dilithium2", "Dilithium3", "Dilithium5"],
-        description: "Post-quantum lattice digital signature algorithm bindings.",
-        remediation: "NIST post-quantum signature algorithm active.",
+        description: "Pre-standard Round-3 Dilithium bindings (domain separation incompatible with finalized NIST FIPS 204 ML-DSA).",
+        remediation: "Migrate from pre-standard 'pqcrypto-dilithium' to finalized NIST FIPS 204 'ml-dsa', 'fips204', or 'pqcrypto-mldsa'.",
+    },
+    KnownCryptoLib {
+        name: "pqcrypto-mldsa",
+        ecosystem: "cargo",
+        is_quantum_safe: true,
+        is_hybrid: false,
+        algorithms_provided: &["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"],
+        description: "Rust bindings to finalized NIST FIPS 204 ML-DSA implementation.",
+        remediation: "Finalized NIST FIPS 204 ML-DSA active.",
     },
     KnownCryptoLib {
         name: "phpseclib",
@@ -1046,14 +1064,23 @@ impl DependencyScanner {
         let mut findings = Vec::new();
 
         for (idx, line) in content.lines().enumerate() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
+            // Strip inline comments and PEP 508 environment markers (`; python_version < ...`)
+            let no_comment = line.split('#').next().unwrap_or("");
+            let no_marker = no_comment.split(';').next().unwrap_or("").trim();
+            if no_marker.is_empty() || no_marker.starts_with('-') {
                 continue;
             }
 
-            let pkg_spec: Vec<&str> = trimmed.split(['=', '>', '<', '~']).collect();
-            let pkg_name = pkg_spec[0].trim();
-            let version = if pkg_spec.len() > 1 { pkg_spec[pkg_spec.len() - 1].trim() } else { "latest" };
+            let pkg_spec: Vec<&str> = no_marker.split(['=', '>', '<', '~', '!']).collect();
+            let raw_name = pkg_spec[0].trim();
+            // Strip PEP 508 extras such as `cryptography[ssh]`
+            let pkg_name = raw_name.split('[').next().unwrap_or(raw_name).trim();
+            let version = pkg_spec
+                .iter()
+                .skip(1)
+                .map(|s| s.trim().split(',').next().unwrap_or("").trim())
+                .find(|s| !s.is_empty())
+                .unwrap_or("latest");
 
             for lib in KNOWN_CRYPTO_LIBRARIES.iter().filter(|l| l.ecosystem == "pypi") {
                 if pkg_name.eq_ignore_ascii_case(lib.name) {
@@ -1299,17 +1326,36 @@ impl DependencyScanner {
 
     fn scan_pom_xml(file_path: &str, content: &str) -> Vec<ComprehensiveFinding> {
         let mut findings = Vec::new();
+        let mut seen = std::collections::HashSet::new();
 
         for lib in KNOWN_CRYPTO_LIBRARIES.iter().filter(|l| l.ecosystem == "maven") {
-            if content.contains(&format!("<artifactId>{}</artifactId>", lib.name)) {
-                let finding = Self::build_dep_finding(
+            let needle = format!("<artifactId>{}</artifactId>", lib.name);
+            if let Some(pos) = content.find(&needle) {
+                if !seen.insert(lib.name) {
+                    continue;
+                }
+                let line_num = (content[..pos].bytes().filter(|&b| b == b'\n').count() + 1) as u32;
+                // Extract sibling <version>...</version> within the same <dependency>...</dependency> block
+                let dep_tail = &content[pos..];
+                let block_end = dep_tail.find("</dependency>").unwrap_or(dep_tail.len().min(512));
+                let dep_block = &dep_tail[..block_end];
+                let version = dep_block
+                    .find("<version>")
+                    .and_then(|v_start| {
+                        let after = &dep_block[v_start + "<version>".len()..];
+                        after.find("</version>").map(|v_end| after[..v_end].trim())
+                    })
+                    .filter(|v| !v.is_empty() && !v.starts_with("${"))
+                    .unwrap_or("maven-dependency");
+                let mut finding = Self::build_dep_finding(
                     file_path,
                     lib.name,
-                    "maven-dependency",
+                    version,
                     "maven",
                     lib,
-                    &format!("<artifactId>{}</artifactId>", lib.name),
+                    &needle,
                 );
+                finding.line_number = line_num;
                 findings.push(finding);
             }
         }
@@ -1326,17 +1372,29 @@ impl DependencyScanner {
                 continue;
             }
             for lib in KNOWN_CRYPTO_LIBRARIES.iter().filter(|l| l.ecosystem == "maven") {
-                if trimmed.contains(lib.name) {
-                    let mut finding = Self::build_dep_finding(
-                        file_path,
-                        lib.name,
-                        "gradle-dependency",
-                        "maven",
-                        lib,
-                        trimmed,
-                    );
-                    finding.line_number = (idx + 1) as u32;
-                    findings.push(finding);
+                if let Some(pos) = trimmed.find(lib.name) {
+                    let before = trimmed[..pos].chars().last();
+                    let after = trimmed[pos + lib.name.len()..].chars().next();
+                    // Require Gradle dependency coordinate delimiters (':' or quotes), preventing "tink" matching "thinking"
+                    let before_ok = before.is_some_and(|c| matches!(c, ':' | '\'' | '"' | '/' | '.'));
+                    let after_ok = after.is_none() || after.is_some_and(|c| matches!(c, ':' | '\'' | '"' | ',' | ')' | ' '));
+                    if before_ok && after_ok {
+                        let version = trimmed[pos + lib.name.len()..]
+                            .strip_prefix(':')
+                            .map(|rest| rest.chars().take_while(|c| !matches!(c, '\'' | '"' | ')' | ',' | ' ')).collect::<String>())
+                            .filter(|v| !v.is_empty() && !v.starts_with('$'))
+                            .unwrap_or_else(|| "gradle-dependency".to_string());
+                        let mut finding = Self::build_dep_finding(
+                            file_path,
+                            lib.name,
+                            &version,
+                            "maven",
+                            lib,
+                            trimmed,
+                        );
+                        finding.line_number = (idx + 1) as u32;
+                        findings.push(finding);
+                    }
                 }
             }
         }
@@ -1683,8 +1741,8 @@ impl DependencyScanner {
                 for lib in KNOWN_CRYPTO_LIBRARIES.iter().filter(|l| l.ecosystem == "conan") {
                     if let Some(pos) = trimmed_lower.find(lib.name) {
                         if seen.insert(lib.name) {
-                            let version = if trimmed[pos + lib.name.len()..].starts_with('/') {
-                                let rest = &trimmed[pos + lib.name.len() + 1..];
+                            let version = if trimmed_lower[pos + lib.name.len()..].starts_with('/') {
+                                let rest = &trimmed_lower[pos + lib.name.len() + 1..];
                                 rest.chars().take_while(|c| c.is_alphanumeric() || *c == '.' || *c == '-' || *c == '_').collect::<String>()
                             } else {
                                 "latest".to_string()
@@ -1812,6 +1870,20 @@ impl DependencyScanner {
         findings
     }
 
+    fn parse_semver(version: &str) -> Option<(u32, u32, Option<u32>)> {
+        let cleaned = version
+            .trim()
+            .trim_start_matches(['^', '~', '>', '<', '=', 'v', 'V', ' ']);
+        let mut parts = cleaned.split('.');
+        let major: u32 = parts.next()?.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok()?;
+        let minor: u32 = parts.next().unwrap_or("0").chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0);
+        let patch: Option<u32> = parts.next().and_then(|p| {
+            let digits: String = p.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if digits.is_empty() { None } else { digits.parse().ok() }
+        });
+        Some((major, minor, patch))
+    }
+
     fn build_dep_finding(
         file_path: &str,
         name: &str,
@@ -1821,27 +1893,59 @@ impl DependencyScanner {
         snippet: &str,
     ) -> ComprehensiveFinding {
         let purl = format!("pkg:{}/{}@{}", ecosystem, name, version);
-        let (severity, q_risk, rule_id) = if lib.is_quantum_safe {
-            ("INFO", "SAFE", "PQC-DEP-SAFE")
+        let lower_name = name.to_ascii_lowercase();
+        let semver = Self::parse_semver(version);
+
+        // Version-aware PQC capability checks for major TLS/crypto ecosystems
+        let version_downgrade: Option<(&str, &str)> = match (lower_name.as_str(), semver) {
+            ("rustls", Some((maj, min, patch))) if maj == 0 && (min < 23 || (min == 23 && patch.is_some_and(|p| p < 20))) => Some((
+                "rustls < 0.23.20 does not enable X25519MLKEM768 hybrid post-quantum key exchange by default.",
+                "Upgrade to `rustls >= 0.23.20` with the `aws-lc-rs` crypto provider to enable X25519MLKEM768.",
+            )),
+            ("bcprov-jdk18on", Some((maj, min, _))) if maj < 1 || (maj == 1 && min < 78) => Some((
+                "Bouncy Castle bcprov-jdk18on < 1.78 predates finalized NIST FIPS 203/204 ML-KEM/ML-DSA support.",
+                "Upgrade `bcprov-jdk18on` to 1.78+ (1.80+ recommended) for finalized FIPS 203/204/205 support.",
+            )),
+            _ => None,
+        };
+        let is_openssl_pqc_native = lower_name == "openssl"
+            && semver.is_some_and(|(maj, min, _)| maj > 3 || (maj == 3 && min >= 5));
+        let is_prestandard_pqc = matches!(lower_name.as_str(), "pqcrypto-kyber" | "pqcrypto-dilithium");
+
+        let (severity, q_risk, rule_id, desc_extra, remed) = if let Some((v_desc, v_rem)) = version_downgrade {
+            ("HIGH", "VULNERABLE", "PQC-DEP-VULNERABLE", format!(" {}", v_desc), v_rem)
+        } else if is_openssl_pqc_native {
+            (
+                "LOW",
+                "HYBRID",
+                "PQC-DEP-HYBRID",
+                " OpenSSL 3.5+ includes native FIPS 203/204/205 (ML-KEM, ML-DSA, SLH-DSA) provider support; verify hybrid groups are enabled.".to_string(),
+                "Verify TLS/EVP configuration enables X25519MLKEM768 and FIPS 203/204/205 algorithms in OpenSSL 3.5+.",
+            )
+        } else if is_prestandard_pqc {
+            ("MEDIUM", "PARTIAL", "PQC-DEP-PRESTANDARD", String::new(), lib.remediation)
+        } else if lib.is_quantum_safe {
+            ("INFO", "SAFE", "PQC-DEP-SAFE", String::new(), lib.remediation)
         } else if lib.is_hybrid {
-            ("LOW", "HYBRID", "PQC-DEP-HYBRID")
+            ("LOW", "HYBRID", "PQC-DEP-HYBRID", String::new(), lib.remediation)
         } else {
-            ("HIGH", "VULNERABLE", "PQC-DEP-VULNERABLE")
+            ("HIGH", "VULNERABLE", "PQC-DEP-VULNERABLE", String::new(), lib.remediation)
         };
 
         ComprehensiveFinding {
             file_path: file_path.to_string(),
             vulnerability_class: "Software Supply Chain Dependency".to_string(),
             description: format!(
-                "Cryptographic package '{}' declared in manifest ({purl}). {desc} Provides algorithms: [{algos}].",
+                "Cryptographic package '{}' declared in manifest ({purl}). {desc}{desc_extra} Provides algorithms: [{algos}].",
                 name,
                 purl = purl,
                 desc = lib.description,
+                desc_extra = desc_extra,
                 algos = lib.algorithms_provided.join(", ")
             ),
             severity: severity.to_string(),
             line_number: 1,
-            remediation: lib.remediation.to_string(),
+            remediation: remed.to_string(),
             rule_id: Some(rule_id.to_string()),
             quantum_risk: Some(q_risk.to_string()),
             confidence: Some("HIGH".to_string()),

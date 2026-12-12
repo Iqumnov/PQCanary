@@ -15,7 +15,7 @@ if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] Failed to compile native Rust binaries!
     exit /b %ERRORLEVEL%
 )
-echo [✓] Binaries generated at target\release\pqcanary.exe and pqcanary-mcp.exe
+echo [OK] Binaries generated at target\release\pqcanary.exe and pqcanary-mcp.exe
 
 echo.
 echo [2/5] Building WebAssembly & Browser Bundles...
@@ -31,7 +31,7 @@ if %ERRORLEVEL% NEQ 0 (
     exit /b %ERRORLEVEL%
 )
 cd ..
-echo [✓] Web distribution generated at web\.output\public
+echo [OK] Web distribution generated at web\.output\public
 
 echo.
 echo [4/5] Building Tauri Desktop Application (MSI & NSIS EXE)...
@@ -40,7 +40,7 @@ call pnpm dlx @tauri-apps/cli build
 if %ERRORLEVEL% NEQ 0 (
     echo [!] Tauri desktop installer build finished with code %ERRORLEVEL%.
 ) else (
-    echo [✓] Desktop MSI & NSIS installers generated in web\src-tauri\target\release\bundle\
+    echo [OK] Desktop MSI & NSIS installers generated in web\src-tauri\target\release\bundle\
 )
 cd ..
 

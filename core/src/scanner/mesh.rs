@@ -159,27 +159,9 @@ pub struct FleetMeshState {
 impl Default for FleetMeshState {
     fn default() -> Self {
         let (broadcast_tx, _) = broadcast::channel(512);
-        let now = current_epoch_secs();
-
-        let mut nodes = HashMap::new();
-        // Register the local API Daemon (Head Node) as the actual running node
-        nodes.insert("node-api-daemon".to_string(), MeshNode {
-            node_id: "node-api-daemon".to_string(),
-            medium: OperationalMedium::ApiHeadNode,
-            label: "PQCanary REST API Daemon".to_string(),
-            version: env!("CARGO_PKG_VERSION").to_string(),
-            endpoint: Some("http://0.0.0.0:8080".to_string()),
-            status: MeshNodeStatus::Online,
-            registered_at_epoch: now,
-            last_heartbeat_epoch: now,
-            active_context: Some("Active Cryptographic Scanner & Verification Daemon".to_string()),
-            findings_count: 0,
-            scans_count: 0,
-            patches_applied: 0,
-        });
 
         Self {
-            nodes,
+            nodes: HashMap::new(),
             events: VecDeque::new(),
             unified_findings: HashMap::new(),
             broadcast_tx,
@@ -191,10 +173,117 @@ impl Default for FleetMeshState {
 pub struct FleetMeshBus;
 
 static GLOBAL_MESH: OnceLock<Arc<RwLock<FleetMeshState>>> = OnceLock::new();
+static TENANT_MESHES: OnceLock<RwLock<HashMap<String, Arc<RwLock<FleetMeshState>>>>> = OnceLock::new();
 
 impl FleetMeshBus {
+    /// Sanitizes an incoming tenant identifier to safe `[A-Za-z0-9_-]` (max 64 chars, default `"default"`).
+    pub fn sanitize_tenant_id(raw: Option<&str>) -> String {
+        let cleaned: String = raw
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .take(64)
+            .collect();
+        if cleaned.is_empty() {
+            "default".to_string()
+        } else {
+            cleaned
+        }
+    }
+
     pub fn get_instance() -> &'static Arc<RwLock<FleetMeshState>> {
         GLOBAL_MESH.get_or_init(|| Arc::new(RwLock::new(FleetMeshState::default())))
+    }
+
+    /// Returns the isolated `FleetMeshState` handle for a tenant, automatically hydrating
+    /// from `<PQCANARY_FLEET_STATE_DIR>/<tenant>.json` if durable state persistence is configured.
+    pub async fn get_tenant_instance(tenant_id: &str) -> Arc<RwLock<FleetMeshState>> {
+        let tid = Self::sanitize_tenant_id(Some(tenant_id));
+        if tid == "default" {
+            let def = Arc::clone(Self::get_instance());
+            if let Ok(dir) = std::env::var("PQCANARY_FLEET_STATE_DIR") {
+                let path = std::path::PathBuf::from(dir.trim()).join("default.json");
+                let is_empty = {
+                    let s = def.read().await;
+                    s.nodes.is_empty() && s.events.is_empty() && s.unified_findings.is_empty()
+                };
+                if is_empty && path.is_file() {
+                    let _ = Self::load_tenant_snapshot_from_path("default", &path).await;
+                }
+            }
+            return def;
+        }
+        let registry = TENANT_MESHES.get_or_init(|| RwLock::new(HashMap::new()));
+        {
+            let map = registry.read().await;
+            if let Some(existing) = map.get(&tid) {
+                return Arc::clone(existing);
+            }
+        }
+        let created = Arc::new(RwLock::new(FleetMeshState::default()));
+        {
+            let mut map = registry.write().await;
+            if !map.contains_key(&tid) && map.len() >= 256 {
+                return Arc::clone(Self::get_instance());
+            }
+            let entry = map.entry(tid.clone()).or_insert_with(|| Arc::clone(&created));
+            let handle = Arc::clone(entry);
+            drop(map);
+            if let Ok(dir) = std::env::var("PQCANARY_FLEET_STATE_DIR") {
+                let path = std::path::PathBuf::from(dir.trim()).join(format!("{}.json", tid));
+                if path.is_file() {
+                    let _ = Self::load_tenant_snapshot_from_path(&tid, &path).await;
+                }
+            }
+            handle
+        }
+    }
+
+    /// Lists all active tenant identifiers registered in the multi-tenant control plane.
+    pub async fn list_tenants() -> Vec<String> {
+        let mut names = vec!["default".to_string()];
+        if let Some(registry) = TENANT_MESHES.get() {
+            let map = registry.read().await;
+            for k in map.keys() {
+                if k != "default" {
+                    names.push(k.clone());
+                }
+            }
+        }
+        names.sort();
+        names
+    }
+
+    async fn persist_tenant_if_configured(tenant_id: &str) {
+        if let Ok(dir) = std::env::var("PQCANARY_FLEET_STATE_DIR") {
+            let trimmed = dir.trim();
+            if !trimmed.is_empty() {
+                let tid = Self::sanitize_tenant_id(Some(tenant_id));
+                let path = std::path::PathBuf::from(trimmed).join(format!("{}.json", tid));
+                let _ = Self::save_tenant_snapshot_to_path(&tid, &path).await;
+            }
+        }
+    }
+
+    /// Registers or refreshes the local REST API daemon node once its socket is actively bound.
+    pub async fn register_api_daemon(bind_addr: &str) {
+        let now = current_epoch_secs();
+        Self::register_or_heartbeat(MeshNode {
+            node_id: "node-api-daemon".to_string(),
+            medium: OperationalMedium::ApiHeadNode,
+            label: "PQCanary REST API Daemon".to_string(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            endpoint: Some(format!("http://{}", bind_addr)),
+            status: MeshNodeStatus::Online,
+            registered_at_epoch: now,
+            last_heartbeat_epoch: now,
+            active_context: Some("Active Cryptographic Scanner & Verification Daemon".to_string()),
+            findings_count: 0,
+            scans_count: 0,
+            patches_applied: 0,
+        })
+        .await;
     }
 
     /// Generate a collision-free monotonic event identifier using millisecond time and sequence.
@@ -203,46 +292,65 @@ impl FleetMeshBus {
         format!("evt-{}-{}-{}", prefix, current_epoch_millis(), seq)
     }
 
-    /// Register or refresh heartbeat for an operational medium node
-    pub async fn register_or_heartbeat(mut node: MeshNode) {
-        let bus = Self::get_instance();
-        let mut state = bus.write().await;
-        let id = node.node_id.clone();
-        let is_new = !state.nodes.contains_key(&id);
-        let now = current_epoch_secs();
+    /// Register or refresh heartbeat for an operational medium node (default tenant)
+    pub async fn register_or_heartbeat(node: MeshNode) {
+        Self::register_or_heartbeat_for_tenant("default", node).await;
+    }
 
-        if let Some(existing) = state.nodes.get(&id) {
-            if node.registered_at_epoch == 0 {
-                node.registered_at_epoch = existing.registered_at_epoch;
+    /// Register or refresh heartbeat for an operational medium node within an isolated tenant
+    pub async fn register_or_heartbeat_for_tenant(tenant_id: &str, mut node: MeshNode) {
+        let bus = Self::get_tenant_instance(tenant_id).await;
+        {
+            let mut state = bus.write().await;
+            let id = node.node_id.clone();
+            let is_new = !state.nodes.contains_key(&id);
+            let now = current_epoch_secs();
+
+            if let Some(existing) = state.nodes.get(&id) {
+                if node.registered_at_epoch == 0 {
+                    node.registered_at_epoch = existing.registered_at_epoch;
+                }
+            } else if node.registered_at_epoch == 0 {
+                node.registered_at_epoch = now;
             }
-        } else if node.registered_at_epoch == 0 {
-            node.registered_at_epoch = now;
-        }
 
-        if node.last_heartbeat_epoch == 0 {
-            node.last_heartbeat_epoch = now;
-        }
-        
-        state.nodes.insert(id.clone(), node.clone());
-
-        if is_new {
-            let evt = MeshEvent {
-                event_id: Self::next_event_id("join"),
-                timestamp_epoch: now,
-                source_node_id: id,
-                source_medium: node.medium,
-                event_type: MeshEventType::NodeJoined,
-                title: format!("New Fleet Node Joined: {}", node.label),
-                details: format!("Medium: {} (v{}) is now active in the mesh.", node.medium.as_str(), node.version),
-                severity: "INFO".to_string(),
-                payload_json: None,
-            };
-            state.events.push_back(evt.clone());
-            if state.events.len() > 1000 {
-                state.events.pop_front();
+            if node.last_heartbeat_epoch == 0 {
+                node.last_heartbeat_epoch = now;
             }
-            let _ = state.broadcast_tx.send(evt);
+
+            if is_new && state.nodes.len() >= 1024 {
+                // Evict oldest heartbeat node to bound fleet memory under flood
+                if let Some(oldest_id) = state
+                    .nodes
+                    .iter()
+                    .min_by_key(|(_, n)| n.last_heartbeat_epoch)
+                    .map(|(k, _)| k.clone())
+                {
+                    state.nodes.remove(&oldest_id);
+                }
+            }
+            state.nodes.insert(id.clone(), node.clone());
+
+            if is_new {
+                let evt = MeshEvent {
+                    event_id: Self::next_event_id("join"),
+                    timestamp_epoch: now,
+                    source_node_id: id,
+                    source_medium: node.medium,
+                    event_type: MeshEventType::NodeJoined,
+                    title: format!("New Fleet Node Joined: {}", node.label),
+                    details: format!("Medium: {} (v{}) is now active in tenant '{}'.", node.medium.as_str(), node.version, Self::sanitize_tenant_id(Some(tenant_id))),
+                    severity: "INFO".to_string(),
+                    payload_json: None,
+                };
+                state.events.push_back(evt.clone());
+                if state.events.len() > 1000 {
+                    state.events.pop_front();
+                }
+                let _ = state.broadcast_tx.send(evt);
+            }
         }
+        Self::persist_tenant_if_configured(tenant_id).await;
     }
 
     /// Configure enterprise alerting webhook URL dynamically
@@ -259,9 +367,14 @@ impl FleetMeshBus {
         state.webhook_url.clone()
     }
 
-    /// Broadcast an event across all connected fleet mediums
+    /// Broadcast an event across all connected fleet mediums (default tenant)
     pub async fn broadcast_event(event: MeshEvent) {
-        let bus = Self::get_instance();
+        Self::broadcast_event_for_tenant("default", event).await;
+    }
+
+    /// Broadcast an event across all connected fleet mediums within an isolated tenant
+    pub async fn broadcast_event_for_tenant(tenant_id: &str, event: MeshEvent) {
+        let bus = Self::get_tenant_instance(tenant_id).await;
         let webhook_url_opt = {
             let mut state = bus.write().await;
             state.events.push_back(event.clone());
@@ -271,6 +384,7 @@ impl FleetMeshBus {
             let _ = state.broadcast_tx.send(event.clone());
             state.webhook_url.clone().or_else(|| std::env::var("PQCANARY_WEBHOOK_URL").ok())
         };
+        Self::persist_tenant_if_configured(tenant_id).await;
 
         // Enterprise Webhook Dispatch (Slack / Teams / PagerDuty / Custom SIEM)
         if event.severity == "CRITICAL" || event.severity == "HIGH" {
@@ -323,12 +437,28 @@ impl FleetMeshBus {
         }
     }
 
-    /// Save current mesh state snapshot to disk (nodes, events, and unified findings)
+    /// Save current mesh state snapshot to disk atomically (default tenant)
     pub async fn save_snapshot_to_path(path: &std::path::Path) -> Result<(), String> {
+        Self::save_tenant_snapshot_to_path("default", path).await
+    }
+
+    /// Save an isolated tenant's mesh state snapshot to disk using atomic temp-file + rename
+    pub async fn save_tenant_snapshot_to_path(tenant_id: &str, path: &std::path::Path) -> Result<(), String> {
+        let tid = Self::sanitize_tenant_id(Some(tenant_id));
         let json_str = {
-            let bus = Self::get_instance();
+            let bus = if tid == "default" {
+                Arc::clone(Self::get_instance())
+            } else {
+                let registry = TENANT_MESHES.get_or_init(|| RwLock::new(HashMap::new()));
+                let map = registry.read().await;
+                match map.get(&tid) {
+                    Some(h) => Arc::clone(h),
+                    None => return Err(format!("Tenant '{}' does not exist", tid)),
+                }
+            };
             let state = bus.read().await;
             let serializable = serde_json::json!({
+                "tenant_id": tid,
                 "nodes": state.nodes,
                 "events": state.events,
                 "unified_findings": state.unified_findings,
@@ -345,15 +475,31 @@ impl FleetMeshBus {
                     let _ = std::fs::create_dir_all(parent);
                 }
             }
-            std::fs::write(&path_owned, json_str)
-                .map_err(|e| format!("Write error: {}", e))
+            let seq = NEXT_EVENT_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp_name = format!(
+                "{}.tmp.{}.{}",
+                path_owned.file_name().and_then(|s| s.to_str()).unwrap_or("fleet"),
+                std::process::id(),
+                seq
+            );
+            let tmp_path = path_owned.with_file_name(tmp_name);
+            std::fs::write(&tmp_path, json_str)
+                .map_err(|e| format!("Write error: {}", e))?;
+            std::fs::rename(&tmp_path, &path_owned)
+                .map_err(|e| format!("Atomic rename error: {}", e))
         })
         .await
         .map_err(|e| format!("Snapshot save task failed: {}", e))?
     }
 
-    /// Load mesh state snapshot from disk (restoring nodes, events, and unified findings)
+    /// Load mesh state snapshot from disk (default tenant)
     pub async fn load_snapshot_from_path(path: &std::path::Path) -> Result<usize, String> {
+        Self::load_tenant_snapshot_from_path("default", path).await
+    }
+
+    /// Load an isolated tenant's mesh state snapshot from disk
+    pub async fn load_tenant_snapshot_from_path(tenant_id: &str, path: &std::path::Path) -> Result<usize, String> {
+        let tid = Self::sanitize_tenant_id(Some(tenant_id));
         let path_owned = path.to_path_buf();
         let v: serde_json::Value = tokio::task::spawn_blocking(move || {
             let content = std::fs::read_to_string(&path_owned)
@@ -364,7 +510,13 @@ impl FleetMeshBus {
         .await
         .map_err(|e| format!("Snapshot load task failed: {}", e))??;
 
-        let bus = Self::get_instance();
+        let bus = if tid == "default" {
+            Arc::clone(Self::get_instance())
+        } else {
+            let registry = TENANT_MESHES.get_or_init(|| RwLock::new(HashMap::new()));
+            let mut map = registry.write().await;
+            Arc::clone(map.entry(tid).or_insert_with(|| Arc::new(RwLock::new(FleetMeshState::default()))))
+        };
         let mut state = bus.write().await;
         let mut restored = 0;
 
@@ -407,8 +559,18 @@ impl FleetMeshBus {
         Ok(restored)
     }
 
-    /// Ingest a batch of findings from any medium (CLI, IDE, Browser, K8s) into the unified enterprise registry
+    /// Ingest a batch of findings from any medium into the default tenant registry
     pub async fn ingest_findings(
+        node_id: &str,
+        medium: OperationalMedium,
+        findings: Vec<ComprehensiveFinding>,
+    ) {
+        Self::ingest_findings_for_tenant("default", node_id, medium, findings).await;
+    }
+
+    /// Ingest a batch of findings from any medium into an isolated tenant registry
+    pub async fn ingest_findings_for_tenant(
+        tenant_id: &str,
         node_id: &str,
         medium: OperationalMedium,
         findings: Vec<ComprehensiveFinding>,
@@ -416,7 +578,7 @@ impl FleetMeshBus {
         let count = findings.len();
         let now = current_epoch_secs();
         {
-            let bus = Self::get_instance();
+            let bus = Self::get_tenant_instance(tenant_id).await;
             let mut state = bus.write().await;
 
             for f in findings {
@@ -440,16 +602,21 @@ impl FleetMeshBus {
             source_medium: medium,
             event_type: MeshEventType::CbomAggregated,
             title: format!("Cryptographic Findings Synced ({} items)", count),
-            details: format!("Medium '{}' synced {} cryptographic findings into unified fleet registry.", medium.as_str(), count),
+            details: format!("Medium '{}' synced {} cryptographic findings into tenant '{}' registry.", medium.as_str(), count, Self::sanitize_tenant_id(Some(tenant_id))),
             severity: if count > 0 { "HIGH".to_string() } else { "INFO".to_string() },
             payload_json: None,
         };
-        Self::broadcast_event(evt).await;
+        Self::broadcast_event_for_tenant(tenant_id, evt).await;
     }
 
-    /// Retrieve summary of fleet health and active nodes
+    /// Retrieve summary of fleet health and active nodes (default tenant)
     pub async fn get_summary() -> FleetMeshSummary {
-        let bus = Self::get_instance();
+        Self::get_summary_for_tenant("default").await
+    }
+
+    /// Retrieve summary of fleet health and active nodes for an isolated tenant
+    pub async fn get_summary_for_tenant(tenant_id: &str) -> FleetMeshSummary {
+        let bus = Self::get_tenant_instance(tenant_id).await;
         let state = bus.read().await;
         let now = current_epoch_secs();
 
@@ -458,25 +625,18 @@ impl FleetMeshBus {
         let mut active_nodes = Vec::new();
 
         for n in state.nodes.values() {
-            let is_daemon = n.node_id == "node-api-daemon";
-            let is_alive = is_daemon
-                || (n.status != MeshNodeStatus::Offline
-                    && (n.last_heartbeat_epoch >= now || now.saturating_sub(n.last_heartbeat_epoch) <= 600));
+            let is_alive = n.status != MeshNodeStatus::Offline
+                && (n.last_heartbeat_epoch >= now || now.saturating_sub(n.last_heartbeat_epoch) <= 600);
             if is_alive {
                 online_count += 1;
                 *nodes_by_medium.entry(n.medium.as_str().to_string()).or_insert(0) += 1;
-                let mut n_clone = n.clone();
-                if is_daemon {
-                    n_clone.status = MeshNodeStatus::Online;
-                }
-                active_nodes.push(n_clone);
+                active_nodes.push(n.clone());
             }
         }
 
         let total_findings = state.unified_findings.len();
         let critical_count = state.unified_findings.values().filter(|f| f.severity == "CRITICAL").count();
 
-        // Health score: 100 base, penalize for critical/high findings
         let health = (100.0 - (critical_count as f64 * 12.0) - (total_findings as f64 * 0.5)).clamp(15.0, 100.0);
 
         FleetMeshSummary {
@@ -490,9 +650,14 @@ impl FleetMeshBus {
         }
     }
 
-    /// Subscribe to the live broadcast channel for Server-Sent Events (SSE) or WebSockets
+    /// Subscribe to the live broadcast channel for Server-Sent Events (default tenant)
     pub async fn subscribe() -> broadcast::Receiver<MeshEvent> {
-        let bus = Self::get_instance();
+        Self::subscribe_for_tenant("default").await
+    }
+
+    /// Subscribe to an isolated tenant's live broadcast channel for Server-Sent Events (SSE)
+    pub async fn subscribe_for_tenant(tenant_id: &str) -> broadcast::Receiver<MeshEvent> {
+        let bus = Self::get_tenant_instance(tenant_id).await;
         let state = bus.read().await;
         state.broadcast_tx.subscribe()
     }

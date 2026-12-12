@@ -36,15 +36,15 @@ xi pqcanary
 
 ### Build Prerequisites
 To compile PQCanary from source, the following tools must be installed:
-- Rust toolchain: 1.77.0 or newer (managed via `rustup`)
+- Rust toolchain: 1.88.0 or newer (managed via `rustup`)
 - C compiler: `gcc` / `clang` (Linux/macOS) or MSVC C++ Build Tools (Windows)
-- Node.js: 18.0.0 or newer (optional, required only for Web dashboard and VS Code extension)
+- Node.js: 20.0.0 or newer (optional, required only for Web dashboard and VS Code extension)
 - pnpm or npm: package manager for web dependencies
 - Z3 Theorem Prover: version 4.12+ (optional runtime dependency for concolic execution)
 
 ---
 
-## 2. Building from Source
+## 3. Building from Source
 
 ### Standard Cargo Build
 Clone the repository and build the workspace binaries using Cargo:
@@ -76,27 +76,23 @@ pqcanary --version
 
 ---
 
-## 3. WebAssembly (WASM) Compilation
+## 4. WebAssembly (WASM) Compilation
 
-PQCanary core is designed to compile to WebAssembly using `wasm-pack`, enabling execution directly in client-side web browsers without backend server calls:
+PQCanary core compiles to WebAssembly using `wasm-bindgen` (via `scripts/build_wasm.sh`) or `wasm-pack`, enabling execution directly in client-side web browsers without backend server calls:
 
 ```bash
 # Ensure wasm32-unknown-unknown target is installed
 rustup target add wasm32-unknown-unknown
 
-# Install wasm-pack
-cargo install wasm-pack
-
-# Build the WebAssembly package
-cd core
-wasm-pack build --target web --out-dir ../web/public/wasm
+# Build and sync core/pkg and web/public/wasm via wasm-bindgen
+bash scripts/build_wasm.sh
 ```
 
-The resulting bundle (`pqcanary_core.js` and `pqcanary_core_bg.wasm`) exposes the `WasmScanner` interface for browser-based scanning.
+The resulting bundle (`pqcanary_core.js`, `pqcanary_core.d.ts`, `pqcanary_core_bg.wasm`, `pqcanary_core_bg.wasm.d.ts`) exposes the `WasmScanner` interface for browser-based scanning.
 
 ---
 
-## 4. Container Deployment (Docker)
+## 5. Container Deployment (Docker)
 
 PQCanary provides an official multi-stage Dockerfile optimized for minimal attack surface and small image footprint:
 
@@ -117,16 +113,16 @@ docker run --rm -v "$(pwd):/scan:ro" pqcanary:latest scan /scan --format text
 ```bash
 docker run -d \
   --name pqcanary-daemon \
-  -p 8080:8080 \
-  -e PQCANARY_STRICT_NETWORK=1 \
+  -p 127.0.0.1:8080:8080 \
+  -e PQCANARY_API_TOKEN="$(openssl rand -hex 32)" \
   pqcanary:latest serve --port 8080
 ```
 
 ### Docker Compose Stack
-To run the full enterprise stack including the PQCanary daemon, an Nginx reverse proxy with TLS termination, and a Redis job queue:
+To run the local containerized stack including the PQCanary daemon, an Nginx reverse proxy (localhost HTTP for development; configure TLS 1.3 + `X25519MLKEM768` in production), and an optional Redis job queue:
 
 ```bash
-docker compose up -d
+PQCANARY_API_TOKEN="$(openssl rand -hex 32)" REDIS_PASSWORD="$(openssl rand -hex 24)" docker compose up -d
 ```
 
 Verify service status:
@@ -137,11 +133,15 @@ curl -s http://localhost:8080/health
 
 ---
 
-## 5. Kubernetes Cluster Deployment
+## 6. Kubernetes Cluster Deployment
 
-Deploy PQCanary into a Kubernetes cluster as a Deployment or DaemonSet:
+First create the required `pqcanary-secrets` secret (`api-token` key), then deploy PQCanary into your Kubernetes cluster as a Deployment or DaemonSet:
 
 ```bash
+kubectl create namespace pqcanary
+kubectl -n pqcanary create secret generic pqcanary-secrets \
+  --from-literal=api-token="$(openssl rand -hex 32)"
+
 # Apply standard Kubernetes manifests
 kubectl apply -f k8s/pqcanary-k8s.yaml
 
@@ -157,7 +157,7 @@ kubectl -n pqcanary get pods -l app.kubernetes.io/name=pqcanary
 
 ---
 
-## 6. Desktop Application (Tauri)
+## 7. Desktop Application (Tauri)
 
 The desktop application provides a standalone graphical user interface for security teams.
 
@@ -174,14 +174,14 @@ cd web
 pnpm tauri build
 ```
 
-This generates native installers:
-- Windows: `.msi` and `.exe` in `web/src-tauri/target/release/bundle/msi/`
-- macOS: `.dmg` and `.app` in `web/src-tauri/target/release/bundle/dmg/`
-- Linux: `.deb` and `.AppImage` in `web/src-tauri/target/release/bundle/appimage/`
+This generates native installers in the workspace target directory:
+- Windows: `.msi` and `.exe` in `target/release/bundle/msi/` and `target/release/bundle/nsis/`
+- macOS: `.dmg` and `.app` in `target/release/bundle/dmg/`
+- Linux: `.deb` and `.AppImage` in `target/release/bundle/deb/` and `target/release/bundle/appimage/`
 
 ---
 
-## 7. IDE and Editor Extensions
+## 8. IDE and Editor Extensions
 
 ### VS Code Extension
 To install the VS Code extension from source:
@@ -190,9 +190,9 @@ To install the VS Code extension from source:
 cd extensions/vscode
 npm install
 npx @vscode/vsce package
-# Generates pqcanary-vscode-0.1.1.vsix
+# Generates pqcanary-vscode-0.1.2.vsix
 
-code --install-extension pqcanary-vscode-0.1.1.vsix
+code --install-extension pqcanary-vscode-0.1.2.vsix
 ```
 
 ### Neovim / Vim Plugin
@@ -218,14 +218,14 @@ Plug 'Iqumnov/PQCanary', { 'rtp': 'extensions/neovim' }
 ```
 
 ### Web Browser Extension
-The browser extension audits live websites for TLS 1.3 hybrid key exchange and classical cipher suites:
+The MV3 browser extension audits loaded webpage DOM scripts, bundled JS libraries, and live `window.crypto.subtle` WebCrypto invocations (and provides 1-click links into the PQCanary Dashboard/daemon for live TLS 1.3 handshake probing):
 1. Open Chrome/Brave/Edge and navigate to `chrome://extensions/`.
 2. Enable "Developer mode".
 3. Click "Load unpacked" and select the `extensions/browser/` directory.
 
 ---
 
-## 8. Verifying the Installation
+## 9. Verifying the Installation
 
 Run the automated test suite across the workspace to confirm complete functionality:
 
@@ -233,4 +233,4 @@ Run the automated test suite across the workspace to confirm complete functional
 cargo test -p pqcanary-core -p pqcanary-cli -p pqcanary-mcp
 ```
 
-Expected result: 175+ passing unit and integration tests across core, cli, and mcp (`--workspace` additionally runs `pqcanary-app` when WebKit2GTK system libraries are installed).
+Expected result: 215 passing unit and integration tests across core, cli, and mcp (`--workspace` additionally builds/checks `pqcanary-app` when WebKit2GTK system libraries are installed).

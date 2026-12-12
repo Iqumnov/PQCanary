@@ -113,7 +113,9 @@ impl GaloisField {
 
     #[inline(always)]
     pub fn power(&self, x: u8, p: usize) -> u8 {
-        if x == 0 {
+        if p == 0 {
+            1
+        } else if x == 0 {
             0
         } else {
             self.exp[((self.log[x as usize] as usize) * (p % 255)) % 255]
@@ -121,9 +123,9 @@ impl GaloisField {
     }
 }
 
-/// Quantum-Error-Correction for Exotic Storage (DNA/Holographic)
-/// Implements a production-ready Reed-Solomon (255, 223) Error Correction Codec
-/// over Galois Field GF(2^8), used to correct synthesis/sequencing drop-outs.
+/// Classical Forward Error Correction (FEC) Codec for Exotic Archival Storage (DNA/Holographic).
+/// Implements a Reed-Solomon RS(255, 223) block error-correction codec over GF(2^8) to recover
+/// byte-level synthesis/sequencing erasures and substitutions (note: classical block FEC, not QEC).
 pub struct ExoticStorageQec {
     gf: GaloisField,
 }
@@ -237,10 +239,10 @@ impl ExoticStorageQec {
         if nsym == 0 || nsym >= 255 {
             return Err(ReedSolomonError::InvalidParityCount { count: nsym });
         }
-        if received.len() <= nsym {
+        if received.len() < nsym {
             return Err(ReedSolomonError::CodewordTooShort {
                 length: received.len(),
-                min: nsym + 1,
+                min: nsym,
             });
         }
         if received.len() > 255 {

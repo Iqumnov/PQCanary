@@ -55,15 +55,21 @@ The `ssa_lifter` module transforms AST function bodies into a flattened control 
 
 ```rust
 pub enum SsaInstruction {
-    Alloc { var: String, size_bytes: usize },
-    Assign { var: String, val: SsaValue },
-    Load { dest: String, src_ptr: String, offset: SsaValue },
-    Store { dest_ptr: String, offset: SsaValue, value: SsaValue },
-    BinOp { dest: String, op: BinaryOperator, left: SsaValue, right: SsaValue },
-    Branch { condition: SsaValue, true_label: String, false_label: String },
-    Jump { target_label: String },
-    Call { dest: Option<String>, func_name: String, args: Vec<SsaValue> },
-    Return { val: Option<SsaValue> },
+    // Arithmetic & Bitwise
+    Add(String, String, String), Sub(String, String, String),
+    Mul(String, String, String), Div(String, String, String), Mod(String, String, String),
+    Shl(String, String, String), Shr(String, String, String),
+    BitAnd(String, String, String), BitOr(String, String, String), BitXor(String, String, String),
+    // Memory & Assignments
+    Load(String, String), Store(String, String), Alloc(String, usize),
+    Assign(String, String), AssignLiteral(String, i64),
+    // Control Flow & Bounds Assertions
+    Phi(String, Vec<String>), Branch(String, String, String), Label(String), Jump(String),
+    AssertLess(String, String), AssertGreaterEq(String, String),
+    // Comparisons & Boolean Logic
+    Lt(String, String, String), Le(String, String, String), Gt(String, String, String),
+    Ge(String, String, String), Eq(String, String, String), Ne(String, String, String),
+    LogicalAnd(String, String, String), LogicalOr(String, String, String),
 }
 ```
 
@@ -93,10 +99,10 @@ The engine flags an exploitable buffer overflow or out-of-bounds memory vulnerab
 
 ## 4. Microsoft Z3 SMT Solver Integration
 
-PQCanary interfaces with Z3 via native FFI bindings or an isolated process bridge:
+PQCanary interfaces with Microsoft Z3 exclusively via an isolated `z3 -in -smt2` subprocess pipe (`Z3SolverSession`, preserving `#![forbid(unsafe_code)]` with zero C FFI):
 1. **Bitvector Logic (QF_BV)**: Models 8-bit, 32-bit, and 64-bit integer overflows, circular shifts, and bitwise XOR operations typical of cryptographic ciphers.
 2. **Array Theory (QF_ABV)**: Encodes non-constant array lookups (such as AES S-Box substitutions or lattice polynomial coefficient tables).
-3. **Timeout Controls**: Enforces a strict per-query timeout (default: 5,000 milliseconds) to prevent execution hangs on NP-hard constraint systems.
+3. **Timeout Controls**: Enforces a strict per-query timeout (default: `10` seconds / `10,000` ms in `ConcolicConfig::default()`) to prevent execution hangs on NP-hard constraint systems.
 
 ---
 

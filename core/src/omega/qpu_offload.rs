@@ -80,7 +80,11 @@ impl QpuOffloadEngine {
             #[cfg(not(target_arch = "wasm32"))]
             api_token: token,
             #[cfg(not(target_arch = "wasm32"))]
-            base_url: "https://api.quantum-computing.ibm.com/v2".to_string(),
+            // Note: Legacy IBM Quantum REST v2 endpoint; override via IBM_QUANTUM_ENDPOINT for IBM Quantum Platform Runtime (quantum.cloud.ibm.com)
+            base_url: std::env::var("IBM_QUANTUM_ENDPOINT")
+                .ok()
+                .filter(|u| u.starts_with("https://"))
+                .unwrap_or_else(|| "https://api.quantum-computing.ibm.com/v2".to_string()),
         }
     }
 
@@ -194,10 +198,19 @@ impl QpuOffloadEngine {
         Err("QPU job polling timed out".to_string())
     }
 
-    /// Generates OpenQASM 2.0 source for a full Grover search circuit on N qubits
-    /// (Hadamard initialization, phase-flip oracle marking `target_bitstring`, and diffusion).
+    /// Generates OpenQASM 2.0 source for a full Grover search circuit on N qubits (1..=20)
+    /// (Hadamard initialization, phase-flip oracle marking `target_bitstring` in standard OpenQASM/Qiskit
+    /// little-endian bit order where `q[0]` is the rightmost LSB, and Grover diffusion).
+    /// For `num_qubits > 20`, emits an explicit QASM comment refusing infeasible unrolled circuit generation.
     pub fn generate_grover_oracle_qasm(num_qubits: u32, target_bitstring: &str) -> String {
-        let n = num_qubits.clamp(1, 64) as usize;
+        if num_qubits == 0 || num_qubits > 20 {
+            return format!(
+                "// ERROR: Unrolled Grover OpenQASM 2.0 generation supports 1..=20 qubits (requested {}); \
+                 for n > 20, optimal iterations R = floor((pi/4)*2^(n/2)) exceed practical static QASM expansion.\n",
+                num_qubits
+            );
+        }
+        let n = num_qubits as usize;
         let clean_raw: Vec<char> = target_bitstring
             .chars()
             .filter(|c| *c == '0' || *c == '1')
@@ -217,11 +230,11 @@ impl QpuOffloadEngine {
             qasm.push_str(&format!("h q[{}];\n", i));
         }
 
-        // Optimal number of Grover iterations R = floor((pi / 4) * sqrt(2^n)) (at least 1)
-        let iters = if n <= 20 {
-            ((std::f64::consts::FRAC_PI_4) * ((1usize << n) as f64).sqrt()).floor().max(1.0) as usize
+        // Optimal number of Grover iterations R = floor((pi / 4) * sqrt(2^n)) (at least 1 for n >= 2; 0 for n == 1 since |s> is uniform)
+        let iters = if n == 1 {
+            1usize
         } else {
-            1
+            ((std::f64::consts::FRAC_PI_4) * ((1usize << n) as f64).sqrt()).floor().max(1.0) as usize
         };
 
         let append_mcz = |out: &mut String, qubits: usize| {
@@ -250,14 +263,15 @@ impl QpuOffloadEngine {
 
         for _ in 0..iters {
             // 1. Phase-flip oracle O|x> = (-1)^(x == target) |x>
-            for (i, &ch) in clean_bits.iter().enumerate() {
-                if ch == '0' {
+            // OpenQASM/Qiskit little-endian order: q[0] is the LSB (clean_bits[n - 1]), q[n - 1] is the MSB (clean_bits[0]).
+            for i in 0..n {
+                if clean_bits[n - 1 - i] == '0' {
                     qasm.push_str(&format!("x q[{}];\n", i));
                 }
             }
             append_mcz(&mut qasm, n);
-            for (i, &ch) in clean_bits.iter().enumerate() {
-                if ch == '0' {
+            for i in 0..n {
+                if clean_bits[n - 1 - i] == '0' {
                     qasm.push_str(&format!("x q[{}];\n", i));
                 }
             }
@@ -367,9 +381,14 @@ impl QpuOffloadEngine {
             }
         }
 
+        // Break exact ties deterministically (for n = 1, 1 Grover iteration yields equal 0.5/0.5 amplitudes)
         let dominant_state = prob_vec
             .iter()
-            .max_by(|(_, pa), (_, pb)| pa.partial_cmp(pb).unwrap_or(std::cmp::Ordering::Equal))
+            .max_by(|(ba, pa), (bb, pb)| {
+                pa.partial_cmp(pb)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| bb.cmp(ba))
+            })
             .map(|(bits, _)| bits.clone())
             .unwrap_or_default();
 
@@ -379,11 +398,7 @@ impl QpuOffloadEngine {
             measurement_counts: counts,
             probabilities,
             dominant_state,
-            execution_target: if self.has_credentials() {
-                "IBM Quantum Platform (Cloud Runtime Verified)".to_string()
-            } else {
-                "Local Unitary Statevector Engine (Zero External Dependencies)".to_string()
-            },
+            execution_target: "Local Unitary Statevector Simulator (CPU Exact Simulation)".to_string(),
         }
     }
 }

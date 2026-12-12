@@ -1,145 +1,129 @@
 /**
  * PQCanary Main World WebCrypto Interceptor
  * Injected at document_start in the MAIN world to monitor cryptographic API calls.
+ * Establishes a dedicated MessageChannel bridge to the isolated content script.
  * Copyright (C) 2026 Matvei Igumnov - Apache License 2.0
  */
 
 (function () {
   'use strict';
 
-  if (window.__PQCANARY_MAIN_INTERCEPTOR_ACTIVE__) return;
-  window.__PQCANARY_MAIN_INTERCEPTOR_ACTIVE__ = true;
+  const FLAG_SYM = Symbol.for('__pqcanary_main_interceptor__');
+  if (window[FLAG_SYM]) return;
+  try {
+    Object.defineProperty(window, FLAG_SYM, { value: true, configurable: false, enumerable: false, writable: false });
+  } catch {
+    window[FLAG_SYM] = true;
+  }
 
-  const capturedAlgos = new Set();
+  // Capture pristine built-ins before untrusted page scripts can tamper with them
+  const origPostMessage = window.postMessage.bind(window);
+  const origAddEventListener = window.addEventListener.bind(window);
+  const origRemoveEventListener = window.removeEventListener.bind(window);
+  const capturedAlgos = [];
+  const capturedSet = new Set();
+  const MAX_CAPTURED_ALGOS = 256;
+
+  let bridgePort = null;
 
   function formatAlgorithm(algo) {
     if (!algo) return null;
-    if (typeof algo === 'string') return algo;
+    if (typeof algo === 'string') return algo.slice(0, 128);
     if (typeof algo === 'object') {
-      const name = algo.name || 'Unknown';
-      const mod = algo.modulusLength ? `-${algo.modulusLength}` : '';
-      const curve = algo.namedCurve ? `-${algo.namedCurve}` : '';
+      const name = typeof algo.name === 'string' ? algo.name : 'Unknown';
+      const mod = typeof algo.modulusLength === 'number' ? `-${algo.modulusLength}` : '';
+      const len = typeof algo.length === 'number' ? `-${algo.length}` : '';
+      const curve = typeof algo.namedCurve === 'string' ? `-${algo.namedCurve}` : '';
       let hash = '';
       if (algo.hash) {
         if (typeof algo.hash === 'string') {
           hash = `/${algo.hash}`;
-        } else if (algo.hash.name) {
+        } else if (typeof algo.hash.name === 'string') {
           hash = `/${algo.hash.name}`;
         }
       }
-      return `${name}${mod}${curve}${hash}`;
+      return `${name}${mod}${len}${curve}${hash}`.slice(0, 128);
     }
     return null;
   }
 
-  function dispatchAlgo(formatted) {
+  function sendToBridge(formatted) {
+    if (!bridgePort) return;
     try {
-      window.dispatchEvent(
-        new CustomEvent('__PQCANARY_CRYPTO_EVENT__', {
-          detail: formatted,
-        })
-      );
+      bridgePort.postMessage({ type: 'algo', value: formatted });
     } catch {
-      // Fallback for sandboxed DOM
+      bridgePort = null;
     }
   }
 
   function recordAlgo(algo) {
     const formatted = formatAlgorithm(algo);
-    if (formatted && !capturedAlgos.has(formatted)) {
-      capturedAlgos.add(formatted);
-      dispatchAlgo(formatted);
+    if (!formatted || capturedSet.has(formatted) || capturedSet.size >= MAX_CAPTURED_ALGOS) {
+      return;
     }
+    capturedSet.add(formatted);
+    capturedAlgos.push(formatted);
+    sendToBridge(formatted);
   }
 
-  // Replay early document_start WebCrypto usages once the content script attaches at document_idle
-  window.addEventListener('__PQCANARY_REQUEST_REPLAY__', function () {
-    for (const algo of capturedAlgos) {
-      dispatchAlgo(algo);
-    }
-  });
+  // Accept a single private MessagePort transferred from the isolated content script
+  function onHandshakeMessage(event) {
+    if (event.source !== window) return;
+    const data = event.data;
+    if (!data || data.__pqcanary_handshake__ !== 'CONNECT_PORT') return;
+    if (!event.ports || event.ports.length === 0) return;
+    if (bridgePort) return; // Lock to first legitimate content-script handshake
 
-  // Hook WebCrypto SubtleCrypto methods
+    bridgePort = event.ports[0];
+    origRemoveEventListener('message', onHandshakeMessage, true);
+    for (let i = 0; i < capturedAlgos.length; i++) {
+      sendToBridge(capturedAlgos[i]);
+    }
+  }
+  origAddEventListener('message', onHandshakeMessage, true);
+
+  // Hook WebCrypto SubtleCrypto methods (including wrapKey/unwrapKey)
   try {
     if (window.crypto && window.crypto.subtle) {
       const subtle = window.crypto.subtle;
 
-      // 1. generateKey
-      const origGenerateKey = subtle.generateKey ? subtle.generateKey.bind(subtle) : null;
-      if (origGenerateKey) {
-        subtle.generateKey = function (algorithm, extractable, keyUsages) {
-          recordAlgo(algorithm);
-          return origGenerateKey(algorithm, extractable, keyUsages);
+      const wrapSimple = (methodName, extractor) => {
+        const orig = typeof subtle[methodName] === 'function' ? subtle[methodName].bind(subtle) : null;
+        if (!orig) return;
+        subtle[methodName] = function (...args) {
+          try {
+            extractor(args);
+          } catch {
+            // Never disrupt page execution
+          }
+          return orig(...args);
         };
-      }
+      };
 
-      // 2. importKey
-      const origImportKey = subtle.importKey ? subtle.importKey.bind(subtle) : null;
-      if (origImportKey) {
-        subtle.importKey = function (format, keyData, algorithm, extractable, keyUsages) {
-          recordAlgo(algorithm);
-          return origImportKey(format, keyData, algorithm, extractable, keyUsages);
-        };
-      }
-
-      // 3. deriveKey
-      const origDeriveKey = subtle.deriveKey ? subtle.deriveKey.bind(subtle) : null;
-      if (origDeriveKey) {
-        subtle.deriveKey = function (algorithm, baseKey, derivedKeyType, extractable, keyUsages) {
-          recordAlgo(algorithm);
-          recordAlgo(derivedKeyType);
-          return origDeriveKey(algorithm, baseKey, derivedKeyType, extractable, keyUsages);
-        };
-      }
-
-      // 4. deriveBits
-      const origDeriveBits = subtle.deriveBits ? subtle.deriveBits.bind(subtle) : null;
-      if (origDeriveBits) {
-        subtle.deriveBits = function (algorithm, baseKey, length) {
-          recordAlgo(algorithm);
-          return origDeriveBits(algorithm, baseKey, length);
-        };
-      }
-
-      // 5. encrypt / decrypt
-      const origEncrypt = subtle.encrypt ? subtle.encrypt.bind(subtle) : null;
-      if (origEncrypt) {
-        subtle.encrypt = function (algorithm, key, data) {
-          recordAlgo(algorithm);
-          if (key && key.algorithm) recordAlgo(key.algorithm);
-          return origEncrypt(algorithm, key, data);
-        };
-      }
-
-      const origDecrypt = subtle.decrypt ? subtle.decrypt.bind(subtle) : null;
-      if (origDecrypt) {
-        subtle.decrypt = function (algorithm, key, data) {
-          recordAlgo(algorithm);
-          if (key && key.algorithm) recordAlgo(key.algorithm);
-          return origDecrypt(algorithm, key, data);
-        };
-      }
-
-      // 6. sign / verify
-      const origSign = subtle.sign ? subtle.sign.bind(subtle) : null;
-      if (origSign) {
-        subtle.sign = function (algorithm, key, data) {
-          recordAlgo(algorithm);
-          if (key && key.algorithm) recordAlgo(key.algorithm);
-          return origSign(algorithm, key, data);
-        };
-      }
-
-      const origVerify = subtle.verify ? subtle.verify.bind(subtle) : null;
-      if (origVerify) {
-        subtle.verify = function (algorithm, key, signature, data) {
-          recordAlgo(algorithm);
-          if (key && key.algorithm) recordAlgo(key.algorithm);
-          return origVerify(algorithm, key, signature, data);
-        };
-      }
+      wrapSimple('generateKey', (a) => recordAlgo(a[0]));
+      wrapSimple('importKey', (a) => recordAlgo(a[2]));
+      wrapSimple('deriveKey', (a) => { recordAlgo(a[0]); recordAlgo(a[2]); });
+      wrapSimple('deriveBits', (a) => recordAlgo(a[0]));
+      wrapSimple('encrypt', (a) => { recordAlgo(a[0]); if (a[1] && a[1].algorithm) recordAlgo(a[1].algorithm); });
+      wrapSimple('decrypt', (a) => { recordAlgo(a[0]); if (a[1] && a[1].algorithm) recordAlgo(a[1].algorithm); });
+      wrapSimple('sign', (a) => { recordAlgo(a[0]); if (a[1] && a[1].algorithm) recordAlgo(a[1].algorithm); });
+      wrapSimple('verify', (a) => { recordAlgo(a[0]); if (a[1] && a[1].algorithm) recordAlgo(a[1].algorithm); });
+      wrapSimple('digest', (a) => recordAlgo(a[0]));
+      wrapSimple('wrapKey', (a) => {
+        recordAlgo(a[3]);
+        if (a[1] && a[1].algorithm) recordAlgo(a[1].algorithm);
+        if (a[2] && a[2].algorithm) recordAlgo(a[2].algorithm);
+      });
+      wrapSimple('unwrapKey', (a) => {
+        recordAlgo(a[3]);
+        recordAlgo(a[4]);
+        if (a[2] && a[2].algorithm) recordAlgo(a[2].algorithm);
+      });
     }
   } catch {
     // Sandboxed or restricted execution context
   }
+
+  // Silence unused binding lint while keeping reference for explicit bridge safety
+  void origPostMessage;
 })();

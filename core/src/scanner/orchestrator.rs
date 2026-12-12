@@ -11,9 +11,7 @@ use crate::scanner::concolic::{ConcolicOrchestrator, ConcolicConfig, FindingSeve
 use crate::scanner::ffi_traceability::FfiTracker;
 use crate::scanner::leakage_resiliency::LeakageResiliencyScanner;
 use crate::scanner::linear_memory::LinearMemoryAnalyzer;
-use crate::refactor::cognitive_security::CognitiveSecurityAnalyzer;
 use crate::omega::hott_prover::HottProver;
-use crate::omega::thermodynamics::ThermodynamicsAnalyzer;
 use crate::refactor::autonomous_pr::SemanticPatcher;
 use crate::scanner::build_verifier::BuildVerifier;
 use crate::scanner::telemetry::MetricsRegistry;
@@ -95,8 +93,8 @@ impl Default for ComprehensiveFinding {
 }
 
 /// The Master Orchestrator for PQCanary.
-/// Links the parallel AST scanner with the deep mathematical and physical engines
-/// (Concolic, FFI Taint, DPA Resiliency, Wasm Sandbox, HoTT, Thermodynamics).
+/// Links the parallel AST & pattern scanner with empirical deep engines
+/// (Concolic Z3, FFI Taint, DPA Resiliency, Dependency, Certs, IaC, Binaries).
 pub struct MasterOrchestrator {
     #[cfg(not(target_arch = "wasm32"))]
     walker: MonorepoWalker,
@@ -104,9 +102,7 @@ pub struct MasterOrchestrator {
     ast_engine: CoreAstEngine,
     ffi_tracker: FfiTracker,
     leakage_scanner: LeakageResiliencyScanner,
-    cognitive_analyzer: CognitiveSecurityAnalyzer,
     pub hott_prover: HottProver,
-    thermo_analyzer: ThermodynamicsAnalyzer,
 }
 
 /// Callback signature for streaming scan progress: `(files_scanned, total_files, current_path)`
@@ -121,9 +117,7 @@ impl MasterOrchestrator {
             ast_engine: CoreAstEngine::new(),
             ffi_tracker: FfiTracker::new(),
             leakage_scanner: LeakageResiliencyScanner::new(),
-            cognitive_analyzer: CognitiveSecurityAnalyzer::new(),
             hott_prover: HottProver::new(),
-            thermo_analyzer: ThermodynamicsAnalyzer::at_room_temperature(),
         }
     }
 
@@ -162,7 +156,7 @@ impl MasterOrchestrator {
                     return None;
                 }
                 let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
-                let is_binary_ext = matches!(ext.as_str(), "exe" | "dll" | "so" | "dylib" | "wasm" | "node" | "bin" | "der" | "png" | "jpg" | "jpeg" | "gif" | "ico" | "pdf" | "zip" | "tar" | "gz");
+                let is_binary_ext = matches!(ext.as_str(), "exe" | "dll" | "so" | "dylib" | "wasm" | "node" | "bin" | "der" | "class" | "jar" | "war" | "png" | "jpg" | "jpeg" | "gif" | "ico" | "pdf" | "zip" | "tar" | "gz");
                 if is_binary_ext {
                     return None;
                 }
@@ -199,7 +193,7 @@ impl MasterOrchestrator {
         }
         metrics.files_scanned = file_data.len() as u64;
 
-        // 2. Base AST & 193+ Pattern Scan (Parallel)
+        // 2. Base AST & Pattern Scan (Parallel)
         #[cfg(not(target_arch = "wasm32"))]
         {
             let ast_input: Vec<_> = file_data.iter().map(|(p, c)| (*p, c.as_str())).collect();
@@ -229,26 +223,31 @@ impl MasterOrchestrator {
             let mut local_findings = Vec::new();
             let path_str = path.to_string_lossy().to_string();
 
-            // A. FFI Traceability Scan
-            let src_lang = if path_str.ends_with(".rs") {
-                crate::scanner::ffi_traceability::SourceLanguage::Rust
+            // A. FFI Traceability Scan (only for supported source languages)
+            let src_lang_opt = if path_str.ends_with(".rs") {
+                Some(crate::scanner::ffi_traceability::SourceLanguage::Rust)
             } else if path_str.ends_with(".ts") || path_str.ends_with(".tsx") {
-                crate::scanner::ffi_traceability::SourceLanguage::TypeScript
+                Some(crate::scanner::ffi_traceability::SourceLanguage::TypeScript)
             } else if path_str.ends_with(".js") || path_str.ends_with(".jsx") {
-                crate::scanner::ffi_traceability::SourceLanguage::JavaScript
+                Some(crate::scanner::ffi_traceability::SourceLanguage::JavaScript)
             } else if path_str.ends_with(".py") {
-                crate::scanner::ffi_traceability::SourceLanguage::Python
+                Some(crate::scanner::ffi_traceability::SourceLanguage::Python)
             } else if path_str.ends_with(".go") {
-                crate::scanner::ffi_traceability::SourceLanguage::Go
+                Some(crate::scanner::ffi_traceability::SourceLanguage::Go)
             } else if path_str.ends_with(".java") {
-                crate::scanner::ffi_traceability::SourceLanguage::Java
-            } else if path_str.ends_with(".cpp") || path_str.ends_with(".hpp") || path_str.ends_with(".cc") {
-                crate::scanner::ffi_traceability::SourceLanguage::Cpp
+                Some(crate::scanner::ffi_traceability::SourceLanguage::Java)
+            } else if path_str.ends_with(".cpp") || path_str.ends_with(".hpp") || path_str.ends_with(".cc") || path_str.ends_with(".cxx") {
+                Some(crate::scanner::ffi_traceability::SourceLanguage::Cpp)
+            } else if path_str.ends_with(".c") || path_str.ends_with(".h") {
+                Some(crate::scanner::ffi_traceability::SourceLanguage::C)
             } else {
-                crate::scanner::ffi_traceability::SourceLanguage::C
+                None
             };
 
-            let napi_patterns = self.ffi_tracker.scan_source_for_napi_patterns(content, &path_str, src_lang);
+            let napi_patterns = match src_lang_opt {
+                Some(src_lang) => self.ffi_tracker.scan_source_for_napi_patterns(content, &path_str, src_lang),
+                None => Vec::new(),
+            };
             for pattern in napi_patterns {
                 match pattern.pattern_type {
                     crate::scanner::ffi_traceability::NApiPatternType::MissingZeroizeBeforeFree => {
@@ -318,36 +317,6 @@ impl MasterOrchestrator {
                         fingerprint: Some(fp),
                     });
                 }
-
-                // C. Cognitive Security Metrics (CFG Cyclomatic & Halstead)
-                let metrics = self.cognitive_analyzer.analyze_halstead(content);
-                let cyclomatic = self.cognitive_analyzer.compute_cyclomatic_complexity(content);
-
-                // Feed into Neuromorphic Engine (SNN)
-                let mut snn = crate::omega::neuromorphic::SnnCompiler::new(0.1);
-                let _neuron_idx = snn.add_neuron();
-
-                let injection_current = (metrics.difficulty() * 0.02) + (cyclomatic as f64 * 0.1);
-                let (_, stats) = snn.simulate(100, &[injection_current]);
-
-                if stats.total_spikes > 0 {
-                    let desc = format!("SNN simulation spiked due to extreme unmaintainability (Halstead={:.1}, Cyclomatic={}, Spikes={})", metrics.difficulty(), cyclomatic, stats.total_spikes);
-                    let fp = compute_finding_fingerprint(&path_str, "PQC-SNN-COMPLEXITY-001", &desc);
-                    local_findings.push(ComprehensiveFinding {
-                        file_path: path_str.clone(),
-                        vulnerability_class: "Neuromorphic Cognitive Load".to_string(),
-                        description: desc,
-                        severity: "HIGH".to_string(),
-                        line_number: 1,
-                        remediation: "Refactor logic to reduce branch complexity and decouple responsibilities.".to_string(),
-                        rule_id: Some("PQC-SNN-COMPLEXITY-001".to_string()),
-                        quantum_risk: Some("SAFE".to_string()),
-                        confidence: Some("HIGH".to_string()),
-                        snippet: None,
-                        column_number: Some(1),
-                        fingerprint: Some(fp),
-                    });
-                }
             }
 
             // D. Auto-Remediation Check (Semantic Patcher)
@@ -380,37 +349,7 @@ impl MasterOrchestrator {
             let cert_findings = crate::scanner::certificate_scanner::CertificateScanner::scan_certificate_file(path, content, None);
             local_findings.extend(cert_findings);
 
-            // G. Thermodynamic Side-Channel Risk (Landauer's Limit analysis on source code)
-            if is_source_code {
-                let line_count = content.lines().count();
-                let estimated_gates = (line_count * 10).max(100);
-                let estimated_irreversible = estimated_gates * 4 / 10;
-                let thermo_report = self.thermo_analyzer.simulate_landauer_limit(estimated_gates, estimated_irreversible);
-                if thermo_report.thermal_side_channel_risk {
-                    let desc = format!(
-                        "Landauer thermal analysis: {:.3} fJ dissipation ({:.0}% irreversible ops). Heat exceeds 1 fJ threshold — detectable by IR cameras or Peltier sensors.",
-                        thermo_report.total_dissipation_femtojoules,
-                        thermo_report.irreversible_fraction * 100.0
-                    );
-                    let fp = compute_finding_fingerprint(&path_str, "PQC-THERMO-SCA-001", &desc);
-                    local_findings.push(ComprehensiveFinding {
-                        file_path: path_str.clone(),
-                        vulnerability_class: "Thermal Side-Channel (SCA)".to_string(),
-                        description: desc,
-                        severity: "MEDIUM".to_string(),
-                        line_number: 1,
-                        remediation: "Migrate critical crypto operations to reversible logic gates (Toffoli/Fredkin/CNOT) to eliminate thermal emanations.".to_string(),
-                        rule_id: Some("PQC-THERMO-SCA-001".to_string()),
-                        quantum_risk: Some("PARTIAL".to_string()),
-                        confidence: Some("HIGH".to_string()),
-                        snippet: None,
-                        column_number: Some(1),
-                        fingerprint: Some(fp),
-                    });
-                }
-            }
-
-            // H. Cloud Cryptographic Infrastructure & KMS Auditor (.tf, .json, CloudFormation, Vault)
+            // G. Cloud Cryptographic Infrastructure & KMS Auditor (.tf, .json, CloudFormation, Vault)
             let is_cloud_iac = path_str.ends_with(".tf") || path_str.ends_with(".tfvars") || path_str.ends_with(".json");
             if is_cloud_iac {
                 let kms_keys = crate::scanner::cloud_kms::CloudKmsAuditor::audit_content_matching(content);
@@ -440,6 +379,33 @@ impl MasterOrchestrator {
 
         all_findings.extend(deep_findings);
 
+        // 3b. Cross-File Multi-Language Interprocedural Dataflow Analysis (8 languages)
+        {
+            let df_inputs: Vec<(String, String)> = file_data
+                .iter()
+                .map(|(p, c)| (p.to_string_lossy().to_string(), c.clone()))
+                .collect();
+            let df_report = crate::scanner::dataflow_engine::InterproceduralDataflowEngine::analyze_files(&df_inputs);
+            all_findings.extend(
+                crate::scanner::dataflow_engine::InterproceduralDataflowEngine::to_comprehensive_findings(&df_report),
+            );
+        }
+
+        // 3c. Compiler-IR Analysis: LLVM IR (`.ll`) SSA Dataflow
+        {
+            let ll_inputs: Vec<(String, String)> = file_data
+                .iter()
+                .filter(|(p, _)| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("ll")))
+                .map(|(p, c)| (p.to_string_lossy().to_string(), c.clone()))
+                .collect();
+            if !ll_inputs.is_empty() {
+                let ir_report = crate::scanner::llvm_ir_analyzer::LlvmIrAnalyzer::analyze_modules(&ll_inputs);
+                all_findings.extend(
+                    crate::scanner::llvm_ir_analyzer::LlvmIrAnalyzer::to_comprehensive_findings(&ir_report),
+                );
+            }
+        }
+
         // 4. Binary Inspection: Certificates (.der, .crt, .cer) and Machine-Code Binaries (.exe, .dll, .so, .dylib, .wasm, .node, .bin)
         let text_scanned_set: std::collections::HashSet<&std::path::Path> = file_data.iter().map(|(p, _)| *p).collect();
         for path in &file_paths {
@@ -448,25 +414,50 @@ impl MasterOrchestrator {
             }
             let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
             if (ext == "der" || ext == "crt" || ext == "cer") && !text_scanned_set.contains(path.as_path()) {
-                if let Ok(meta) = fs::metadata(path) {
-                    let len = meta.len();
-                    if len > MAX_FILE_BYTES || total_loaded_bytes + len > MAX_AGGREGATE_BYTES {
-                        continue;
-                    }
-                    total_loaded_bytes += len;
+                let Ok(meta) = fs::metadata(path) else { continue };
+                let len = meta.len();
+                if !meta.is_file() || len > MAX_FILE_BYTES || total_loaded_bytes + len > MAX_AGGREGATE_BYTES {
+                    continue;
                 }
+                total_loaded_bytes += len;
                 if let Ok(bytes) = fs::read(path) {
                     let cert_findings = crate::scanner::certificate_scanner::CertificateScanner::scan_certificate_file(path, "", Some(&bytes));
                     all_findings.extend(cert_findings);
                 }
-            } else if matches!(ext.as_str(), "exe" | "dll" | "so" | "dylib" | "wasm" | "node" | "bin") {
-                if let Ok(meta) = fs::metadata(path) {
-                    let len = meta.len();
-                    if len > MAX_FILE_BYTES || total_loaded_bytes + len > MAX_AGGREGATE_BYTES {
-                        continue;
-                    }
-                    total_loaded_bytes += len;
+            } else if matches!(ext.as_str(), "class" | "jar" | "war") {
+                let Ok(meta) = fs::metadata(path) else { continue };
+                let len = meta.len();
+                if !meta.is_file() || len > MAX_FILE_BYTES || total_loaded_bytes + len > MAX_AGGREGATE_BYTES {
+                    continue;
                 }
+                total_loaded_bytes += len;
+                if let Ok(bytes) = fs::read(path) {
+                    let path_str = path.to_string_lossy().to_string();
+                    let jvm_res = if ext == "class" {
+                        crate::scanner::jvm_bytecode_analyzer::JvmBytecodeAnalyzer::analyze_class_bytes(&path_str, &bytes)
+                    } else {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            crate::scanner::jvm_bytecode_analyzer::JvmBytecodeAnalyzer::analyze_jar_bytes(&path_str, &bytes)
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            Err("JAR archive extraction requires native target".to_string())
+                        }
+                    };
+                    if let Ok(report) = jvm_res {
+                        all_findings.extend(
+                            crate::scanner::jvm_bytecode_analyzer::JvmBytecodeAnalyzer::to_comprehensive_findings(&report),
+                        );
+                    }
+                }
+            } else if matches!(ext.as_str(), "exe" | "dll" | "so" | "dylib" | "wasm" | "node" | "bin") {
+                let Ok(meta) = fs::metadata(path) else { continue };
+                let len = meta.len();
+                if !meta.is_file() || len > MAX_FILE_BYTES || total_loaded_bytes + len > MAX_AGGREGATE_BYTES {
+                    continue;
+                }
+                total_loaded_bytes += len;
                 if let Ok(bytes) = fs::read(path) {
                     let report = crate::scanner::binary_scanner::BinaryScanner::scan_buffer(
                         &path.to_string_lossy(),
@@ -546,7 +537,7 @@ impl MasterOrchestrator {
         }
     }
 
-    /// Formal WebAssembly Linear Memory Sandbox test.
+    /// Linear Memory Allocator Model Verification (simulated heap bounds & UAF check).
     pub fn run_memory_sandbox_test(&self) -> String {
         let mut analyzer = LinearMemoryAnalyzer::new(4, 16);
         let ptr = analyzer.malloc(64, "crypto_key_buffer").unwrap_or(0);
@@ -560,11 +551,11 @@ impl MasterOrchestrator {
         let _ = analyzer.write_bytes(ptr, &[0xAA; 16]);
 
         format!(
-            "WebAssembly Linear Memory Sandbox Report:\n\
-             ────────────────────────────────────────\n\
+            "Linear Memory Allocator Model Verification Report:\n\
+             ──────────────────────────────────────────────────\n\
              Test 1 (Use-After-Free / Double-Free): {}\n\
              Test 2 (Heap Out-Of-Bounds Overflow):  {}\n\
-             Formal Status: Memory Safety Invariants Formally Enforced.\n\n{}",
+             Model Status: Bounds & UAF Checks Triggered.\n\n{}",
             if uaf_result { "DETECTED & BLOCKED" } else { "MISSED" },
             if oob_result { "DETECTED & BLOCKED" } else { "MISSED" },
             analyzer.generate_safety_report()

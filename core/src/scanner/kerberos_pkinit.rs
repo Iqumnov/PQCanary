@@ -47,12 +47,12 @@ impl KerberosPkinitAuditor {
         let mut recommendations = Vec::new();
 
         let content_lower = content.to_lowercase();
-        let mut default_realm = "CORP.ENTERPRISE.INTERNAL".to_string();
+        let mut default_realm = String::new();
+        let mut first_declared_realm = String::new();
 
         // 1. Parse [libdefaults] and encryption types
         let mut in_libdefaults = false;
         let mut in_realms = false;
-        let mut current_realm = default_realm.clone();
         let mut has_pkinit = false;
         let mut pkinit_anchor = false;
 
@@ -78,7 +78,6 @@ impl KerberosPkinitAuditor {
                     let parts: Vec<&str> = line_trim.split('=').collect();
                     if parts.len() >= 2 {
                         default_realm = parts[1].trim().to_string();
-                        current_realm = default_realm.clone();
                     }
                 } else if line_trim.starts_with("default_tkt_enctypes") || line_trim.starts_with("default_tgs_enctypes") || line_trim.starts_with("permitted_enctypes") {
                     let parts: Vec<&str> = line_trim.split('=').collect();
@@ -106,11 +105,30 @@ impl KerberosPkinitAuditor {
                 }
             }
 
-            if in_realms && (line_trim.contains("pkinit_anchors") || line_trim.contains("pkinit_identity")) {
-                has_pkinit = true;
-                pkinit_anchor = true;
+            if in_realms {
+                if first_declared_realm.is_empty() && line_trim.contains("= {") {
+                    if let Some((realm_hdr, _)) = line_trim.split_once('=') {
+                        let candidate = realm_hdr.trim();
+                        if !candidate.is_empty() {
+                            first_declared_realm = candidate.to_string();
+                        }
+                    }
+                }
+                if line_trim.contains("pkinit_anchors") || line_trim.contains("pkinit_identity") {
+                    has_pkinit = true;
+                    pkinit_anchor = true;
+                }
             }
         }
+
+        if default_realm.is_empty() {
+            default_realm = if !first_declared_realm.is_empty() {
+                first_declared_realm
+            } else {
+                "UNSPECIFIED_REALM".to_string()
+            };
+        }
+        let current_realm = default_realm.clone();
 
         // If no enctypes explicitly declared, evaluate defaults
         if enctypes.is_empty() {
@@ -136,7 +154,7 @@ impl KerberosPkinitAuditor {
             realm_name: current_realm.clone(),
             pkinit_enabled: has_pkinit || content_lower.contains("pkinit"),
             pkinit_anchor_configured: pkinit_anchor,
-            client_cert_algorithm: if is_hybrid_pkinit { "RFC 9758 Composite ML-DSA-65 + RSA-3072" } else { "Classical RSA-2048 / ECDSA P-256" }.to_string(),
+            client_cert_algorithm: if is_hybrid_pkinit { "RFC 10073 Composite ML-DSA-65 + RSA-3072" } else { "Classical RSA-2048 / ECDSA P-256" }.to_string(),
             kdc_dh_group: if is_hybrid_pkinit { "Hybrid Oakley-14 + ML-KEM-768" } else { "Oakley-14 (MODP-2048)" }.to_string(),
             hndl_tgt_exposure: if is_hybrid_pkinit {
                 "RESILIENT: TGT session key protected with hybrid post-quantum encapsulation.".to_string()
@@ -165,6 +183,14 @@ impl KerberosPkinitAuditor {
             recommendations.push("Require AES256-SHA2 for all Kerberos service accounts to defend against Kerberoasting and Grover's algorithm.".to_string());
         }
 
+        let safe_realm: String = default_realm
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
+            .take(253)
+            .collect();
+        let safe_realm = if safe_realm.is_empty() { "EXAMPLE.REALM".to_string() } else { safe_realm };
+        let safe_host = safe_realm.trim_matches('.').to_ascii_lowercase();
+
         let hardened_conf = format!(r#"[libdefaults]
     default_realm = {}
     default_tkt_enctypes = aes256-cts-hmac-sha384-192 aes256-cts-hmac-sha1-96
@@ -181,7 +207,7 @@ impl KerberosPkinitAuditor {
         pkinit_kdc_hostname = kdc1.{}
         pkinit_eku_checking = kpKDC
     }}
-"#, default_realm, default_realm, default_realm.to_lowercase(), default_realm.to_lowercase(), default_realm.to_lowercase());
+"#, safe_realm, safe_realm, safe_host, safe_host, safe_host);
 
         KerberosAuditReport {
             config_target: target_name.to_string(),

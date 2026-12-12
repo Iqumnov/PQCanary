@@ -340,8 +340,15 @@ impl CertificateScanner {
         let sig_is_mldsa44 = Self::find_subslice(sig_lookup, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x11]).is_some();
         let sig_is_mldsa65 = Self::find_subslice(sig_lookup, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12]).is_some();
         let sig_is_mldsa87 = Self::find_subslice(sig_lookup, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x13]).is_some();
-        let sig_is_slh_dsa = Self::find_subslice(sig_lookup, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03]).is_some()
-            || Self::find_subslice(sig_lookup, &[0x2b, 0xce, 0x0f, 0x06]).is_some();
+        // Exact FIPS 205 SLH-DSA OIDs: 2.16.840.1.101.3.4.3.20..31 (0x14..=0x1f) or pre-standard SPHINCS+
+        let sig_is_slh_dsa = sig_lookup.windows(9).any(|w| {
+            w[..8] == [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03] && (0x14..=0x1f).contains(&w[8])
+        }) || Self::find_subslice(sig_lookup, &[0x2b, 0xce, 0x0f, 0x06]).is_some();
+        // IETF PLANTS Merkle Tree Certificates (MTC): 1.3.6.1.4.1.44363.47.0
+        let sig_is_mtc = Self::find_subslice(sig_lookup, &[0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0xda, 0x4b, 0x2f, 0x00]).is_some();
+        // NIST SP 800-208 Stateful Hash-Based Signatures: LMS/HSS (1.2.840.113549.1.9.16.3.17) & XMSS (1.3.6.1.5.5.7.6.34)
+        let sig_is_lms = Self::find_subslice(sig_lookup, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x10, 0x03, 0x11]).is_some();
+        let sig_is_xmss = Self::find_subslice(sig_lookup, &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x06, 0x22]).is_some();
         let sig_is_falcon512 = Self::find_subslice(sig_lookup, &[0x2b, 0xce, 0x0f, 0x03, 0x01]).is_some();
         let sig_is_falcon1024 = Self::find_subslice(sig_lookup, &[0x2b, 0xce, 0x0f, 0x03, 0x04]).is_some();
 
@@ -355,11 +362,23 @@ impl CertificateScanner {
         let pk_is_ed25519 = Self::find_subslice(spki_alg_region, &[0x2b, 0x65, 0x70]).is_some();
         let pk_is_ed448 = Self::find_subslice(spki_alg_region, &[0x2b, 0x65, 0x71]).is_some();
         let ec_curve_bits = if Self::find_subslice(spki_alg_region, &[0x2b, 0x81, 0x04, 0x00, 0x23]).is_some() {
-            521
+            521 // secp521r1
         } else if Self::find_subslice(spki_alg_region, &[0x2b, 0x81, 0x04, 0x00, 0x22]).is_some() {
-            384
+            384 // secp384r1
+        } else if Self::find_subslice(spki_alg_region, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]).is_some()
+            || Self::find_subslice(spki_alg_region, &[0x2b, 0x81, 0x04, 0x00, 0x0a]).is_some()
+        {
+            256 // secp256r1 / secp256k1
+        } else if Self::find_subslice(spki_alg_region, &[0x2b, 0x81, 0x04, 0x00, 0x21]).is_some() {
+            224 // secp224r1 (deprecated)
+        } else if Self::find_subslice(spki_alg_region, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x01]).is_some() {
+            192 // secp192r1 (CRITICAL weak)
         } else {
-            256
+            // Infer uncompressed EC point coordinate size from SPKI BIT STRING if curve OID is non-standard
+            parsed_spki_key
+                .filter(|k| k.len() >= 2 && k[1] == 0x04)
+                .map(|k| ((k.len() - 2) / 2) * 8)
+                .unwrap_or(0)
         };
 
         let is_mldsa44 = Self::find_subslice(spki_alg_region, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x11]).is_some();
@@ -371,36 +390,59 @@ impl CertificateScanner {
         let is_falcon512 = Self::find_subslice(spki_alg_region, &[0x2b, 0xce, 0x0f, 0x03, 0x01]).is_some();
         let is_falcon1024 = Self::find_subslice(spki_alg_region, &[0x2b, 0xce, 0x0f, 0x03, 0x04]).is_some();
         let is_dilithium = Self::find_subslice(spki_alg_region, &[0x2b, 0x06, 0x01, 0x04, 0x01, 0x02, 0x82, 0x0b, 0x07]).is_some();
-        let is_sphincs = Self::find_subslice(spki_alg_region, &[0x2b, 0xce, 0x0f, 0x06]).is_some();
-        let is_composite = Self::find_subslice(spki_alg_region, &[0x2b, 0x06, 0x01, 0x04, 0x01, 0x02, 0x82, 0x0b, 0x0c]).is_some()
-            || Self::find_subslice(spki_alg_region, &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x01, 0x23]).is_some();
+        let is_sphincs = spki_alg_region.windows(9).any(|w| {
+            w[..8] == [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03] && (0x14..=0x1f).contains(&w[8])
+        }) || Self::find_subslice(spki_alg_region, &[0x2b, 0xce, 0x0f, 0x06]).is_some();
+        let has_classical_spki = is_rsa || is_dsa || is_ec || pk_is_x25519 || pk_is_x448 || pk_is_ed25519 || pk_is_ed448;
+        let is_mtc = Self::find_subslice(spki_alg_region, &[0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0xda, 0x4b, 0x2f, 0x00]).is_some()
+            || (sig_is_mtc && !has_classical_spki);
+        let is_lms_xmss = Self::find_subslice(spki_alg_region, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x10, 0x03, 0x11]).is_some()
+            || Self::find_subslice(spki_alg_region, &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x06, 0x22]).is_some()
+            || ((sig_is_lms || sig_is_xmss) && !has_classical_spki);
+        let is_rfc10073_composite_spki = spki_alg_region.windows(8).any(|w| {
+            w[..7] == [0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x06] && (37..=54).contains(&w[7])
+        });
+        let sig_is_rfc10073_composite = sig_lookup.windows(8).find_map(|w| {
+            if w[..7] == [0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x06] && (37..=54).contains(&w[7]) {
+                Some(w[7])
+            } else {
+                None
+            }
+        });
+        // Never allow a PQC CA signature to classify a classical RSA/ECDSA leaf subject key as quantum-safe
+        let is_composite = is_rfc10073_composite_spki
+            || (sig_is_rfc10073_composite.is_some() && !has_classical_spki)
+            || Self::find_subslice(spki_alg_region, &[0x2b, 0x06, 0x01, 0x04, 0x01, 0x02, 0x82, 0x0b, 0x0c]).is_some();
+        // Exact NIST PQC OID arc checks only (never match 2.16.840.1.101.3.4.3.1..4 classical DSA-SHA2!)
         let is_pqc = is_mldsa44 || is_mldsa65 || is_mldsa87 || is_mlkem512 || is_mlkem768 || is_mlkem1024
-            || is_falcon512 || is_falcon1024 || is_dilithium || is_sphincs || is_composite
-            || Self::find_subslice(spki_alg_region, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03]).is_some()
-            || Self::find_subslice(spki_alg_region, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x04]).is_some();
+            || is_falcon512 || is_falcon1024 || is_dilithium || is_sphincs || is_mtc || is_lms_xmss || is_composite;
 
-        let (pk_algo, key_bits, is_qs) = if is_mldsa44 {
-            ("ML-DSA-44 (NIST FIPS 204)", 256, true)
-        } else if is_mldsa65 {
-            ("ML-DSA-65 (NIST FIPS 204)", 384, true)
-        } else if is_mldsa87 {
-            ("ML-DSA-87 (NIST FIPS 204)", 512, true)
-        } else if is_mlkem512 {
-            ("ML-KEM-512 (NIST FIPS 203)", 256, true)
-        } else if is_mlkem768 {
-            ("ML-KEM-768 (NIST FIPS 203)", 384, true)
-        } else if is_mlkem1024 {
-            ("ML-KEM-1024 (NIST FIPS 203)", 512, true)
-        } else if is_falcon512 {
-            ("Falcon-512 (Lattice Signature)", 256, true)
-        } else if is_falcon1024 {
-            ("Falcon-1024 (Lattice Signature)", 512, true)
-        } else if is_sphincs {
-            ("SLH-DSA / SPHINCS+ (NIST FIPS 205)", 256, true)
-        } else if is_dilithium {
-            ("CRYSTALS-Dilithium (Round 3 PQC)", 256, true)
+        let (pk_algo, key_bits, is_qs) = if is_mtc {
+            ("Merkle Tree Certificate (IETF PLANTS MTCProof — Hash-Based)", 256, true)
         } else if is_composite {
-            ("Composite Hybrid PQC (Classical + Post-Quantum)", 384, true)
+            ("Composite Hybrid ML-DSA (IETF RFC 10073)", 384, true)
+        } else if is_lms_xmss {
+            ("LMS/HSS or XMSS (NIST SP 800-208 / RFC 9802 Stateful Hash-Based)", 256, true)
+        } else if is_mldsa44 {
+            ("ML-DSA-44 (NIST FIPS 204 / RFC 9881)", 256, true)
+        } else if is_mldsa65 {
+            ("ML-DSA-65 (NIST FIPS 204 / RFC 9881)", 384, true)
+        } else if is_mldsa87 {
+            ("ML-DSA-87 (NIST FIPS 204 / RFC 9881)", 512, true)
+        } else if is_mlkem512 {
+            ("ML-KEM-512 (NIST FIPS 203 / RFC 9935)", 256, true)
+        } else if is_mlkem768 {
+            ("ML-KEM-768 (NIST FIPS 203 / RFC 9935)", 384, true)
+        } else if is_mlkem1024 {
+            ("ML-KEM-1024 (NIST FIPS 203 / RFC 9935)", 512, true)
+        } else if is_falcon512 {
+            ("Falcon-512 / FN-DSA-512 (Draft FIPS 206)", 256, true)
+        } else if is_falcon1024 {
+            ("Falcon-1024 / FN-DSA-1024 (Draft FIPS 206)", 512, true)
+        } else if is_sphincs {
+            ("SLH-DSA / SPHINCS+ (NIST FIPS 205 / RFC 9909)", 256, true)
+        } else if is_dilithium {
+            ("CRYSTALS-Dilithium (Pre-Standard Prototype)", 256, true)
         } else if is_pqc {
             ("NIST ML-DSA / Post-Quantum Public Key", 256, true)
         } else if pk_is_x25519 {
@@ -461,10 +503,27 @@ impl CertificateScanner {
             ("Falcon-512", "1.3.9999.3.1", false)
         } else if sig_is_falcon1024 {
             ("Falcon-1024", "1.3.9999.3.4", false)
+        } else if sig_is_mtc {
+            ("id-alg-mtcProof (IETF PLANTS Merkle Tree Certificate)", "1.3.6.1.4.1.44363.47.0", false)
+        } else if let Some(arc) = sig_is_rfc10073_composite {
+            let full_oid: &'static str = match arc {
+                37 => "1.3.6.1.5.5.7.6.37", 38 => "1.3.6.1.5.5.7.6.38", 39 => "1.3.6.1.5.5.7.6.39",
+                40 => "1.3.6.1.5.5.7.6.40", 41 => "1.3.6.1.5.5.7.6.41", 42 => "1.3.6.1.5.5.7.6.42",
+                43 => "1.3.6.1.5.5.7.6.43", 44 => "1.3.6.1.5.5.7.6.44", 45 => "1.3.6.1.5.5.7.6.45",
+                46 => "1.3.6.1.5.5.7.6.46", 47 => "1.3.6.1.5.5.7.6.47", 48 => "1.3.6.1.5.5.7.6.48",
+                49 => "1.3.6.1.5.5.7.6.49", 50 => "1.3.6.1.5.5.7.6.50", 51 => "1.3.6.1.5.5.7.6.51",
+                52 => "1.3.6.1.5.5.7.6.52", 53 => "1.3.6.1.5.5.7.6.53", 54 => "1.3.6.1.5.5.7.6.54",
+                _ => "1.3.6.1.5.5.7.6",
+            };
+            ("IETF RFC 10073 Composite ML-DSA Signature", full_oid, false)
+        } else if sig_is_lms {
+            ("id-alg-hss-lms-hashsig (NIST SP 800-208 / RFC 9802)", "1.2.840.113549.1.9.16.3.17", false)
+        } else if sig_is_xmss {
+            ("XMSS Hash-Based Signature (NIST SP 800-208 / RFC 9802)", "1.3.6.1.5.5.7.6.34", false)
         } else if sig_is_slh_dsa {
-            ("SLH-DSA (NIST FIPS 205)", "2.16.840.1.101.3.4.3.20", false)
+            ("SLH-DSA (NIST FIPS 205 / RFC 9909 Hash-Based)", "2.16.840.1.101.3.4.3.20", false)
         } else {
-            ("Unknown / Standard Signature Algorithm", "1.2.840.113549.1.1.11", false)
+            ("Unrecognized Signature Algorithm", "unknown", false)
         };
 
         let subject = parsed_subject.unwrap_or_else(|| {
@@ -578,14 +637,8 @@ impl CertificateScanner {
 
             expiration_str = format!("{:04}-{:02}-{:02}", exp_year, exp_month, exp_day);
 
-            // Compute current date/time dynamically from UNIX epoch timestamp on native targets (WASM falls back safely)
-            #[cfg(not(target_arch = "wasm32"))]
-            let secs = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs();
-            #[cfg(target_arch = "wasm32")]
-            let secs: u64 = 1767225600; // 2026-01-01T00:00:00Z baseline when system clock unavailable in wasm32
+            // Compute current date/time dynamically from UNIX epoch timestamp on both native and wasm32
+            let secs = crate::current_unix_secs();
             let epoch_days = secs / 86400;
             let day_secs = (secs % 86400) as u32;
             let curr_hour = day_secs / 3600;
@@ -622,9 +675,9 @@ impl CertificateScanner {
             }
         }
 
-        // Check for Problematic / Distrusted Certificate Authorities in TBS data
-        let tbs_lossy_str = String::from_utf8_lossy(tbs_data);
-        let problematic_ca = Self::check_problematic_ca(&tbs_lossy_str);
+        // Check for Problematic / Distrusted Certificate Authorities strictly within the parsed Issuer DN
+        // (avoids false positives on Subject CNs, SANs, or unrelated TBS strings).
+        let problematic_ca = Self::check_problematic_ca(&issuer);
 
         Some(ParsedCertificate {
             subject,
@@ -674,6 +727,8 @@ impl CertificateScanner {
             ("TÜRKTRUST", &["turktrust", "türktrust"][..], "warning", "MEDIUM", "Inadvertently issued intermediate CA certificates used to generate fraudulent certificates for major domains."),
             ("Comodo (Legacy Misissuance)", &["comodo certification authority", "comodo ca limited"][..], "warning", "MEDIUM", "Historical security incidents where attackers obtained unauthorized certificates for major domains."),
             ("Camerfirma", &["camerfirma"][..], "distrusted", "HIGH", "Persistent compliance violations and failure to meet root program requirements; distrusted by Mozilla and Chrome."),
+            ("Entrust (Public TLS Distrust 2024)", &["entrust", "affirmtrust"][..], "distrusted", "HIGH", "Repeated compliance failures; distrusted for public TLS certificates issued after Nov 2024 by Google Chrome and Mozilla NSS."),
+            ("e-Tugra", &["e-tugra", "etugra"][..], "distrusted", "HIGH", "Persistent audit and issuance compliance failures; removed from Mozilla, Apple, and Chrome root programs."),
         ];
 
         let lower = haystack.to_lowercase();
@@ -739,7 +794,17 @@ impl CertificateScanner {
 
         // 3. Quantum vulnerability check
         if !cert.is_quantum_safe {
-            let sev = if cert.key_size_bits < 2048 { "CRITICAL" } else { "HIGH" };
+            let is_ecc_or_ed = cert.public_key_algorithm.contains("ECDSA")
+                || cert.public_key_algorithm.contains("Ed25519")
+                || cert.public_key_algorithm.contains("Ed448")
+                || cert.public_key_algorithm.contains("X25519")
+                || cert.public_key_algorithm.contains("X448");
+            let is_weak_classical_bits = if is_ecc_or_ed {
+                cert.key_size_bits < 224
+            } else {
+                cert.key_size_bits < 2048
+            };
+            let sev = if is_weak_classical_bits { "CRITICAL" } else { "HIGH" };
             findings.push(ComprehensiveFinding {
                 file_path: file_path.to_string(),
                 vulnerability_class: "Quantum-Vulnerable X.509 Public Key Certificate".to_string(),
@@ -749,7 +814,7 @@ impl CertificateScanner {
                 ),
                 severity: sev.to_string(),
                 line_number: cert_idx as u32,
-                remediation: "Plan migration to post-quantum certificates supporting NIST FIPS 204 (ML-DSA) or FIPS 205 (SLH-DSA).".to_string(),
+                remediation: "Plan migration to post-quantum certificates supporting NIST FIPS 204 (ML-DSA), hash-based FIPS 205 (SLH-DSA), SP 800-208 (LMS/XMSS), or IETF PLANTS Merkle Tree Certificates (MTC).".to_string(),
                 rule_id: Some("PQC-CERT-VULNERABLE".to_string()),
                 quantum_risk: Some("VULNERABLE".to_string()),
                 confidence: Some("HIGH".to_string()),
@@ -758,16 +823,34 @@ impl CertificateScanner {
                 fingerprint: Some(format!("pqc-cert-pk:{}:{}:{}", file_path, cert.public_key_algorithm, cert.key_size_bits)),
             });
         } else {
+            let is_hash_based = cert.public_key_algorithm.contains("SLH-DSA")
+                || cert.public_key_algorithm.contains("Merkle Tree")
+                || cert.public_key_algorithm.contains("LMS")
+                || cert.public_key_algorithm.contains("XMSS")
+                || cert.signature_algorithm.contains("SLH-DSA")
+                || cert.signature_algorithm.contains("mtcProof")
+                || cert.signature_algorithm.contains("lms")
+                || cert.signature_algorithm.contains("XMSS");
             findings.push(ComprehensiveFinding {
                 file_path: file_path.to_string(),
                 vulnerability_class: "Post-Quantum Verified Certificate".to_string(),
                 description: format!(
-                    "X.509 Certificate [{}] is authenticated with post-quantum algorithms ({}). Resilient against quantum cryptographic attacks.",
-                    cert.subject, cert.public_key_algorithm
+                    "X.509 Certificate [{}] is authenticated with post-quantum algorithms ({}). {}",
+                    cert.subject,
+                    cert.public_key_algorithm,
+                    if is_hash_based {
+                        "Hash-based construction provides mathematical diversity immune to structured lattice assumptions."
+                    } else {
+                        "Resilient against quantum Shor attacks; pair with hash-based backup (SLH-DSA / MTC) for multi-family crypto-agility."
+                    }
                 ),
                 severity: "INFO".to_string(),
                 line_number: cert_idx as u32,
-                remediation: "Post-quantum certificate verified. Maintain expiration lifecycle.".to_string(),
+                remediation: if is_hash_based {
+                    "Post-quantum hash-based / Merkle Tree Certificate verified. Maintain expiration & monotonic state lifecycle (if LMS/XMSS).".to_string()
+                } else {
+                    "Post-quantum certificate verified. Maintain expiration lifecycle and track hash-based agility options (FIPS 205 / MTC).".to_string()
+                },
                 rule_id: Some("PQC-CERT-SAFE".to_string()),
                 quantum_risk: Some("SAFE".to_string()),
                 confidence: Some("HIGH".to_string()),

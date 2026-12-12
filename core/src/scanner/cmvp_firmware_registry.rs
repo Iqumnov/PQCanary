@@ -100,6 +100,8 @@ impl CmvpFirmwareRegistry {
                 "UNCERTIFIED: Firmware version does not match CMVP record".to_string()
             };
 
+            notes.push("Reference source: embedded offline NIST CMVP snapshot (verify live updates at csrc.nist.gov).".to_string());
+
             FirmwareAttestationReport {
                 target_module: module_query.to_string(),
                 queried_firmware_version: firmware_version.to_string(),
@@ -115,6 +117,8 @@ impl CmvpFirmwareRegistry {
             notes.push(format!("Target '{}' was not found in authoritative NIST CMVP registry.", module_query));
             notes.push("Verify module vendor name or certificate number against csrc.nist.gov/projects/cmvp.".to_string());
 
+            notes.push("Reference source: embedded offline NIST CMVP snapshot (verify live updates at csrc.nist.gov).".to_string());
+
             FirmwareAttestationReport {
                 target_module: module_query.to_string(),
                 queried_firmware_version: firmware_version.to_string(),
@@ -129,60 +133,96 @@ impl CmvpFirmwareRegistry {
         }
     }
 
-    /// Authoritative embedded database of key enterprise cryptographic hardware modules
+    /// Embedded reference catalog of verified NIST CMVP FIPS 140-2/140-3 validations.
     fn builtin_cmvp_database() -> Vec<CmvpCertificateRecord> {
         vec![
             CmvpCertificateRecord {
-                certificate_number: 4200,
-                module_name: "Luna K7 Cryptographic Module".to_string(),
-                vendor_name: "Thales DIS CPL USA, Inc.".to_string(),
+                certificate_number: 4962,
+                module_name: "Thales Luna G7 Cryptographic Module".to_string(),
+                vendor_name: "Thales / Thales Trusted Cyber Technologies".to_string(),
                 fips_standard: "FIPS 140-3".to_string(),
                 security_level: 3,
-                validated_firmware_versions: vec!["7.8.1".to_string(), "7.8.2".to_string(), "7.9.0".to_string()],
-                approved_pqc_algorithms: vec!["ML-KEM-768".to_string(), "ML-KEM-1024".to_string(), "ML-DSA-65".to_string()],
+                validated_firmware_versions: vec!["7.7.3".to_string()],
+                approved_pqc_algorithms: vec!["LMS/HSS (SP 800-208 firmware verification)".to_string()],
                 classical_sunset_year: 2030,
                 is_hardware_module: true,
                 historical_or_active: "Active".to_string(),
             },
             CmvpCertificateRecord {
-                certificate_number: 4300,
-                module_name: "nShield 5c Network HSM".to_string(),
-                vendor_name: "Entrust Security".to_string(),
+                certificate_number: 5450,
+                module_name: "Luna T7 Cryptographic Module".to_string(),
+                vendor_name: "Thales Trusted Cyber Technologies (TCT)".to_string(),
                 fips_standard: "FIPS 140-3".to_string(),
                 security_level: 3,
-                validated_firmware_versions: vec!["13.2.0".to_string(), "13.4.1".to_string()],
-                approved_pqc_algorithms: vec!["ML-KEM-768".to_string(), "ML-DSA-65".to_string()],
-                classical_sunset_year: 2030,
-                is_hardware_module: true,
-                historical_or_active: "Active".to_string(),
-            },
-            CmvpCertificateRecord {
-                certificate_number: 4400,
-                module_name: "AWS CloudHSM Classic/v2 Cryptographic Subsystem".to_string(),
-                vendor_name: "Amazon Web Services".to_string(),
-                fips_standard: "FIPS 140-3".to_string(),
-                security_level: 3,
-                validated_firmware_versions: vec!["3.4.0".to_string(), "3.5.2".to_string()],
-                approved_pqc_algorithms: vec!["ML-KEM-768".to_string()],
-                classical_sunset_year: 2030,
-                is_hardware_module: true,
-                historical_or_active: "Active".to_string(),
-            },
-            CmvpCertificateRecord {
-                certificate_number: 4500,
-                module_name: "YubiKey 5 FIPS Series".to_string(),
-                vendor_name: "Yubico AB".to_string(),
-                fips_standard: "FIPS 140-2".to_string(),
-                security_level: 2,
-                validated_firmware_versions: vec!["5.4.3".to_string(), "5.4.4".to_string()],
+                validated_firmware_versions: vec!["7.8.4".to_string(), "7.8.5".to_string()],
                 approved_pqc_algorithms: vec![],
-                classical_sunset_year: 2026,
+                classical_sunset_year: 2030,
                 is_hardware_module: true,
-                historical_or_active: "Active (Sunset Transition)".to_string(),
+                historical_or_active: "Active".to_string(),
+            },
+            CmvpCertificateRecord {
+                certificate_number: 4745,
+                module_name: "nShield 5s Hardware Security Module".to_string(),
+                vendor_name: "Entrust Corporation".to_string(),
+                fips_standard: "FIPS 140-3".to_string(),
+                security_level: 3,
+                validated_firmware_versions: vec!["13.2.4".to_string()],
+                approved_pqc_algorithms: vec![],
+                classical_sunset_year: 2030,
+                is_hardware_module: true,
+                historical_or_active: "Active".to_string(),
+            },
+            CmvpCertificateRecord {
+                certificate_number: 4884,
+                module_name: "AWS Key Management Service HSM".to_string(),
+                vendor_name: "Amazon Web Services, Inc.".to_string(),
+                fips_standard: "FIPS 140-3".to_string(),
+                security_level: 3,
+                validated_firmware_versions: vec!["1.8.104".to_string()],
+                approved_pqc_algorithms: vec![],
+                classical_sunset_year: 2030,
+                is_hardware_module: true,
+                historical_or_active: "Active".to_string(),
+            },
+            CmvpCertificateRecord {
+                certificate_number: 5302,
+                module_name: "YubiHSM 2 Cryptographic Module".to_string(),
+                vendor_name: "Yubico".to_string(),
+                fips_standard: "FIPS 140-3".to_string(),
+                security_level: 3,
+                validated_firmware_versions: vec!["2.4.0".to_string()],
+                approved_pqc_algorithms: vec![],
+                classical_sunset_year: 2030,
+                is_hardware_module: true,
+                historical_or_active: "Active".to_string(),
+            },
+            CmvpCertificateRecord {
+                certificate_number: 5605,
+                module_name: "Look-aside Cryptography and Compression Engine (LCE)".to_string(),
+                vendor_name: "Google, LLC".to_string(),
+                fips_standard: "FIPS 140-3".to_string(),
+                security_level: 1,
+                validated_firmware_versions: vec!["1.0".to_string()],
+                approved_pqc_algorithms: vec![],
+                classical_sunset_year: 2030,
+                is_hardware_module: true,
+                historical_or_active: "Active (Validated Nov 26, 2026)".to_string(),
+            },
+            CmvpCertificateRecord {
+                certificate_number: 4985,
+                module_name: "OpenSSL FIPS Provider".to_string(),
+                vendor_name: "The OpenSSL Project".to_string(),
+                fips_standard: "FIPS 140-3".to_string(),
+                security_level: 1,
+                validated_firmware_versions: vec!["3.1.2".to_string()],
+                approved_pqc_algorithms: vec![],
+                classical_sunset_year: 2030,
+                is_hardware_module: false,
+                historical_or_active: "Active".to_string(),
             },
             CmvpCertificateRecord {
                 certificate_number: 4282,
-                module_name: "OpenSSL FIPS Provider".to_string(),
+                module_name: "OpenSSL FIPS Provider (140-2)".to_string(),
                 vendor_name: "OpenSSL Software Services, Inc.".to_string(),
                 fips_standard: "FIPS 140-2".to_string(),
                 security_level: 1,
@@ -190,18 +230,19 @@ impl CmvpFirmwareRegistry {
                 approved_pqc_algorithms: vec![],
                 classical_sunset_year: 2026,
                 is_hardware_module: false,
-                historical_or_active: "Active (Sunset Transition)".to_string(),
+                historical_or_active: "Historical".to_string(),
             },
         ]
     }
 
     /// Formats the attestation report as Markdown
     pub fn format_markdown(report: &FirmwareAttestationReport) -> String {
+        let esc = |s: &str| s.replace('|', "\\|").replace('`', "'").replace(['\r', '\n'], " ");
         let mut md = String::new();
         md.push_str("# NIST CMVP FIPS 140-3 Cryptographic Module Attestation Report\n\n");
-        md.push_str(&format!("* **Target Module:** `{}`\n", report.target_module));
-        md.push_str(&format!("* **Firmware Version:** `{}`\n", report.queried_firmware_version));
-        md.push_str(&format!("* **Audit Verdict:** **{}**\n", report.audit_verdict));
+        md.push_str(&format!("* **Target Module:** `{}`\n", esc(&report.target_module)));
+        md.push_str(&format!("* **Firmware Version:** `{}`\n", esc(&report.queried_firmware_version)));
+        md.push_str(&format!("* **Audit Verdict:** **{}**\n", esc(&report.audit_verdict)));
         md.push_str(&format!("* **CMVP Validated:** {}\n", if report.is_cmvp_validated { "YES" } else { "NO" }));
         md.push_str(&format!("* **FIPS Standard:** {}\n", if report.is_fips140_3_compliant { "FIPS 140-3" } else { "FIPS 140-2 / Uncertified" }));
         md.push_str(&format!("* **Security Level:** Level {}\n\n", report.security_level));

@@ -61,7 +61,7 @@ export function LandingPage(props: LandingPageProps) {
       {
         id: "installation",
         title: "Installation, Binaries & Installers",
-        badge: "v0.1.1",
+        badge: "v0.1.2",
         summary: "Pre-compiled desktop installers (MSI, EXE, DEB, AppImage, APK), Cargo package manager, and container deployments.",
         content: [
           {
@@ -74,7 +74,7 @@ export function LandingPage(props: LandingPageProps) {
                 ["Windows 10/11 x64", "Windows Installer / NSIS", "pqcanary-setup.msi / .exe", "Built in CI release matrix when Tauri bundles succeed"],
                 ["Linux (Debian / Ubuntu)", "Debian / AppImage Bundles", "*.deb / *.AppImage", "Built in CI release matrix for desktop Linux"],
                 ["Linux (glibc x86_64)", "Standalone CLI & MCP Archive", "pqcanary-linux-x86_64.tar.gz", "Extract pqcanary and pqcanary-mcp to /usr/local/bin"],
-                ["Linux (musl x86_64 / aarch64)", "Static Musl CLI Archive", "pqcanary-v0.1.1-<arch>-unknown-linux-musl.tar.gz", "Zero-dependency static binary (Alpine, Void, Distroless)"],
+                ["Linux (musl x86_64 / aarch64)", "Static Musl CLI Archive", "pqcanary-v0.1.2-<arch>-unknown-linux-musl.tar.gz", "Zero-dependency static binary (Alpine, Void, Distroless)"],
                 ["macOS (Apple Silicon arm64)", "Standalone CLI & MCP Archive", "pqcanary-darwin-arm64.tar.gz", "Extract or install via Homebrew formula"],
                 ["macOS (Intel x86_64)", "Standalone CLI & MCP Archive", "pqcanary-darwin-x86_64.tar.gz", "Extract or install via Homebrew formula"],
                 ["Android (Mobile / Tablet)", "Release APK", "*.apk", "Install via adb install or standard Android package installer"]
@@ -134,7 +134,7 @@ pqcanary --version`
 code --install-extension igumnov-matvei.pqcanary-vscode
 
 # Or install from local .vsix package
-code --install-extension extensions/vscode/pqcanary-vscode-0.1.1.vsix`
+code --install-extension extensions/vscode/pqcanary-vscode-0.1.2.vsix`
             }
           },
           {
@@ -172,10 +172,10 @@ wasm-pack build --target web --out-dir pkg`
             codeSnippet: {
               lang: "bash",
               code: `# Build minimal container image
-docker build -t pqcanary/scanner .
+docker build -t ghcr.io/iqumnov/pqcanary:0.1.2 .
 
-# Scan current directory with local volume mount
-docker run --rm -v $(pwd):/workspace pqcanary/scanner scan /workspace`
+# Scan current directory with read-only local volume mount
+docker run --rm -v $(pwd):/workspace:ro ghcr.io/iqumnov/pqcanary:0.1.2 scan /workspace`
             }
           }
         ]
@@ -197,7 +197,7 @@ pqcanary scan .
 # Enforce minimum severity gate and exit with non-zero code on failure
 pqcanary scan . --severity MEDIUM --fail-on medium
 
-# Generate standardized CycloneDX 1.6 Cryptographic Bill of Materials (CBOM)
+# Generate standardized CycloneDX 1.7 Cryptographic Bill of Materials (CBOM)
 pqcanary cbom . --output ./cbom.json
 
 # Audit against a baseline to fail only on new cryptographic regressions
@@ -243,12 +243,12 @@ pqcanary scan . --baseline baseline.json --fail-on-new`
                 ["1", "Native CLI", "Developer workstations and automation scripts", "Terminal UI, SARIF, CBOM, CSV, HTML"],
                 ["2", "Web Browser WASM", "100% private in-browser code and binary analysis", "Client-side WebAssembly, zero data egress"],
                 ["3", "Desktop Tauri GUI", "Standalone native desktop application", "Native window for Linux, macOS, and Windows"],
-                ["4", "IDE Extensions", "Real-time editor diagnostics and code actions", "VS Code Extension, Cursor, Windsurf, Neovim LSP"],
-                ["5", "Stdio MCP Server", "Autonomous AI coding agent integration", "Model Context Protocol JSON-RPC 2.0 (`pqcanary-mcp`)"],
-                ["6", "Cloud & Kubernetes", "In-cluster daemon and admission control", "DaemonSet volume auditor, Admission Webhook"],
+                ["4", "IDE & Browser Extensions", "Real-time editor & browser diagnostics", "VS Code Extension, Neovim Lua plugin, MV3 Browser Extension"],
+                ["5", "Stdio MCP Server", "Autonomous AI coding agent integration", "Model Context Protocol JSON-RPC 2.0 (`pqcanary-mcp`, 61 tools)"],
+                ["6", "Cloud & Kubernetes", "In-cluster daemon and node host-SSL auditing", "Deployment + DaemonSet with NetworkPolicy & PQC Ingress manifests"],
                 ["7", "Docker Containers", "Reproducible containerized scanning", "OCI-compliant minimal multi-stage image"],
                 ["8", "GitHub Actions & CI", "Automated pull request compliance gate", "SARIF upload to GitHub Security Code Scanning tab"],
-                ["9", "PQMesh Fleet Gossip", "Decentralized fleet-wide intelligence bus", "P2P WebSockets, WebRTC, and Unix domain sockets"],
+                ["9", "PQMesh Fleet Bus", "Centralized & federated fleet intelligence bus", "HTTP/REST & Server-Sent Events (SSE) with webhook relays"],
                 ["10", "Active Network Probing", "Non-invasive live endpoint handshake audit", "Direct TLS 1.3 ClientHello & SSH 2.0 KEX negotiation"]
               ]
             }
@@ -275,11 +275,11 @@ pqcanary scan . --baseline baseline.json --fail-on-new --fail-on high`
           },
           {
             heading: "Medium 2: Client-Side WebAssembly (WASM)",
-            description: "The web scanner runs PQCanary core compiled to wasm32-unknown-unknown. It operates with strict zero-telemetry: all syntax parsing, concolic checks, and report generation take place within the browser's isolated memory sandbox.",
+            description: "The web scanner runs PQCanary core compiled to wasm32-unknown-unknown (57 static WASM methods). It operates with strict zero-telemetry: all 199-rule scanning, 8-language cross-file CHA dataflow, FIPS 203/204/205 ACVP/MTC verification, Lean 4 proof export, and report generation execute strictly within the browser's isolated memory sandbox (while live Z3 concolic solving and raw TCP probes run in the native CLI, Tauri Desktop, or local daemon).",
             bulletPoints: [
               "Drag-and-drop support for directories, individual source files, and compiled binaries",
               "Instantaneous offline evaluation with zero server roundtrips",
-              "In-browser generation of CycloneDX 1.6 CBOM, SARIF, and PDF compliance reports"
+              "In-browser generation of CycloneDX 1.7 CBOM, SARIF, CSV, Markdown, and HTML compliance reports"
             ]
           },
           {
@@ -318,9 +318,9 @@ pqcanary scan . --baseline baseline.json --fail-on-new --fail-on high`
 }`
             },
             bulletPoints: [
-              "scan_repository: Audits workspace directories and returns structured findings",
-              "audit_snippet: Performs in-memory AST and concolic checks on code snippets",
-              "generate_cbom: Returns standardized CycloneDX 1.6 Cryptographic Bills of Materials",
+              "scan_directory: Audits workspace directories and returns structured findings",
+              "analyze_snippet: Performs concolic SSA + Z3 checks on JavaScript/TypeScript snippets",
+              "generate_cbom: Returns standardized CycloneDX 1.7 Cryptographic Bills of Materials",
               "generate_patch: Synthesizes unified git diffs modernizing vulnerable implementations"
             ]
           }
@@ -334,19 +334,19 @@ pqcanary scan . --baseline baseline.json --fail-on-new --fail-on high`
         content: [
           {
             heading: "Medium 6 & 7: Kubernetes & Containerized Daemons",
-            description: "PQCanary deploys in Kubernetes clusters as a DaemonSet to audit container image layers and persistent storage volumes, and as a ValidatingWebhookAdmissionController to reject deployments containing legacy cryptography.",
+            description: "PQCanary deploys in Kubernetes clusters as a hardened non-root Deployment (`k8s/pqcanary-k8s.yaml`) and node-level DaemonSet (`k8s/pqcanary-daemonset.yaml`) with strict NetworkPolicy isolation, required Bearer secrets, and read-only `/etc/ssl` host trust-store auditing.",
             codeSnippet: {
               lang: "yaml",
               code: `apiVersion: apps/v1
 kind: DaemonSet
 metadata:
-  name: pqcanary-fleet-auditor
+  name: pqcanary-node-agent
 spec:
   template:
     spec:
       containers:
-        - name: auditor
-          image: pqcanary/scanner:latest
+        - name: node-auditor
+          image: ghcr.io/iqumnov/pqcanary:0.1.2
           args: ["serve", "--port", "8080"]`
             }
           },
@@ -364,8 +364,8 @@ spec:
             }
           },
           {
-            heading: "Medium 9: PQMesh Distributed Fleet Protocol",
-            description: "A decentralized peer-to-peer gossip protocol coordinating cryptographic health across thousands of endpoints. Scanners stream finding fingerprints to local aggregators, computing real-time organizational QRAMM readiness scores."
+            heading: "Medium 9: PQMesh Fleet Intelligence Bus",
+            description: "An HTTP/REST + Server-Sent Events (SSE) telemetry bus coordinating cryptographic health across CLI, IDE, MCP, and API nodes. Scanners push finding fingerprints to the fleet hub, computing real-time organizational QRAMM readiness scores."
           },
           {
             heading: "Medium 10: Active Network Probing",
@@ -386,8 +386,8 @@ spec:
         summary: "Multi-language concrete syntax tree inspection and formal concolic constraint solving.",
         content: [
           {
-            heading: "Engine 1: Multi-Language Concrete Syntax Tree (Tree-sitter)",
-            description: "Unlike naive regex scanners that produce false positives, PQCanary parses source files into full syntax trees across 8 languages (Rust, TypeScript/JavaScript, Python, Go, Java, C, C++, Solidity) and matches 193+ detection rules across 22 cryptographic domains.",
+            heading: "Engine 1: Tree-sitter CST, 8-Language Cross-File CHA Dataflow & 199 Rules",
+            description: "Unlike naive regex scanners that produce false positives, PQCanary combines compiled Tree-sitter CST parsing (Rust, TypeScript, JavaScript, Python), an 8-language cross-file interprocedural CHA dataflow engine (Rust, TS, JS, Python, Go, Java, C, C++), and 199 detection rules across 25 cryptographic domains.",
             codeSnippet: {
               lang: "rust",
               code: `// Detection rule pattern: Flags classical RSA key pair generation
@@ -411,24 +411,24 @@ let rsa_key = Rsa::generate(2048)?; // FLAGGED: Quantum vulnerable to Shor's alg
         id: "hott-thermo-physics",
         title: "HoTT Proofs, Thermodynamics & Causality",
         badge: "Engines 3, 4 & 5",
-        summary: "Lean 4 machine-checked proofs, Landauer thermal dissipation bounds, and relativistic causality synchronization.",
+        summary: "Standalone machine-checked Lean 4 formal proofs, plus optional Landauer thermal and geodesic causality models.",
         content: [
           {
-            heading: "Engine 3: Homotopy Type Theory (HoTT) & Lean 4 Proof Synthesis",
-            description: "For mission-critical deployments, PQCanary synthesizes machine-checked Lean 4 formal proofs demonstrating that post-quantum implementations conform to NIST specifications and preserve IND-CPA security properties.",
+            heading: "Engine 3: Algorithm-Aware Formal Verifier & Lean 4 Proof Synthesizer",
+            description: "Classifies cryptographic primitives against NIST FIPS 203/204/205, Draft FIPS 206 (FN-DSA), and Draft FIPS 207 (HQC), and synthesizes complete standalone zero-Mathlib, zero-sorry, zero-axiom Lean 4 proofs machine-verifiable with `pqcanary prove <ALG> --verify`.",
             bulletPoints: [
-              "Applies the Univalence Axiom to prove algorithm equivalence between reference and optimized implementations",
-              "Constructs higher inductive types modeling cryptographic state machines",
-              "Exports verified .lean theorem files for independent third-party mathematical audit"
+              "Classifies lattice, hash-based, code-based (HQC), and classical algorithms against NIST PQC standards",
+              "Emits KEM/Cipher BijectiveSpec + IND-CPA proofs, PQ Signature SignatureSpec + EUF-CMA proofs, and CNSA 2.0 non-compliance proofs for RSA/ECDSA/MD5",
+              "Machine-verified with 0 errors on Lean 4.36.0 (`lean <file.lean>`)"
             ]
           },
           {
-            heading: "Engine 4: Landauer Thermodynamic Modeling & Side-Channel Analysis",
-            description: "Computes fundamental thermodynamic dissipation bounds (E >= k_B * T * ln(2) per bit erasure) to measure entropy leakage. Evaluates hardware resilience against Differential Power Analysis (DPA) and Correlation Power Analysis (CPA)."
+            heading: "Engine 4: Landauer Thermodynamic Model & Side-Channel Analysis (Experimental)",
+            description: "Analytical mathematical model computing Landauer thermodynamic dissipation bounds (E >= k_B * T * ln(2) per bit erasure), paired with empirical Differential/Correlation Power Analysis (DFA/CPA) over CSV or ChipWhisperer SimpleSerial v1.1 hardware traces."
           },
           {
-            heading: "Engine 5: Relativistic Light-Cone Causality & ATNF Pulsar Clocks",
-            description: "Validates network handshake round-trip times against WGS-84 Vincenty geodesic light propagation bounds. Anchors verification timestamps to Australia Telescope National Facility (ATNF) radio pulsar timing arrays to guarantee tamper-proof audit trails."
+            heading: "Engine 5: Relativistic Geodesic Bounds & Pulsar Timing Model (Experimental)",
+            description: "Analytical mathematical model validating network handshake round-trip times against WGS-84 Vincenty geodesic light-speed bounds and modeling millisecond radio pulsar ephemerides (non-live offline reference catalog)."
           }
         ]
       },
@@ -436,11 +436,11 @@ let rsa_key = Rsa::generate(2048)?; // FLAGGED: Quantum vulnerable to Shor's alg
         id: "binary-runtime-hndl",
         title: "Binary Analysis, Host Auditing & HNDL Risk",
         badge: "Engines 6, 7 & 8",
-        summary: "Goblin disassembler for ELF/PE/Mach-O binaries, live OS process memory inspection, and Mosca's HNDL theorem.",
+        summary: "Memory-safe pure-Rust ELF/PE/Mach-O/WASM binary parser, live OS process inspection, and Mosca's HNDL theorem.",
         content: [
           {
-            heading: "Engine 6: Binary Disassembly & Reverse Engineering",
-            description: "Parses compiled ELF, PE, and Mach-O executables using Goblin and object parsers. Extracts cryptographic constants, imported symbols, and static key tables directly from compiled binaries without requiring source code access."
+            heading: "Engine 6: Binary Structure & Cryptographic Constant Analysis",
+            description: "Parses compiled ELF, PE64, Mach-O, and WASM executables using a #![forbid(unsafe_code)] pure-Rust binary parser. Extracts FIPS 203/204 NTT tables, classical S-boxes, imported symbols, and static key material directly from compiled binaries without requiring source code access."
           },
           {
             heading: "Engine 7: Host OS & Live Runtime Process Memory Auditing",
@@ -460,19 +460,17 @@ let rsa_key = Rsa::generate(2048)?; // FLAGGED: Quantum vulnerable to Shor's alg
         id: "qramm-cbom-patch",
         title: "QRAMM Maturity, CBOM & Code Patching",
         badge: "Engines 9 & 10",
-        summary: "5-dimension migration scorecard, CycloneDX 1.6 Cryptographic Bill of Materials, and automated unified diff synthesis.",
+        summary: "CVI-aligned migration scorecard, CycloneDX 1.7 Cryptographic Bill of Materials, and automated unified diff synthesis.",
         content: [
           {
-            heading: "Engine 9: Quantum Risk Assessment & Maturity Model (QRAMM)",
-            description: "Evaluates enterprise post-quantum readiness across 5 core operational dimensions:",
+            heading: "Engine 9: Quantum Risk Assessment & Migration Model (QRAMM)",
+            description: "Evaluates enterprise post-quantum readiness across 3 Cryptographic Vulnerability Identification (CVI) practices with weighted scoring and critical-finding caps (<= 49.0 when CRITICAL findings exist; <= 79.0 when VULNERABLE findings exist):",
             tableData: {
-              headers: ["Dimension", "Score Range", "Evaluation Focus"],
+              headers: ["Practice", "Focus", "Evaluation Scope"],
               rows: [
-                ["Discovery", "0 - 100%", "Completeness of cryptographic asset identification across repositories"],
-                ["Inventory", "0 - 100%", "Standardized CBOM tracking of keys, algorithms, certificates, and libraries"],
-                ["Agility", "0 - 100%", "Ability to replace cryptographic primitives without breaking application architecture"],
-                ["Governance", "0 - 100%", "Enforcement of NIST FIPS 203/204 policies and CI/CD quality gates"],
-                ["Migration", "0 - 100%", "Progress toward active deployment of ML-KEM, ML-DSA, and SLH-DSA"]
+                ["CVI-1.1", "Public-Key & Asymmetric Discovery", "RSA, ECC, DH, DSA, and migration to ML-KEM / ML-DSA / SLH-DSA"],
+                ["CVI-1.2", "Symmetric, Hash & Secret Discovery", "Broken hashes (MD5/SHA-1), weak ciphers (DES/RC4/ECB), hardcoded keys"],
+                ["CVI-1.3", "Transport, Certificate & Protocol Compliance", "TLS 1.3 PQC groups, SSH KEX, X.509/MTC certificates, Cloud KMS & HSM posture"]
               ]
             }
           },
@@ -480,7 +478,7 @@ let rsa_key = Rsa::generate(2048)?; // FLAGGED: Quantum vulnerable to Shor's alg
             heading: "Engine 10: Standardized CBOM, SARIF & Automated Code Patching",
             description: "PQCanary automatically exports standardized compliance artifacts and synthesizes contextual code remediation diffs:",
             bulletPoints: [
-              "CycloneDX 1.6 CBOM: Standardized cryptographic asset declarations formatted for enterprise risk management",
+              "CycloneDX 1.7 CBOM: Standardized cryptographic asset declarations formatted for enterprise risk management",
               "OASIS SARIF 2.1.0: Native security alerts for GitHub, GitLab, and Azure DevOps code scanning",
               "Contextual Diff Generation: Synthesizes unified git diffs replacing deprecated algorithms with NIST FIPS 203/204 compliant equivalents"
             ]
@@ -494,32 +492,32 @@ let rsa_key = Rsa::generate(2048)?; // FLAGGED: Quantum vulnerable to Shor's alg
         summary: "QPU statevector simulation, Leaky Integrate-and-Fire neuromorphic SNNs, and in-vivo molecular computing.",
         content: [
           {
-            heading: "Quantum Processing Unit (QPU) & OpenQASM 3.0 Offload",
-            description: "Directly models quantum circuits and generates OpenQASM 3.0 specifications for execution on quantum hardware and statevector simulators. Synthesizes quantum Grover search oracles to benchmark symmetric key search hardness."
+            heading: "Quantum Processing Unit (QPU) & OpenQASM 2.0 Circuit Simulator (Experimental)",
+            description: "Generates OpenQASM 2.0 Grover oracle circuits and executes an exact local CPU unitary statevector simulator to illustrate symmetric key search complexity."
           },
           {
-            heading: "Neuromorphic Spiking Neural Networks (SNN)",
-            description: "Implements event-driven Leaky Integrate-and-Fire (LIF) artificial neurons for real-time cryptographic anomaly detection with sub-microsecond latency and picojoule energy consumption."
+            heading: "Neuromorphic Spiking Neural Networks (SNN) (Experimental)",
+            description: "Optional `experimental-models` analytical model implementing event-driven Leaky Integrate-and-Fire (LIF) neurons (stripped when compiled with `--no-default-features`)."
           },
           {
-            heading: "Tensor Network Circuit Contraction",
-            description: "Employs Matrix Product States (MPS) and tensor contraction algorithms to simulate noisy quantum circuits and compute entanglement entropy without exponential statevector scaling."
+            heading: "Tensor Network Circuit Contraction (Experimental)",
+            description: "Optional `experimental-models` analytical Matrix Product State (MPS) tensor contraction simulator (stripped when compiled with `--no-default-features`)."
           },
           {
-            heading: "Bio-Molecular DNA & Lindblad Decoherence",
-            description: "Evaluates synthetic DNA storage codon encryption using SantaLucia nearest-neighbor thermodynamic melting temperatures, and models qubit density matrix decoherence via the open-system Lindblad Master Equation."
+            heading: "Bio-Molecular DNA & Lindblad Decoherence (Experimental)",
+            description: "Optional `experimental-models` mathematical models evaluating SantaLucia nearest-neighbor DNA thermodynamics and open-system Lindblad qubit decoherence (stripped when compiled with `--no-default-features`)."
           }
         ]
       },
       {
         id: "enterprise-pqc",
         title: "Enterprise Drift, MTU, Agility & Roadmap",
-        badge: "Engines 11 - 15",
-        summary: "CBOM drift gatekeeper, Network MTU analyzer, NIST SP 800-227 agility scoring, topological migration sequencer, and zero-downtime KMS re-encryption playbooks.",
+        badge: "Engines 11 - 27",
+        summary: "CBOM drift gatekeeper, Network MTU analyzer, NIST CSWP 39 agility scoring, topological migration sequencer, runtime telemetry, and ACVP/MTC verification.",
         content: [
           {
-            heading: "Engine 11: CycloneDX 1.6 CBOM Semantic Drift & Regression Gatekeeper",
-            description: "Compares consecutive CycloneDX 1.6 Cryptographic Bills of Materials to detect new assets, retired algorithms, cryptographic drift, and critical post-quantum downgrade regressions. Integrates into CI/CD pipelines to block merges on security regressions.",
+            heading: "Engine 11: CycloneDX 1.7 CBOM Semantic Drift & Regression Gatekeeper",
+            description: "Compares consecutive CycloneDX 1.7 Cryptographic Bills of Materials to detect new assets, retired algorithms, cryptographic drift, and critical post-quantum downgrade regressions. Integrates into CI/CD pipelines to block merges on security regressions.",
             codeSnippet: {
               lang: "bash",
               code: `# Diff two CBOM snapshots and fail CI if quantum downgrades occur
@@ -536,8 +534,8 @@ pqcanary mtu ML-DSA-87 --mtu 1500`
             }
           },
           {
-            heading: "Engine 13: NIST SP 800-227 Cryptographic Agility Score (CAS)",
-            description: "Audits architectural decoupling of cryptographic operations against NIST SP 800-227 guidelines. Computes a 0 to 100 Cryptographic Agility Score (CAS) based on decoupled provider factories, config-driven cipher selection, and absence of hardcoded primitives.",
+            heading: "Engine 13: NIST CSWP 39 Cryptographic Agility Score (CAS)",
+            description: "Audits architectural decoupling of cryptographic operations against NIST CSWP 39 cryptographic agility guidelines. Computes a 0 to 100 Cryptographic Agility Score (CAS) based on decoupled provider factories, config-driven cipher selection, and absence of hardcoded primitives.",
             codeSnippet: {
               lang: "bash",
               code: `# Audit cryptographic agility score across codebase
@@ -573,7 +571,7 @@ pqcanary hooks install`
           },
           {
             heading: "Engine 17: Passive eBPF Linux Kernel Handshake Sniffer & Wire Telemetry",
-            description: "Zero-overhead non-intrusive traffic inspection. Generates C TC/XDP kernel socket filters and parses raw TLS 1.3 ClientHello / ServerHello packets on the wire to detect X25519MLKEM768 vs classical curves without proxying or terminating TLS.",
+            description: "Zero-overhead non-intrusive traffic inspection. Ships a compiled Linux TC eBPF classifier (`agents/ebpf-tls/pqcanary_ebpf_tls.c`) and safe Rust userspace decoder inspecting TLS 1.3 ClientHello / ServerHello packets on the wire for X25519MLKEM768 and all IANA PQC groups without terminating TLS.",
             codeSnippet: {
               lang: "bash",
               code: `# Generate eBPF C TC kernel filter or analyze packet
@@ -590,8 +588,8 @@ pqcanary k8s-mesh --platform istio --namespace istio-system`
             }
           },
           {
-            heading: "Engine 19: Hardware Security Module (HSM) PKCS#11 v3.0 & KMIP Auditor",
-            description: "Inspects physical and cloud HSM cryptographic tokens (Thales Luna 7, Entrust nShield, AWS CloudHSM, YubiKey 5 PQC) for NIST FIPS 203/204 mechanism support (CKM_ML_KEM_KEY_GEN, CKM_ML_DSA_KEY_GEN) and token key encapsulation readiness.",
+            heading: "Engine 19: Hardware Security Module (HSM) PKCS#11 v3.2 & KMIP 3.0 Auditor",
+            description: "Inspects physical and cloud HSM cryptographic tokens (Thales Luna 7, Entrust nShield, AWS CloudHSM, YubiKey 5 PQC) for NIST FIPS 203/204 mechanism support (CKM_ML_KEM_KEY_PAIR_GEN, CKM_ML_DSA_KEY_PAIR_GEN) and token key encapsulation readiness.",
             codeSnippet: {
               lang: "bash",
               code: `# Audit physical Thales Luna HSM token for FIPS 203 support
@@ -627,7 +625,7 @@ pqcanary downgrade gateway.corp.internal:443 --strict`
           },
           {
             heading: "Engine 23: NIST CAVP / ACVP Known-Answer-Test (KAT) Conformance Harness",
-            description: "Mathematical verification harness testing cryptographic implementations against official NIST CAVP / ACVP vectors for FIPS 203 (ML-KEM-768/1024), FIPS 204 (ML-DSA-65/87), and FIPS 205 (SLH-DSA). Evaluates NTT polynomial reductions, Montgomery constants, and rejection sampling bounds.",
+            description: "Mathematical verification harness testing cryptographic implementations against official NIST CAVP / ACVP vectors for FIPS 203 (ML-KEM-512/768/1024), FIPS 204 (ML-DSA-44/65/87), and all 12 FIPS 205 (SLH-DSA) parameter sets. Evaluates NTT polynomial reductions, Montgomery constants, and rejection sampling bounds.",
             codeSnippet: {
               lang: "bash",
               code: `# Validate cryptographic binaries against NIST ACVP KAT test vectors
@@ -636,10 +634,10 @@ pqcanary acvp "RustCrypto-PQC" --algo all`
           },
           {
             heading: "Engine 24: Hybrid & Dual-Key X.509 Composite Certificate Chain Validator",
-            description: "Evaluates X.509 certificate chains against RFC 9758 dual-signature specifications and ITU-T X.509 v3 catalyst extensions. Validates composite SubjectPublicKeyInfo, altSignatureAlgorithm, altSignatureValue, and dual-root cross-signing path trust anchors.",
+            description: "Evaluates X.509 certificate chains against IETF RFC 10073 / RFC 10082 composite signature specifications and ITU-T X.509 v3 catalyst extensions. Validates composite SubjectPublicKeyInfo OIDs, altSignatureAlgorithm, altSignatureValue, and dual-root cross-signing path trust anchors.",
             codeSnippet: {
               lang: "bash",
-              code: `# Validate composite dual-key certificate chain against RFC 9758
+              code: `# Validate composite dual-key certificate chain against RFC 10073 / RFC 10082
 pqcanary composite-cert /etc/ssl/certs/composite-chain.pem`
             }
           },
@@ -663,11 +661,11 @@ pqcanary constant-time mlkem768_decaps_inner --samples 50000`
           },
           {
             heading: "Engine 27: Cryptographic Supply Chain Provenance & Sigstore Attestation for CBOMs",
-            description: "Wraps CycloneDX 1.6 Cryptographic Bills of Materials in Dead Simple Signing Envelopes (DSSE) and in-toto SLSA Provenance v1.0 predicates. Generates cryptographic SHA-256/512 artifact digests and Sigstore Cosign verification commands for tamper-proof software supply chains.",
+            description: "Wraps CycloneDX 1.7 Cryptographic Bills of Materials in Dead Simple Signing Envelopes (DSSE) and in-toto SLSA Provenance v1.0 predicates. Generates cryptographic SHA-256/512 artifact digests and Sigstore Cosign verification commands for tamper-proof software supply chains.",
             codeSnippet: {
               lang: "bash",
               code: `# Attest CBOM with in-toto SLSA Provenance v1.0 and Sigstore Cosign
-pqcanary cbom-attest ./cbom.json --project enterprise-core --signer matvei@iqumnov.com`
+pqcanary cbom-attest ./cbom.json --project enterprise-core --signer security@example.com`
             }
           }
         ]
@@ -688,7 +686,7 @@ pqcanary cbom-attest ./cbom.json --project enterprise-core --signer matvei@iqumn
               code: `# Scan repository, file, or binary
 pqcanary scan <PATH> [FLAGS]
 
-# Generate standardized CycloneDX 1.6 CBOM
+# Generate standardized CycloneDX 1.7 CBOM
 pqcanary cbom <PATH> --output cbom.json
 
 # Probe remote endpoint for Post-Quantum TLS 1.3
@@ -706,7 +704,7 @@ pqcanary diff <OLD_CBOM> <NEW_CBOM> [--fail-on-downgrade]
 # Analyze PQC network MTU packet fragmentation & middlebox drops
 pqcanary mtu [<ALGORITHM>] [--mtu <BYTES>] [--ipv6] [--format <FMT>]
 
-# Audit cryptographic agility score (NIST SP 800-227)
+# Audit cryptographic agility score (NIST CSWP 39)
 pqcanary agility <PATH>
 
 # Generate topological migration roadmap (CNSA 2.0 / OMB M-23-02)
@@ -727,7 +725,7 @@ pqcanary downgrade <TARGET:PORT> [--strict]
 # Conformance test against NIST CAVP / ACVP test vectors
 pqcanary acvp [LIBRARY] [--algo <kem|dsa|slh|all>]
 
-# Validate RFC 9758 hybrid composite certificates & dual signatures
+# Validate RFC 10073 / RFC 10082 hybrid composite certificates & dual signatures
 pqcanary composite-cert <PATH_OR_PEM>
 
 # Stream cryptographic telemetry using OpenTelemetry semantic conventions
@@ -809,30 +807,30 @@ custom_rules:
         content: [
           {
             heading: "Native AI Agent Tool Specifications",
-            description: "The pqcanary-mcp binary exposes 58 standardized JSON-RPC 2.0 tools for AI coding assistants:",
+            description: "The pqcanary-mcp binary exposes 61 standardized JSON-RPC 2.0 tools (60 pure-empirical tools when built with --no-default-features) for AI coding assistants. Core tools include:",
             tableData: {
               headers: ["Tool Name", "Input Schema", "Output Schema", "Description"],
               rows: [
-                ["scan_directory", "{ path: string }", "{ findings: Finding[], total_findings: number }", "Scans local directory and returns findings"],
-                ["analyze_snippet", "{ snippet: string }", "{ verdict: string, z3_proven: boolean }", "Concolic SSA + Z3 analysis of JS/TS snippet"],
-                ["generate_cbom", "{ path: string }", "{ cbom: CycloneDxBom }", "Generates CycloneDX 1.6 CBOM"],
+                ["scan_directory", "{ path: string }", "{ findings_count: number, findings: Finding[], summary: string }", "Scans local directory and returns findings"],
+                ["analyze_snippet", "{ snippet: string }", "{ status: string, finding: string | null }", "Concolic SSA + Z3 analysis of JS/TS snippet"],
+                ["generate_cbom", "{ path: string }", "CycloneDxBom (1.7)", "Generates CycloneDX 1.7 CBOM"],
                 ["diff_cbom", "{ base_cbom: string, target_cbom: string }", "{ drift: CbomDriftReport }", "Compares CBOMs for additions and downgrades"],
                 ["analyze_pqc_mtu", "{ algorithm: string, mtu?: number }", "{ mtu_analysis: MtuResult }", "Analyzes TCP MTU packet fragmentation and drops"],
-                ["audit_crypto_agility", "{ source_code: string, file_name?: string }", "{ agility_report: AgilityReport }", "Audits NIST SP 800-227 agility decoupling"],
+                ["audit_crypto_agility", "{ source_code: string, file_name?: string }", "{ agility_report: AgilityReport }", "Audits NIST CSWP 39 agility decoupling"],
                 ["generate_migration_roadmap", "{ path: string, project_name?: string }", "{ roadmap: Roadmap }", "Generates 5-phase topological migration DAG"],
                 ["generate_reencrypt_playbook", "{ provider: string, resource_name: string }", "{ playbook: Playbook }", "Generates dual-key Terraform and Python worker"],
-                ["compute_halstead_metrics", "{ snippet: string }", "{ metrics: CognitiveSecurityReport }", "Computes Halstead volume, cyclomatic, and DORA metrics"],
-                ["probe_tls_endpoint", "{ target: string }", "{ pqc_supported: boolean, negotiated_kem: string }", "Probes live TLS 1.3 endpoint for ML-KEM"],
+                ["compute_halstead_metrics", "{ snippet: string }", "{ metrics: CognitiveSecurityReport }", "Computes Halstead volume, effort, estimated bugs, and McCabe cyclomatic complexity"],
+                ["probe_tls_endpoint", "{ target: string }", "{ is_post_quantum_safe: boolean, selected_group: string, certificate_chain: Cert[] }", "Probes live TLS 1.3 endpoint for ML-KEM & X.509 chain"],
                 ["generate_patch", "{ file_path: string, source: string }", "{ diff: string, patched_source: string }", "Generates unified diff to remediate weak crypto"],
                 ["analyze_ebpf_handshake", "{ payload_hex: string, source_address?: string }", "{ analysis: TlsHandshakeAnalysis }", "Decodes passive TLS 1.3 handshake wire packets"],
                 ["generate_k8s_mesh_remediation", "{ platform: string, name?: string, namespace?: string }", "{ manifest: K8sMeshRemediation }", "Generates Istio/Traefik PQC ingress manifests"],
-                ["audit_hsm_token", "{ provider: string, token_label?: string, firmware_version?: string }", "{ report: HsmAuditReport }", "Audits PKCS#11 v3.0 / KMIP tokens for FIPS 203"],
+                ["audit_hsm_token", "{ provider: string, token_label?: string, firmware_version?: string }", "HsmAuditReport", "Audits PKCS#11 v3.2 / KMIP 3.0 tokens for FIPS 203"],
                 ["generate_runtime_shim", "{ mode?: string, log_output_path?: string, force_hybrid_group?: string }", "{ shim: CShimSource }", "Generates LD_PRELOAD interceptor for legacy binaries"],
                 ["generate_autonomous_pr", "{ path: string, repository_name?: string }", "{ pull_request: AutonomousPr }", "Synthesizes PR with unified diff and Lean 4 proof"],
                 ["export_oscal_compliance", "{ path: string, project_name?: string }", "{ oscal: OscalReport }", "Exports NIST SP 800-53 OSCAL and DORA compliance"],
                 ["simulate_quantum_downgrade", "{ target: string, strict_cnsa?: boolean, offline?: boolean }", "{ simulation: DowngradeReport }", "Simulates MitM downgrade and middlebox stripping"],
                 ["verify_acvp_kat_vectors", "{ library_name: string, algorithm_filter?: string }", "{ report: AcvpKatReport }", "Verifies NIST CAVP / ACVP Known-Answer-Test vectors"],
-                ["validate_composite_certificate", "{ target_name: string, certificate_pem?: string }", "{ report: CompositeCertReport }", "Validates RFC 9758 composite certs and dual signatures"],
+                ["validate_composite_certificate", "{ target_name: string, certificate_pem?: string }", "{ composite_report: CompositeCertReport, markdown: string }", "Validates RFC 10073 / RFC 10082 composite certs and dual signatures"],
                 ["export_otel_cryptography", "{ path: string, service_name?: string, collector_endpoint?: string }", "{ otel_payload: OtelBatchPayload }", "Exports OpenTelemetry cryptographic telemetry"],
                 ["verify_constant_time_execution", "{ routine_name: string, sample_count?: number }", "{ report: ConstantTimeReport }", "Verifies constant-time execution with Welch t-test"],
                 ["attest_cbom_provenance", "{ cbom_json: string, project_name?: string, signer_identity?: string }", "{ envelope: CbomAttestationEnvelope }", "Generates SLSA Provenance v1.0 & Sigstore attestation"]
@@ -1056,7 +1054,7 @@ pqcanary scan ./src/crypto.rs --fail-on high`
             "max-width": "760px"
           }}
         >
-          Automated discovery, mathematical verification, Z3 concolic constraint solving, and CycloneDX 1.6 CBOM generation. Defend your codebase against Harvest Now, Decrypt Later (HNDL) quantum threats.
+          Automated discovery, mathematical verification, Z3 concolic constraint solving, and CycloneDX 1.7 CBOM generation. Defend your codebase against Harvest Now, Decrypt Later (HNDL) quantum threats.
         </p>
 
         {/* Launch Buttons Row */}
@@ -1219,7 +1217,7 @@ pqcanary scan ./src/crypto.rs --fail-on high`
           </div>
           <div style={{ ...props.themeSidebarCardStyle(), padding: "1.1rem 1.25rem", "text-align": "left" }}>
             <div style={{ "font-size": "0.72rem", color: "#F59E0B", "font-family": "'Space Grotesk', sans-serif", "font-weight": "600", "text-transform": "uppercase", "letter-spacing": "0.08em", "margin-bottom": "0.35rem" }}>Enterprise Artifacts</div>
-            <strong style={{ display: "block", "font-size": "0.875rem", color: props.themeTextColor(), "margin-bottom": "0.25rem" }}>CycloneDX 1.6 & SARIF</strong>
+            <strong style={{ display: "block", "font-size": "0.875rem", color: props.themeTextColor(), "margin-bottom": "0.25rem" }}>CycloneDX 1.7 & SARIF</strong>
             <span style={{ "font-size": "0.76rem", color: props.themeSubTextColor(), "font-weight": "300", "line-height": "1.45" }}>Cryptographic Bill of Materials (CBOM) and native GitHub Code Scanning reports.</span>
           </div>
         </div>
@@ -1236,7 +1234,7 @@ pqcanary scan ./src/crypto.rs --fail-on high`
             Architecture, Engines & Operational Mediums
           </h2>
           <p style={{ margin: "0", "font-size": "0.85rem", color: props.themeSubTextColor(), "font-weight": "300" }}>
-            Comprehensive technical specification covering all 10 mediums, 15 analysis engines, and compliance standards.
+            Comprehensive technical specification covering all 10 mediums, 39 analysis engines, 57 CLI commands, 61 MCP tools, and NIST/IETF standards.
           </p>
         </div>
 

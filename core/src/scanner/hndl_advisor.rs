@@ -59,7 +59,11 @@ impl HndlAdvisor {
         let x = migration_years.filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(3.0);
         let y = shelf_life_years.filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(10.0);
         let z = crqc_horizon_years.filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(6.0);
-        let current_year = 2026;
+        let current_year: u32 = {
+            let secs = crate::current_unix_secs();
+            let (yr, _, _, _, _, _) = crate::unix_secs_to_utc_ymdhms(if secs > 0 { secs } else { 1_767_225_600 });
+            yr
+        };
 
         let mosca_breached = (x + y) > z;
         let diff = (x + y) - z;
@@ -81,6 +85,41 @@ impl HndlAdvisor {
         };
 
         let regulatory_timelines = vec![
+            RegulatoryTimeline {
+                standard_name: "NSA / CISA / ONCD Dec 2026 Accelerated PQC & Agility Advisory".to_string(),
+                authority: "NSA, CISA, and White House ONCD".to_string(),
+                deadline_year: 2027,
+                compliance_status: "Immediate PQC acceleration & multi-family crypto-agility following Dec 2026 AI cryptanalysis disclosures".to_string(),
+                mandatory_algorithm: "Crypto-Agile Hybrid: FIPS 203 (ML-KEM) + FIPS 205 (SLH-DSA) / SP 800-208 (LMS/XMSS) / HQC fallback".to_string(),
+            },
+            RegulatoryTimeline {
+                standard_name: "Cloudflare Project Quantum Leap & WebPKI Merkle Tree Certificates (Dec 3, 2026)".to_string(),
+                authority: "Cloudflare / IETF PLANTS WG / NIST Dec 3 Statement".to_string(),
+                deadline_year: 2027,
+                compliance_status: "Q1 2027 MTC WebPKI launch & full PQC migration pulled forward to End of 2027; NIST accelerating legacy deprecation ahead of IR 8547".to_string(),
+                mandatory_algorithm: "X25519MLKEM768 + Merkle Tree Certificates (MTC) / Hash-Based Diversity (SLH-DSA FIPS 205)".to_string(),
+            },
+            RegulatoryTimeline {
+                standard_name: "Anthropic & OpenAI Frontier Security Cutover (Dec 5, 2026 Joint Statement)".to_string(),
+                authority: "Frontier AI Labs Joint Cryptographic Disclosure".to_string(),
+                deadline_year: 2027,
+                compliance_status: "H1 2027 internal PQC migration triggered by AI-discovered legacy internet cryptography weaknesses".to_string(),
+                mandatory_algorithm: "FIPS 203 (ML-KEM) + FIPS 204/205 Multi-Family Crypto-Agility".to_string(),
+            },
+            RegulatoryTimeline {
+                standard_name: "NIST IR 8547 & SP 800-227 (Transition & KEM Mandates)".to_string(),
+                authority: "National Institute of Standards and Technology (NIST)".to_string(),
+                deadline_year: 2030,
+                compliance_status: "Finalized Sep 2025 (SP 800-227) & Oct 2026 (IR 8547): deprecates classical RSA/ECDSA/DH past 2030 and disallows by 2035 (accelerated review Dec 2026)".to_string(),
+                mandatory_algorithm: "FIPS 203 (ML-KEM) + FIPS 204 (ML-DSA) + FIPS 205 (SLH-DSA) + HQC backup".to_string(),
+            },
+            RegulatoryTimeline {
+                standard_name: "Chrome Legacy ECDSA Root Sunset & WebPKI PQC Agility".to_string(),
+                authority: "Google Chrome / CA/Browser Forum Root Store Programs".to_string(),
+                deadline_year: 2027,
+                compliance_status: "Chrome legacy ECDSA P-256 root trust cleanup starting March 15, 2027; Q1 2027 MTC & Q2 2027 PQC JWT transition".to_string(),
+                mandatory_algorithm: "IETF PLANTS MTC + RFC 9881/9909/10073 Certificates + X25519MLKEM768".to_string(),
+            },
             RegulatoryTimeline {
                 standard_name: "NSA CNSA 2.0 (Commercial National Security Algorithm)".to_string(),
                 authority: "National Security Agency (NSA / White House)".to_string(),
@@ -111,44 +150,71 @@ impl HndlAdvisor {
             },
         ];
 
+        // Compute dynamic compromise window per data category from Mosca's theorem:
+        // harvest-now risk begins at max(current_year, crqc_year - retention_years)
+        let crqc_year = current_year.saturating_add(z.round().max(0.0) as u32);
+        let harvest_start = |retention: u32| -> u32 {
+            crqc_year.saturating_sub(retention).max(current_year)
+        };
+        let urgency_for = |retention: u32| -> String {
+            let margin = z - (x + retention as f32);
+            if margin < -10.0 {
+                "CRITICAL_IMMEDIATE".to_string()
+            } else if margin < 0.0 {
+                "HIGH".to_string()
+            } else if margin < 3.0 {
+                "MEDIUM".to_string()
+            } else {
+                "LOW".to_string()
+            }
+        };
+
         let data_category_risks = vec![
             DataCategoryRisk {
                 category: "National Defense / Sovereign Secrets".to_string(),
                 retention_years: 30,
-                hndl_urgency: "CRITICAL_IMMEDIATE".to_string(),
-                compromise_year: current_year,
+                hndl_urgency: urgency_for(30),
+                compromise_year: harvest_start(30),
                 exposure_impact: "Classified military transmissions intercepted today are vulnerable to retrospective decryption.".to_string(),
                 recommendation: "Deploy FIPS 203 ML-KEM-1024 immediately with stateful QKD or one-time pad backup.".to_string(),
             },
             DataCategoryRisk {
                 category: "Healthcare & Genomic Records (HIPAA / GINA)".to_string(),
                 retention_years: 25,
-                hndl_urgency: "CRITICAL_IMMEDIATE".to_string(),
-                compromise_year: current_year + 1,
+                hndl_urgency: urgency_for(25),
+                compromise_year: harvest_start(25),
                 exposure_impact: "Patient DNA sequences and lifelong clinical history will remain decipherable throughout patient lifespan.".to_string(),
                 recommendation: "Re-encrypt electronic health records (EHR) databases with post-quantum envelope keys.".to_string(),
             },
             DataCategoryRisk {
                 category: "Banking, Financial & Corporate M&A (PCI-DSS / FINRA)".to_string(),
                 retention_years: 10,
-                hndl_urgency: "HIGH".to_string(),
-                compromise_year: current_year + 2,
+                hndl_urgency: urgency_for(10),
+                compromise_year: harvest_start(10),
                 exposure_impact: "Long-term financial instruments, trading models, and corporate trade secrets exposed.".to_string(),
                 recommendation: "Upgrade TLS 1.3 reverse proxies to hybrid X25519MLKEM768.".to_string(),
             },
             DataCategoryRisk {
                 category: "Customer PII & Identity Verification (GDPR / CCPA)".to_string(),
                 retention_years: 5,
-                hndl_urgency: "MEDIUM".to_string(),
-                compromise_year: current_year + 5,
+                hndl_urgency: urgency_for(5),
+                compromise_year: harvest_start(5),
                 exposure_impact: "Stored passport scans, biometric data, and hashed passwords.".to_string(),
                 recommendation: "Migrate key derivation functions to Argon2id and digital signatures to ML-DSA-65.".to_string(),
             },
             DataCategoryRisk {
+                category: "Digital Assets & Blockchain Custody (secp256k1 ECDSA / Schnorr)".to_string(),
+                retention_years: 20,
+                hndl_urgency: urgency_for(20),
+                compromise_year: harvest_start(20),
+                exposure_impact: "Public keys exposed on-chain (reused addresses, Taproot/P2PK) are long-term targets for Shor's algorithm on future CRQCs; unaffected by recent theoretical lattice papers.".to_string(),
+                recommendation: "Avoid address reuse, enforce crypto-agile custody abstractions, and plan migration toward hash-based (FIPS 205 SLH-DSA) or diversified PQC signature schemes.".to_string(),
+            },
+            DataCategoryRisk {
                 category: "Ephemeral Web Sessions & Transient API Traffic".to_string(),
                 retention_years: 1,
-                hndl_urgency: "LOW".to_string(),
-                compromise_year: current_year + 6,
+                hndl_urgency: urgency_for(1),
+                compromise_year: harvest_start(1),
                 exposure_impact: "Short-lived session cookies and transient payloads.".to_string(),
                 recommendation: "Enable post-quantum key encapsulation on cloud CDN edge.".to_string(),
             },
@@ -160,13 +226,13 @@ impl HndlAdvisor {
                 file_path_hint: "/etc/nginx/conf.d/pqc_ssl.conf".to_string(),
                 description: "Hardens Nginx with TLS 1.3 and NIST FIPS 203 hybrid ML-KEM key exchange curves.".to_string(),
                 configuration_content: r#"# PQCanary Auto-Generated Post-Quantum Migration Playbook
-# Target: Nginx 1.25+ with OpenSSL 3.3 / BoringSSL PQC Provider
+# Target: Nginx 1.25+ built with OpenSSL 3.5+ / 3.6+ native PQC or BoringSSL
 
 ssl_protocols TLSv1.3;
 ssl_prefer_server_ciphers off;
 
-# Enable Post-Quantum Hybrid Key Exchange Group (X25519MLKEM768 + fallback)
-ssl_ecdh_curve X25519MLKEM768:X25519Kyber768Draft00:x25519:secp384r1;
+# Enable Post-Quantum Hybrid Key Exchange Groups (RFC 10024 IANA standards)
+ssl_ecdh_curve X25519MLKEM768:SecP256r1MLKEM768:x25519:secp384r1;
 
 # Quantum-Resistant Symmetric Cipher Suites (256-bit Grover Margin)
 ssl_ciphers TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256;
@@ -197,7 +263,7 @@ transport_socket:
           - TLS_CHACHA20_POLY1305_SHA256
         ecdh_curves:
           - X25519MLKEM768
-          - X25519Kyber768Draft00
+          - SecP256r1MLKEM768
           - X25519
 "#.to_string(),
             },
@@ -206,9 +272,9 @@ transport_socket:
                 file_path_hint: "/etc/ssh/sshd_config.d/99-pqc.conf".to_string(),
                 description: "Enforces quantum-resistant hybrid KEX and modern host keys for secure shell access.".to_string(),
                 configuration_content: r#"# PQCanary Hardened Post-Quantum OpenSSH Configuration
-# Compatible with OpenSSH 9.0+ (sntrup761) & OpenSSH 9.8+ (ML-KEM-768)
+# Compatible with OpenSSH 9.0+ (sntrup761) & OpenSSH 9.9+/10.0+ (RFC 10042 ML-KEM)
 
-KexAlgorithms sntrup761x25519-sha512@openssh.com,mlkem768x25519-sha512,curve25519-sha256
+KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,mlkem768nistp256-sha256
 Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com
 MACs hmac-sha2-512-etm@openssh.com
 HostKeyAlgorithms ssh-ed25519,rsa-sha2-512

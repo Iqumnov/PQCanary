@@ -1,4 +1,4 @@
-//! Hardware Security Module (HSM) PKCS#11 v3.0 & OASIS KMIP Auditor
+//! Hardware Security Module (HSM) PKCS#11 v3.2 & OASIS KMIP Auditor
 //!
 //! Inspects physical and cloud HSM configurations (Thales Luna, Entrust nShield,
 //! AWS CloudHSM, YubiKey PQC tokens) for NIST FIPS 203/204 mechanism support
@@ -90,47 +90,45 @@ impl HsmAuditor {
 
         if has_ml_kem {
             mechanisms.push(HsmMechanismSupport {
-                mechanism_name: "CKM_ML_KEM_KEY_GEN".to_string(),
-                mechanism_code: 0x00003000,
+                mechanism_name: "CKM_ML_KEM_KEY_PAIR_GEN".to_string(),
+                mechanism_code: 0x0000000F,
                 is_quantum_safe: true,
                 category: "Key Generation".to_string(),
-                standard_ref: "NIST FIPS 203 / PKCS#11 v3.2".to_string(),
+                standard_ref: "NIST FIPS 203 / OASIS PKCS#11 v3.2".to_string(),
             });
             mechanisms.push(HsmMechanismSupport {
-                mechanism_name: "CKM_ML_KEM_ENCAPSULATE".to_string(),
-                mechanism_code: 0x00003001,
+                mechanism_name: "CKM_ML_KEM".to_string(),
+                mechanism_code: 0x00000017,
                 is_quantum_safe: true,
-                category: "KEM Encapsulation".to_string(),
-                standard_ref: "NIST FIPS 203".to_string(),
+                category: "KEM Encapsulation / Decapsulation".to_string(),
+                standard_ref: "NIST FIPS 203 / OASIS PKCS#11 v3.2".to_string(),
             });
         }
 
         if has_ml_dsa {
             mechanisms.push(HsmMechanismSupport {
-                mechanism_name: "CKM_ML_DSA_KEY_GEN".to_string(),
-                mechanism_code: 0x00003010,
+                mechanism_name: "CKM_ML_DSA_KEY_PAIR_GEN".to_string(),
+                mechanism_code: 0x0000001C,
                 is_quantum_safe: true,
                 category: "Key Generation".to_string(),
-                standard_ref: "NIST FIPS 204 / PKCS#11 v3.2".to_string(),
+                standard_ref: "NIST FIPS 204 / OASIS PKCS#11 v3.2".to_string(),
             });
             mechanisms.push(HsmMechanismSupport {
                 mechanism_name: "CKM_ML_DSA".to_string(),
-                mechanism_code: 0x00003011,
+                mechanism_code: 0x0000001D,
                 is_quantum_safe: true,
                 category: "Signature".to_string(),
-                standard_ref: "NIST FIPS 204".to_string(),
+                standard_ref: "NIST FIPS 204 / OASIS PKCS#11 v3.2".to_string(),
             });
         }
 
-        let vulnerable_keys = if has_ml_kem && has_ml_dsa {
-            keys_stored / 4 // Partial migrated keys
-        } else {
-            keys_stored // All RSA/ECC keys in HSM are vulnerable
-        };
+        // Conservatively treat all stored classical keys as unmigrated until rotated (even after firmware upgrade)
+        let vulnerable_keys = keys_stored;
 
         let mut recs = Vec::new();
+        recs.push("[DECLARED PROFILE AUDIT] Evaluated against caller-declared firmware and PKCS#11 v3.2 capability flags; run `pqcanary pkcs11-interrogate` on the native module binary for symbol verification.".to_string());
         if !has_ml_kem {
-            recs.push("Upgrade HSM firmware to enable CKM_ML_KEM_KEY_GEN (NIST FIPS 203) support.".to_string());
+            recs.push("Upgrade HSM firmware to enable CKM_ML_KEM_KEY_PAIR_GEN (NIST FIPS 203) support.".to_string());
         }
         if !has_ml_dsa {
             recs.push("Deploy PKCS#11 v3.2 driver update to enable CKM_ML_DSA (NIST FIPS 204) signatures.".to_string());
@@ -152,7 +150,7 @@ impl HsmAuditor {
             HsmProviderType::AwsCloudHsm => ("AWS".to_string(), "CloudHSM v2 (LiquidSecurity)".to_string()),
             HsmProviderType::YubiKeyPqc => ("Yubico".to_string(), "YubiKey 5 PQC Developer Preview".to_string()),
             HsmProviderType::OasisKmip3 => ("OASIS Enterprise".to_string(), "KMIP 3.0 Enterprise Key Vault".to_string()),
-            HsmProviderType::Pkcs11V3 => ("Generic PKCS#11".to_string(), "Cryptoki v3.0 Provider".to_string()),
+            HsmProviderType::Pkcs11V3 => ("Generic PKCS#11".to_string(), "Cryptoki v3.2 Provider".to_string()),
         };
 
         let slot = HsmSlotAudit {
@@ -198,16 +196,30 @@ impl HsmAuditor {
     }
 
     pub fn format_markdown(report: &HsmAuditReport) -> String {
+        let esc = |s: &str| {
+            let mut out = String::with_capacity(s.len());
+            for ch in s.chars() {
+                match ch {
+                    '\r' | '\n' => out.push(' '),
+                    '\\' | '`' | '*' | '_' | '[' | ']' | '|' | '#' => {
+                        out.push('\\');
+                        out.push(ch);
+                    }
+                    _ => out.push(ch),
+                }
+            }
+            out
+        };
         let mut out = String::new();
         out.push_str("# Hardware Security Module (HSM) Cryptographic Audit\n\n");
         out.push_str(&format!("* **Provider Type:** {:?}\n", report.hsm_provider));
-        out.push_str(&format!("* **Quantum Readiness Status:** `{}`\n", report.overall_quantum_readiness));
+        out.push_str(&format!("* **Quantum Readiness Status:** `{}`\n", esc(&report.overall_quantum_readiness)));
         out.push_str(&format!("* **Hardware Replacement Required:** {}\n\n", if report.hardware_upgrade_required { "YES" } else { "NO" }));
 
         for slot in &report.slots {
-            out.push_str(&format!("### Slot {}: {} ({})\n\n", slot.slot_id, slot.token_label, slot.model));
-            out.push_str(&format!("* **Manufacturer:** {}\n", slot.manufacturer));
-            out.push_str(&format!("* **Firmware Version:** {}\n", slot.firmware_version));
+            out.push_str(&format!("### Slot {}: {} ({})\n\n", slot.slot_id, esc(&slot.token_label), esc(&slot.model)));
+            out.push_str(&format!("* **Manufacturer:** {}\n", esc(&slot.manufacturer)));
+            out.push_str(&format!("* **Firmware Version:** {}\n", esc(&slot.firmware_version)));
             out.push_str(&format!("* **Assurance Rating:** {}\n", slot.fips_assurance_level));
             out.push_str(&format!("* **Total Keys Stored:** {}\n", slot.total_keys_stored));
             out.push_str(&format!("* **Quantum-Vulnerable Keys:** {} ({:.1}%)\n", 

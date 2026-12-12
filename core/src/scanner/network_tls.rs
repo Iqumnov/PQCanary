@@ -9,11 +9,28 @@
 //! achieved true Post-Quantum TLS Readiness or remains vulnerable to Store-Now-Decrypt-Later.
 
 use std::time::Duration;
+use std::sync::{Arc, Mutex};
 use tokio::net::TcpStream;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use crate::scanner::orchestrator::ComprehensiveFinding;
+use crate::scanner::certificate_scanner::CertificateScanner;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct TlsCertificateSummary {
+    pub position: usize,
+    pub subject: String,
+    pub issuer: String,
+    pub public_key_algorithm: String,
+    pub key_size_bits: usize,
+    pub signature_algorithm: String,
+    pub signature_oid: String,
+    pub is_quantum_safe: bool,
+    pub is_weak_signature: bool,
+    pub is_expired: bool,
+    pub expiration_str: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TlsProbeResult {
     pub host: String,
     pub port: u16,
@@ -23,6 +40,16 @@ pub struct TlsProbeResult {
     pub is_post_quantum_safe: bool,
     pub is_hybrid: bool,
     pub rtt_ms: u128,
+    /// True if extension `0xca34` (TLS Trust Anchor IDs) appeared in the cleartext ServerHello.
+    /// Note: per `draft-ietf-tls-trust-anchor-ids`, TLS 1.3 servers normally emit `trust_anchors`
+    /// inside `EncryptedExtensions` (encrypted after key exchange); a raw cleartext ServerHello
+    /// probe therefore only observes `0xca34` if echoed in cleartext extensions.
+    #[serde(default)]
+    pub trust_anchors_offered: bool,
+    #[serde(default)]
+    pub certificate_chain: Vec<TlsCertificateSummary>,
+    #[serde(default)]
+    pub certificate_trust_verified: Option<bool>,
 }
 
 /// Rate limiter providing IDS/IPS-safe pacing with randomized timing jitter.
@@ -92,17 +119,27 @@ pub struct NetworkTlsProbe;
 
 impl NetworkTlsProbe {
     /// Extracts host and port from a target URL or host string (e.g. `https://cloudflare.com` -> `("cloudflare.com", 443)`).
-    /// Robustly supports bracketed IPv6 literals (e.g. `[::1]:8443`) and strips user credentials.
+    /// Strips schemes case-insensitively (`https://`, `http://`, `ssh://`, `git://`), normalizes
+    /// backslash authority separators (`\`) to prevent WHATWG parser confusion, and supports IPv6 brackets.
     pub fn parse_target(target: &str) -> (String, u16) {
-        let clean = target
-            .trim_start_matches("ssh://")
-            .trim_start_matches("https://")
-            .trim_start_matches("http://")
-            .split('/')
-            .next()
-            .unwrap_or(target);
+        let trimmed = target.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        let after_scheme = if lower.starts_with("https://") {
+            &trimmed[8..]
+        } else if lower.starts_with("http://") {
+            &trimmed[7..]
+        } else if lower.starts_with("ssh://") || lower.starts_with("git://") {
+            &trimmed[6..]
+        } else {
+            trimmed
+        };
 
-        let clean = if let Some((_user, host_part)) = clean.split_once('@') {
+        let clean = after_scheme
+            .split(['/', '\\', '?', '#'])
+            .next()
+            .unwrap_or(after_scheme);
+
+        let clean = if let Some((_user, host_part)) = clean.rsplit_once('@') {
             host_part
         } else {
             clean
@@ -180,7 +217,113 @@ impl NetworkTlsProbe {
             bytes_read += n;
         }
 
-        Self::parse_server_hello(&buffer[..bytes_read], host, port, rtt_ms)
+        let mut result = Self::parse_server_hello(&buffer[..bytes_read], host, port, rtt_ms)?;
+        if result.tls_version != "Handshake Rejected (Alert)" {
+            let (chain, trust_verified) = Self::inspect_tls_certificates(host, port, &validated_addrs).await;
+            result.certificate_chain = chain;
+            result.certificate_trust_verified = trust_verified;
+        }
+        Ok(result)
+    }
+
+    async fn inspect_tls_certificates(
+        host: &str,
+        _port: u16,
+        validated_addrs: &[std::net::SocketAddr],
+    ) -> (Vec<TlsCertificateSummary>, Option<bool>) {
+        struct CapturingCertVerifier {
+            inner: rustls::client::WebPkiVerifier,
+            captured: Arc<Mutex<Vec<Vec<u8>>>>,
+            trust_ok: Arc<Mutex<Option<bool>>>,
+        }
+
+        impl rustls::client::ServerCertVerifier for CapturingCertVerifier {
+            fn verify_server_cert(
+                &self,
+                end_entity: &rustls::Certificate,
+                intermediates: &[rustls::Certificate],
+                server_name: &rustls::ServerName,
+                scts: &mut dyn Iterator<Item = &[u8]>,
+                ocsp_response: &[u8],
+                now: std::time::SystemTime,
+            ) -> Result<rustls::client::ServerCertVerified, rustls::Error> {
+                if let Ok(mut guard) = self.captured.lock() {
+                    guard.clear();
+                    guard.push(end_entity.0.clone());
+                    for inter in intermediates {
+                        guard.push(inter.0.clone());
+                    }
+                }
+                let ok = self
+                    .inner
+                    .verify_server_cert(end_entity, intermediates, server_name, scts, ocsp_response, now)
+                    .is_ok();
+                if let Ok(mut t) = self.trust_ok.lock() {
+                    *t = Some(ok);
+                }
+                Ok(rustls::client::ServerCertVerified::assertion())
+            }
+        }
+
+        let server_name = match rustls::ServerName::try_from(host) {
+            Ok(sn) => sn,
+            Err(_) => return (Vec::new(), None),
+        };
+
+        let mut root_store = rustls::RootCertStore::empty();
+        root_store.add_trust_anchors(webpki_roots::TLS_SERVER_ROOTS.iter().map(|ta| {
+            rustls::OwnedTrustAnchor::from_subject_spki_name_constraints(
+                ta.subject,
+                ta.spki,
+                ta.name_constraints,
+            )
+        }));
+
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let trust_ok = Arc::new(Mutex::new(None));
+        let verifier = Arc::new(CapturingCertVerifier {
+            inner: rustls::client::WebPkiVerifier::new(Arc::new(root_store), None),
+            captured: Arc::clone(&captured),
+            trust_ok: Arc::clone(&trust_ok),
+        });
+
+        let config = rustls::ClientConfig::builder()
+            .with_safe_defaults()
+            .with_custom_certificate_verifier(verifier)
+            .with_no_client_auth();
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+
+        let tcp = match tokio::time::timeout(Duration::from_secs(4), TcpStream::connect(validated_addrs)).await {
+            Ok(Ok(s)) => s,
+            _ => return (Vec::new(), None),
+        };
+
+        let _ = tokio::time::timeout(Duration::from_secs(4), connector.connect(server_name, tcp)).await;
+
+        let raw_certs = captured.lock().map(|g| g.clone()).unwrap_or_default();
+        let trust_verified = trust_ok.lock().ok().and_then(|t| *t);
+
+        let chain = raw_certs
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, der)| {
+                CertificateScanner::parse_der_bytes(der).map(|parsed| TlsCertificateSummary {
+                    position: idx,
+                    subject: parsed.subject,
+                    issuer: parsed.issuer,
+                    public_key_algorithm: parsed.public_key_algorithm,
+                    key_size_bits: parsed.key_size_bits,
+                    signature_algorithm: parsed.signature_algorithm,
+                    signature_oid: parsed.signature_oid,
+                    is_quantum_safe: parsed.is_quantum_safe,
+                    is_weak_signature: parsed.is_weak_signature,
+                    is_expired: parsed.is_expired,
+                    expiration_str: parsed.expiration_str,
+                })
+            })
+            .collect();
+
+        (chain, trust_verified)
     }
 
     /// Converts a TLS probe result into standard PQCanary findings for reporting.
@@ -192,12 +335,31 @@ impl NetworkTlsProbe {
             format!("https://{}:{}", probe.host, probe.port)
         };
 
-        if probe.is_post_quantum_safe {
+        let is_hrr_probe = probe.tls_version.contains("HelloRetryRequest");
+        if probe.is_post_quantum_safe && is_hrr_probe {
+            findings.push(ComprehensiveFinding {
+                file_path: target_str.clone(),
+                vulnerability_class: "Post-Quantum Transport Requested (HelloRetryRequest)".to_string(),
+                description: format!(
+                    "Live TLS server returned RFC 8446 HelloRetryRequest requesting Post-Quantum Group '{}' with Cipher Suite '{}' ({}). Server requires PQC key exchange (awaiting second ClientHello to complete handshake).",
+                    probe.selected_group, probe.cipher_suite, probe.tls_version
+                ),
+                severity: "INFO".to_string(),
+                line_number: 1,
+                remediation: "Server enforces PQC key exchange via HRR; verify clients include this key_share in their initial ClientHello to avoid the extra RTT.".to_string(),
+                rule_id: Some("PQC-TLS-PROBE-HRR".to_string()),
+                quantum_risk: Some("SAFE".to_string()),
+                confidence: Some("HIGH".to_string()),
+                snippet: Some(format!("HRR Requested: {} | {} | {}", probe.tls_version, probe.cipher_suite, probe.selected_group)),
+                column_number: Some(1),
+                fingerprint: Some(format!("pqc-tls-hrr:{}:{}", probe.host, probe.selected_group)),
+            });
+        } else if probe.is_post_quantum_safe {
             findings.push(ComprehensiveFinding {
                 file_path: target_str.clone(),
                 vulnerability_class: "Post-Quantum Cryptographic Transport (Verified)".to_string(),
                 description: format!(
-                    "Live TLS Handshake negotiated Post-Quantum Hybrid Group '{}' with Cipher Suite '{}' (TLS {}). Endpoint is resilient against quantum harvest-now-decrypt-later attacks.",
+                    "Live TLS Handshake negotiated Post-Quantum Hybrid Group '{}' with Cipher Suite '{}' ({}). Endpoint is resilient against quantum harvest-now-decrypt-later attacks.",
                     probe.selected_group, probe.cipher_suite, probe.tls_version
                 ),
                 severity: "INFO".to_string(),
@@ -215,7 +377,7 @@ impl NetworkTlsProbe {
                 file_path: target_str.clone(),
                 vulnerability_class: "Quantum-Vulnerable Key Exchange (Store-Now-Decrypt-Later)".to_string(),
                 description: format!(
-                    "Live TLS Handshake negotiated classical Key Exchange Group '{}' with Cipher Suite '{}' (TLS {}). Traffic can be recorded today and decrypted by a cryptanalytically relevant quantum computer (CRQC).",
+                    "Live TLS Handshake negotiated classical Key Exchange Group '{}' with Cipher Suite '{}' ({}). Traffic can be recorded today and decrypted by a cryptanalytically relevant quantum computer (CRQC).",
                     probe.selected_group, probe.cipher_suite, probe.tls_version
                 ),
                 severity: "HIGH".to_string(),
@@ -228,6 +390,80 @@ impl NetworkTlsProbe {
                 column_number: Some(1),
                 fingerprint: Some(format!("pqc-tls:{}:{}", probe.host, probe.selected_group)),
             });
+        }
+
+        if probe.certificate_trust_verified == Some(false) {
+            findings.push(ComprehensiveFinding {
+                file_path: target_str.clone(),
+                vulnerability_class: "Untrusted X.509 Certificate Chain".to_string(),
+                description: format!("Live TLS certificate chain presented by {} failed WebPKI root trust verification (expired, untrusted CA, or SAN mismatch).", target_str),
+                severity: "HIGH".to_string(),
+                line_number: 1,
+                remediation: "Install a valid certificate chain signed by a trusted public/enterprise CA covering the target SAN.".to_string(),
+                rule_id: Some("PQC-TLS-CERT-UNTRUSTED".to_string()),
+                quantum_risk: Some("VULNERABLE".to_string()),
+                confidence: Some("HIGH".to_string()),
+                snippet: probe.certificate_chain.first().map(|c| c.subject.clone()),
+                column_number: Some(1),
+                fingerprint: Some(format!("pqc-tls-cert-untrusted:{}:{}", probe.host, probe.port)),
+            });
+        }
+
+        for cert in &probe.certificate_chain {
+            if cert.is_expired {
+                findings.push(ComprehensiveFinding {
+                    file_path: target_str.clone(),
+                    vulnerability_class: "Expired X.509 Certificate in Live TLS Chain".to_string(),
+                    description: format!(
+                        "Certificate #{} ('{}') is expired (notAfter: {}).",
+                        cert.position, cert.subject, cert.expiration_str
+                    ),
+                    severity: "HIGH".to_string(),
+                    line_number: 1,
+                    remediation: "Renew and deploy a valid certificate chain via ACME/PKI automation before clients reject connections.".to_string(),
+                    rule_id: Some("PQC-TLS-CERT-EXPIRED".to_string()),
+                    quantum_risk: Some("VULNERABLE".to_string()),
+                    confidence: Some("HIGH".to_string()),
+                    snippet: Some(format!("{} | expired {}", cert.subject, cert.expiration_str)),
+                    column_number: Some(1),
+                    fingerprint: Some(format!("pqc-tls-cert-expired:{}:{}", probe.host, cert.position)),
+                });
+            }
+            if cert.is_weak_signature {
+                findings.push(ComprehensiveFinding {
+                    file_path: target_str.clone(),
+                    vulnerability_class: "Weak X.509 Certificate Signature in Live TLS Chain".to_string(),
+                    description: format!("Certificate #{} ('{}') signed with deprecated algorithm {} ({}).", cert.position, cert.subject, cert.signature_algorithm, cert.signature_oid),
+                    severity: "CRITICAL".to_string(),
+                    line_number: 1,
+                    remediation: "Re-issue leaf/intermediate certificates using SHA-256/384/512 or NIST FIPS 204 ML-DSA.".to_string(),
+                    rule_id: Some("PQC-TLS-CERT-WEAK-SIG".to_string()),
+                    quantum_risk: Some("VULNERABLE".to_string()),
+                    confidence: Some("HIGH".to_string()),
+                    snippet: Some(format!("{} | {}", cert.subject, cert.signature_algorithm)),
+                    column_number: Some(1),
+                    fingerprint: Some(format!("pqc-tls-cert-weaksig:{}:{}", probe.host, cert.position)),
+                });
+            }
+            if !cert.is_quantum_safe {
+                findings.push(ComprehensiveFinding {
+                    file_path: target_str.clone(),
+                    vulnerability_class: "Classical-Only TLS Authentication Certificate".to_string(),
+                    description: format!(
+                        "Live TLS chain cert #{} ('{}') relies on classical {} ({}-bit) / {}. Susceptible to Shor's algorithm forgery against endpoint identity once CRQCs arrive.",
+                        cert.position, cert.subject, cert.public_key_algorithm, cert.key_size_bits, cert.signature_algorithm
+                    ),
+                    severity: "MEDIUM".to_string(),
+                    line_number: 1,
+                    remediation: "Plan leaf/CA migration to ML-DSA (RFC 9881), SLH-DSA (RFC 9909), Composite ML-DSA (RFC 10073), or Merkle Tree Certificates (trust_anchors 0xCA34).".to_string(),
+                    rule_id: Some("PQC-TLS-CERT-CLASSICAL".to_string()),
+                    quantum_risk: Some("VULNERABLE".to_string()),
+                    confidence: Some("HIGH".to_string()),
+                    snippet: Some(format!("Cert[{}] {} | {} {}-bit", cert.position, cert.subject, cert.public_key_algorithm, cert.key_size_bits)),
+                    column_number: Some(1),
+                    fingerprint: Some(format!("pqc-tls-cert-classical:{}:{}", probe.host, cert.position)),
+                });
+            }
         }
 
         findings
@@ -266,7 +502,7 @@ impl NetworkTlsProbe {
         //    0x0202: MLKEM1024 (Standalone FIPS 203)
         //    0x0200: MLKEM512 (Standalone FIPS 203)
         //    0x6399: X25519Kyber768Draft00 (Draft Hybrid)
-        //    0x0479: secp256r1Kyber768Draft00
+        //    0x639a: secp256r1Kyber768Draft00 (Draft Hybrid)
         //    0x001d: X25519 (Classical)
         //    0x0017: secp256r1 (Classical)
         //    0x0018: secp384r1 (Classical)
@@ -274,7 +510,7 @@ impl NetworkTlsProbe {
         let groups = [
             0x11ecu16, 0x11ebu16, 0x11edu16,
             0x0201u16, 0x0202u16, 0x0200u16,
-            0x6399u16, 0x0479u16,
+            0x6399u16, 0x639au16,
             0x001du16, 0x0017u16, 0x0018u16,
         ];
         let groups_len = groups.len() * 2;
@@ -285,9 +521,25 @@ impl NetworkTlsProbe {
         }
         extensions.extend_from_slice(&groups_ext);
 
-        // 4. Signature Algorithms Extension (0x000d)
+        // 4. Signature Algorithms Extension (0x000d) including FIPS 204/205 & full classical TLS 1.3/1.2 schemes
         let mut sig_ext = vec![0x00, 0x0d];
-        let sigs = [0x0403u16, 0x0804u16, 0x0401u16, 0x0501u16]; // ecdsa_secp256r1_sha256, rsa_pss_rsae_sha256, rsa_pkcs1_sha256
+        let sigs = [
+            0x0904u16, // mldsa44
+            0x0905u16, // mldsa65
+            0x0906u16, // mldsa87
+            0x0911u16, // slhdsa_sha2_128s
+            0x0912u16, // slhdsa_sha2_128f
+            0x0403u16, // ecdsa_secp256r1_sha256
+            0x0503u16, // ecdsa_secp384r1_sha384
+            0x0603u16, // ecdsa_secp521r1_sha512
+            0x0807u16, // ed25519
+            0x0808u16, // ed448
+            0x0804u16, // rsa_pss_rsae_sha256
+            0x0805u16, // rsa_pss_rsae_sha384
+            0x0806u16, // rsa_pss_rsae_sha512
+            0x0401u16, // rsa_pkcs1_sha256
+            0x0501u16, // rsa_pkcs1_sha384
+        ];
         let sigs_len = sigs.len() * 2;
         sig_ext.extend_from_slice(&((sigs_len + 2) as u16).to_be_bytes());
         sig_ext.extend_from_slice(&(sigs_len as u16).to_be_bytes());
@@ -296,31 +548,60 @@ impl NetworkTlsProbe {
         }
         extensions.extend_from_slice(&sig_ext);
 
-        // 5. Key Share Extension (0x0033) offering client key share for X25519 (0x001d, 32-byte ephemeral curve point)
+        // 5. Key Share Extension (0x0033) offering both PQC hybrid X25519MLKEM768 (0x11ec, 1216B)
+        //    and classical X25519 (0x001d, 32B) so PQC servers negotiate 0x11ec in 1-RTT without
+        //    silently falling back to classical X25519 to avoid HelloRetryRequest.
+        let mut mlkem_x25519_share = Vec::with_capacity(1216);
+        // 1152 bytes = 384 pairs of 12-bit packed NTT coefficients (each = 1 and 17 < q=3329)
+        for _ in 0..384 {
+            mlkem_x25519_share.extend_from_slice(&[0x01, 0x10, 0x01]);
+        }
+        // 32-byte FIPS 203 public matrix seed rho
+        mlkem_x25519_share.extend_from_slice(&[0x42u8; 32]);
+        // 32-byte RFC 7748 X25519 generator point (u = 9)
+        let mut x25519_pub = [0u8; 32];
+        x25519_pub[0] = 9;
+        mlkem_x25519_share.extend_from_slice(&x25519_pub);
+
         let mut key_share = vec![0x00, 0x33];
-        let probe_ephemeral_pubkey = [0x42u8; 32];
-        let client_shares_len = 2 + 2 + probe_ephemeral_pubkey.len();
+        let client_shares_len = (4 + mlkem_x25519_share.len()) + (4 + x25519_pub.len());
         key_share.extend_from_slice(&((client_shares_len + 2) as u16).to_be_bytes());
         key_share.extend_from_slice(&(client_shares_len as u16).to_be_bytes());
+        key_share.extend_from_slice(&0x11ecu16.to_be_bytes()); // Group: X25519MLKEM768
+        key_share.extend_from_slice(&(mlkem_x25519_share.len() as u16).to_be_bytes());
+        key_share.extend_from_slice(&mlkem_x25519_share);
         key_share.extend_from_slice(&0x001du16.to_be_bytes()); // Group: X25519
-        key_share.extend_from_slice(&(probe_ephemeral_pubkey.len() as u16).to_be_bytes());
-        key_share.extend_from_slice(&probe_ephemeral_pubkey);
+        key_share.extend_from_slice(&(x25519_pub.len() as u16).to_be_bytes());
+        key_share.extend_from_slice(&x25519_pub);
         extensions.extend_from_slice(&key_share);
+
+        let mut random_bytes = [0u8; 32];
+        let mut session_id = [0u8; 32];
+        if getrandom::getrandom(&mut random_bytes).is_err() {
+            random_bytes[0] = 0x50;
+        }
+        if getrandom::getrandom(&mut session_id).is_err() {
+            session_id[0] = 0x51;
+        }
 
         // Assemble ClientHello Handshake
         let mut hello_body = Vec::new();
         hello_body.extend_from_slice(&[0x03, 0x03]); // Legacy Client Version: TLS 1.2
-        hello_body.extend_from_slice(&[0x01; 32]); // 32 bytes Random
+        hello_body.extend_from_slice(&random_bytes); // 32 bytes CSPRNG Random
         hello_body.push(0x20); // Session ID len: 32
-        hello_body.extend_from_slice(&[0x02; 32]); // Session ID
+        hello_body.extend_from_slice(&session_id); // 32 bytes CSPRNG Session ID
 
-        // Cipher suites (TLS 1.3 + TLS 1.2 modern)
+        // Cipher suites (TLS 1.3 + TLS 1.2 modern ECDHE-ECDSA & ECDHE-RSA)
         let cipher_suites = [
             0x1302u16, // TLS_AES_256_GCM_SHA384
             0x1301u16, // TLS_AES_128_GCM_SHA256
             0x1303u16, // TLS_CHACHA20_POLY1305_SHA256
+            0xc02bu16, // TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+            0xc02cu16, // TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
+            0xcca9u16, // TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
             0xc02fu16, // TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
             0xc030u16, // TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+            0xcca8u16, // TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
         ];
         let cs_len = cipher_suites.len() * 2;
         hello_body.extend_from_slice(&(cs_len as u16).to_be_bytes());
@@ -399,11 +680,15 @@ impl NetworkTlsProbe {
                 is_post_quantum_safe: false,
                 is_hybrid: false,
                 rtt_ms,
+                trust_anchors_offered: false,
+                certificate_chain: Vec::new(),
+                certificate_trust_verified: None,
             });
         }
 
+        let record_len = u16::from_be_bytes([buf[3], buf[4]]) as usize;
         let mut pos = 5; // Skip record header
-        if pos >= buf.len() || buf[pos] != 0x02 { // Handshake Type: ServerHello
+        if pos + 4 > buf.len() || buf[pos] != 0x02 { // Handshake Type: ServerHello
             return Ok(TlsProbeResult {
                 host: host.to_string(),
                 port,
@@ -413,14 +698,40 @@ impl NetworkTlsProbe {
                 is_post_quantum_safe: false,
                 is_hybrid: false,
                 rtt_ms,
+                trust_anchors_offered: false,
+                certificate_chain: Vec::new(),
+                certificate_trust_verified: None,
             });
         }
 
-        pos += 4; // Skip Handshake Type + 3-byte length
-        pos += 2; // Skip server_version
-        pos += 32; // Skip random
+        let hs_len = ((buf[pos + 1] as usize) << 16)
+            | ((buf[pos + 2] as usize) << 8)
+            | (buf[pos + 3] as usize);
+        let msg_end = (pos + 4)
+            .saturating_add(hs_len)
+            .min(5usize.saturating_add(record_len))
+            .min(buf.len());
 
-        if pos >= buf.len() {
+        pos += 4; // Skip Handshake Type + 3-byte length
+        if pos + 2 > msg_end {
+            return Err("Truncated ServerHello version".to_string());
+        }
+        let legacy_ver = u16::from_be_bytes([buf[pos], buf[pos + 1]]);
+        pos += 2;
+        if pos + 32 > msg_end {
+            return Err("Truncated ServerHello random".to_string());
+        }
+        // RFC 8446 Section 4.1.3 HelloRetryRequest sentinel random
+        const HRR_MAGIC: [u8; 32] = [
+            0xCF, 0x21, 0xAD, 0x74, 0xE5, 0x9A, 0x61, 0x11,
+            0xBE, 0x1D, 0x8C, 0x02, 0x1E, 0x65, 0xB8, 0x91,
+            0xC2, 0xA2, 0x11, 0x16, 0x7A, 0xBB, 0x8C, 0x5E,
+            0x07, 0x9E, 0x09, 0xE2, 0xC8, 0xA8, 0x33, 0x9C,
+        ];
+        let is_hrr = buf[pos..pos + 32] == HRR_MAGIC;
+        pos += 32; // Advance past random
+
+        if pos >= msg_end {
             return Err("Truncated ServerHello response".to_string());
         }
 
@@ -430,7 +741,7 @@ impl NetworkTlsProbe {
             None => return Err("Invalid session ID length in ServerHello".to_string()),
         };
 
-        if pos.checked_add(2).map(|p| p > buf.len()).unwrap_or(true) {
+        if pos.checked_add(3).map(|p| p > msg_end).unwrap_or(true) {
             return Err("Missing cipher suite in ServerHello".to_string());
         }
 
@@ -442,21 +753,32 @@ impl NetworkTlsProbe {
             0x1301 => "TLS_AES_128_GCM_SHA256",
             0x1302 => "TLS_AES_256_GCM_SHA384",
             0x1303 => "TLS_CHACHA20_POLY1305_SHA256",
+            0xc02b => "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+            0xc02c => "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
             0xc02f => "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
             0xc030 => "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
+            0xcca8 => "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
+            0xcca9 => "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256",
             _ => "Unknown Cipher Suite",
         };
 
-        let mut tls_ver = "TLS 1.2";
+        let mut tls_ver = match legacy_ver {
+            0x0300 => "SSL 3.0",
+            0x0301 => "TLS 1.0",
+            0x0302 => "TLS 1.1",
+            0x0303 => "TLS 1.2",
+            _ => "TLS 1.2 or older",
+        };
         let mut group_name = "Classical ECDHE";
         let mut is_pqc = false;
         let mut is_hybrid = false;
+        let mut trust_anchors_offered = false;
 
-        // Parse extensions if present
-        if pos + 2 <= buf.len() {
+        // Parse extensions strictly within the ServerHello handshake/record boundary
+        if pos + 2 <= msg_end {
             let ext_total_len = u16::from_be_bytes([buf[pos], buf[pos + 1]]) as usize;
             pos += 2;
-            let end = (pos + ext_total_len).min(buf.len());
+            let end = pos.saturating_add(ext_total_len).min(msg_end);
 
             while pos + 4 <= end {
                 let ext_type = u16::from_be_bytes([buf[pos], buf[pos + 1]]);
@@ -466,16 +788,34 @@ impl NetworkTlsProbe {
                 if pos + ext_len > end { break; }
                 let ext_data = &buf[pos..pos + ext_len];
 
+                if ext_type == 0xca34 {
+                    trust_anchors_offered = true;
+                }
+
                 // Extension 0x002b: Supported Versions
                 if ext_type == 0x002b && ext_data.len() >= 2 {
                     let ver = u16::from_be_bytes([ext_data[0], ext_data[1]]);
-                    if ver == 0x0304 {
-                        tls_ver = "TLS 1.3";
+                    match ver {
+                        0x0304 => tls_ver = "TLS 1.3",
+                        0x0303 => tls_ver = "TLS 1.2",
+                        0x0302 => tls_ver = "TLS 1.1",
+                        0x0301 => tls_ver = "TLS 1.0",
+                        _ => {}
                     }
                 }
 
-                // Extension 0x0033: Key Share
-                if ext_type == 0x0033 && ext_data.len() >= 2 {
+                // Extension 0x0033: Key Share (RFC 8446 §4.2.8: 2-byte NamedGroup in HRR,
+                // or 2-byte NamedGroup + 2-byte key_exchange length + payload in ServerHello)
+                let key_share_len_valid = if is_hrr {
+                    ext_data.len() == 2
+                } else {
+                    ext_data.len() >= 4
+                        && 4usize
+                            .checked_add(u16::from_be_bytes([ext_data[2], ext_data[3]]) as usize)
+                            .map(|need| need <= ext_data.len())
+                            .unwrap_or(false)
+                };
+                if ext_type == 0x0033 && key_share_len_valid {
                     let group_id = u16::from_be_bytes([ext_data[0], ext_data[1]]);
                     match group_id {
                         0x11ec => {
@@ -488,8 +828,13 @@ impl NetworkTlsProbe {
                             is_pqc = true;
                             is_hybrid = true;
                         }
-                        0x11ed | 0x11ee => {
+                        0x11ed => {
                             group_name = "SECP384R1MLKEM1024 (NIST High-Security Hybrid)";
+                            is_pqc = true;
+                            is_hybrid = true;
+                        }
+                        0x11ee => {
+                            group_name = "curveSM2MLKEM768 (Hybrid SM2 + ML-KEM)";
                             is_pqc = true;
                             is_hybrid = true;
                         }
@@ -513,7 +858,7 @@ impl NetworkTlsProbe {
                             is_pqc = true;
                             is_hybrid = true;
                         }
-                        0x0479 => {
+                        0x639a => {
                             group_name = "secp256r1Kyber768Draft00 (Draft Hybrid PQC)";
                             is_pqc = true;
                             is_hybrid = true;
@@ -537,15 +882,24 @@ impl NetworkTlsProbe {
             }
         }
 
+        let tls_version_out = if is_hrr && tls_ver == "TLS 1.3" {
+            "TLS 1.3 (HelloRetryRequest)".to_string()
+        } else {
+            tls_ver.to_string()
+        };
+
         Ok(TlsProbeResult {
             host: host.to_string(),
             port,
-            tls_version: tls_ver.to_string(),
+            tls_version: tls_version_out,
             cipher_suite: cipher_name.to_string(),
             selected_group: group_name.to_string(),
             is_post_quantum_safe: is_pqc,
             is_hybrid,
             rtt_ms,
+            trust_anchors_offered,
+            certificate_chain: Vec::new(),
+            certificate_trust_verified: None,
         })
     }
 }

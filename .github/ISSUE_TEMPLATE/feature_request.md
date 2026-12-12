@@ -20,7 +20,7 @@ If applicable, reference the relevant standard or guidance:
 - [ ] NIST FIPS 206 (FN-DSA / Falcon)
 - [ ] NSA CNSA 2.0 Timeline
 - [ ] White House OMB M-23-02 / Executive Order 14028
-- [ ] CycloneDX 1.6 CBOM Cryptography Extension
+- [ ] CycloneDX 1.7 CBOM Cryptography Extension
 - [ ] OASIS SARIF 2.1.0
 - [ ] Other: (specify RFC, ITU-T, or academic paper)
 

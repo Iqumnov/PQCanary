@@ -29,7 +29,9 @@ use pqcanary_core::scanner::config::PqCanaryConfig;
 use pqcanary_core::scanner::cbom::CbomGenerator;
 use pqcanary_core::scanner::git_cloner::GitRepositoryFetcher;
 use pqcanary_core::omega::hott_prover::HottProver;
+#[cfg(feature = "experimental-models")]
 use pqcanary_core::omega::thermodynamics::ThermodynamicsAnalyzer;
+#[cfg(feature = "experimental-models")]
 use pqcanary_core::omega::qpu_offload::QpuOffloadEngine;
 use pqcanary_core::scanner::reporters::{HtmlReporter, MarkdownReporter, CsvReporter};
 use pqcanary_core::scanner::network_tls::NetworkTlsProbe;
@@ -172,15 +174,20 @@ enum Commands {
 
     /// Export a Lean 4 formal proof for a cryptographic algorithm.
     Prove {
-        /// Algorithm name, e.g. AES128, AES256, Kyber512, ChaCha20.
+        /// Algorithm name, e.g. AES128, AES256, Kyber512, ML-KEM-768, ChaCha20.
         algorithm: String,
 
         /// Save the proof to this file instead of printing to stdout.
         #[arg(short, long, value_name = "FILE")]
         output: Option<String>,
+
+        /// Machine-check the generated proof directly with the local Lean 4 kernel (`lean`).
+        #[arg(long, default_value_t = false)]
+        verify: bool,
     },
 
-    /// Analyze thermodynamic side-channel risk using Landauer's limit.
+    /// Analyze thermodynamic side-channel risk using Landauer's limit (experimental model).
+    #[cfg(feature = "experimental-models")]
     Thermo {
         /// Total number of logic gates in the circuit (default: 10000 for AES-128).
         #[arg(long, default_value_t = 10_000)]
@@ -194,7 +201,7 @@ enum Commands {
     /// Run the formal WebAssembly linear memory sandbox test.
     Sandbox,
 
-    /// Generate a CycloneDX 1.6 Cryptographic Bill of Materials (CBOM) document.
+    /// Generate a CycloneDX 1.7 Cryptographic Bill of Materials (CBOM) document.
     #[command(alias = "generate-manifest")]
     Cbom {
         /// Target path or website URL to scan for CBOM generation.
@@ -230,7 +237,8 @@ enum Commands {
         output: Option<String>,
     },
 
-    /// Quantum Processing Unit (QPU) operations: statevector simulation and OpenQASM generation.
+    /// Quantum Processing Unit (QPU) operations: statevector simulation and OpenQASM generation (experimental model).
+    #[cfg(feature = "experimental-models")]
     Qpu {
         #[command(subcommand)]
         action: QpuAction,
@@ -252,6 +260,10 @@ enum Commands {
         /// Port to listen on (default: 8080).
         #[arg(short, long, default_value_t = 8080)]
         port: u16,
+
+        /// Bind address override (e.g. "0.0.0.0" or "127.0.0.1"). Defaults to 0.0.0.0 with PQCANARY_API_TOKEN or 127.0.0.1 without.
+        #[arg(long)]
+        host: Option<String>,
     },
 
     /// Probe a live network endpoint over TCP/TLS 1.3 for Post-Quantum key exchange (ML-KEM / Kyber).
@@ -295,7 +307,7 @@ enum Commands {
         format: String,
     },
 
-    /// List, inspect, and filter the built-in catalog of 193+ cryptographic detection rules.
+    /// List, inspect, and filter the built-in catalog of 199 cryptographic detection rules.
     Rules {
         /// Filter by pattern category (e.g. "Real-World Cryptographic CVEs", "Post-Quantum Cryptography").
         #[arg(short, long)]
@@ -402,7 +414,7 @@ enum Commands {
         format: String,
     },
 
-    /// Audit cryptographic agility (NIST SP 800-227) for hardcoded vs decoupled algorithms.
+    /// Audit cryptographic agility (NIST CSWP 39) for hardcoded vs decoupled algorithms.
     Agility {
         /// Path to source file or directory to audit (default: ".").
         #[arg(default_value = ".")]
@@ -500,7 +512,7 @@ enum Commands {
         output: Option<String>,
     },
 
-    /// Audit Hardware Security Module (HSM) PKCS#11 v3.0 / OASIS KMIP tokens and firmware.
+    /// Audit Hardware Security Module (HSM) PKCS#11 v3.2 / OASIS KMIP tokens and firmware.
     #[command(name = "hsm", alias = "hsm-audit")]
     Hsm {
         /// HSM provider: luna (default), nshield, cloudhsm, yubikey, kmip, or pkcs11.
@@ -606,7 +618,7 @@ enum Commands {
         /// Target host or host:port to test downgrade resistance (e.g. "api.example.com:443").
         target: String,
 
-        /// Assert strict fail-closed policy when using offline simulation mode (--offline).
+        /// Enforce strict fail-closed CNSA 2.0 downgrade gate (exit 1 on any vulnerable/non-resilient vector in live or offline mode).
         #[arg(long, default_value_t = false)]
         strict: bool,
 
@@ -639,7 +651,7 @@ enum Commands {
         format: String,
     },
 
-    /// Validate Hybrid & Dual-Key X.509 Composite Certificate chains (RFC 9758).
+    /// Validate Hybrid & Dual-Key X.509 Composite Certificate chains (RFC 10073 / RFC 10082).
     #[command(name = "composite-cert", alias = "cert-dual")]
     CompositeCert {
         /// Target certificate PEM file path or inline PEM block.
@@ -677,9 +689,13 @@ enum Commands {
         #[arg(default_value = "ML-KEM-768: NTT Polynomial Multiplication")]
         routine: String,
 
-        /// Sample measurement count.
+        /// Sample measurement count for built-in FIPS 203/204 self-benchmark.
         #[arg(short, long, default_value_t = 10000)]
         samples: usize,
+
+        /// Optional JSON or CSV file containing empirical fixed vs random cycle/ns traces from an external binary or HSM.
+        #[arg(long)]
+        samples_file: Option<String>,
 
         /// Output format: markdown (default) or json.
         #[arg(short, long, default_value = "markdown")]
@@ -689,7 +705,7 @@ enum Commands {
     /// Generate in-toto SLSA Provenance v1.0 and Sigstore Cosign DSSE attestation for CBOM.
     #[command(name = "cbom-attest", alias = "attest")]
     Attest {
-        /// Path to CycloneDX 1.6 CBOM JSON file.
+        /// Path to CycloneDX 1.7 CBOM JSON file.
         cbom_file: String,
 
         /// Project name for attestation subject.
@@ -809,7 +825,7 @@ enum Commands {
     /// Enterprise fleet CBOM data lake schema and batch SQL ingestion generator (Postgres/ClickHouse).
     #[command(name = "datalake", alias = "cbom-datalake")]
     CbomDatalake {
-        /// Path to CycloneDX 1.6 CBOM JSON file.
+        /// Path to CycloneDX 1.7 CBOM JSON file.
         cbom_path: String,
 
         /// Repository identifier (default: "enterprise-repo").
@@ -877,7 +893,7 @@ enum Commands {
         hook_output: Option<String>,
     },
 
-    /// Automated Post-Quantum ACME (RFC 8555) & EST (RFC 7030) certificate enrollment planner.
+    /// Automated Post-Quantum ACME (RFC 8555 / ARI RFC 9773) & EST (RFC 7030) certificate enrollment planner & live probe.
     #[command(name = "acme-pqc", alias = "acme-enroll")]
     PqcAcme {
         /// Target domain name (e.g. "api.enterprise.internal").
@@ -895,23 +911,47 @@ enum Commands {
         #[arg(short, long, default_value = "dns-01")]
         challenge: String,
 
-        /// Output format: markdown (default), json, k8s, or vault.
+        /// Perform a live SSRF-validated HTTPS ACME RFC 8555 + RFC 9773 ARI directory & Replay-Nonce probe.
+        #[arg(long, default_value_t = false)]
+        live_directory: bool,
+
+        /// Generate and cryptographically self-verify a real NIST FIPS 204 ML-DSA PKCS#10 CSR via OpenSSL 3.5+.
+        #[arg(long, default_value_t = false)]
+        real_csr: bool,
+
+        /// Optional output file path to persist the generated ML-DSA private key (mode 0600) when using --real-csr.
+        #[arg(long)]
+        key_out: Option<String>,
+
+        /// Output format: markdown (default), json, k8s, vault, or csr.
         #[arg(short, long, default_value = "markdown")]
         format: String,
 
-        /// Output manifest to file path.
+        /// Output manifest or CSR to file path.
         #[arg(short, long)]
         output: Option<String>,
     },
 
-    /// Evaluate physical noise source min-entropy conforming to NIST SP 800-90B & AIS 31.
+    /// Evaluate physical noise source or live OS CSPRNG/TRNG min-entropy conforming to NIST SP 800-90B & AIS 31.
     #[command(name = "qrng-eval", alias = "entropy-test")]
     QrngEntropy {
         /// Source identifier or hardware descriptor name.
         source: String,
 
-        /// Path to raw entropy sample binary file.
-        sample_file: String,
+        /// Optional path to raw entropy sample binary file (omit with --live-os or --device).
+        sample_file: Option<String>,
+
+        /// Sample live OS CSPRNG bytes via getrandom instead of reading a static file.
+        #[arg(long)]
+        live_os: bool,
+
+        /// Hardware RNG character device path (e.g. /dev/hwrng).
+        #[arg(long)]
+        device: Option<String>,
+
+        /// Number of bytes to collect for --live-os or --device (64..1048576, default: 4096).
+        #[arg(long, default_value_t = 4096)]
+        bytes: usize,
 
         /// Output format: markdown (default) or json.
         #[arg(short, long, default_value = "markdown")]
@@ -924,8 +964,8 @@ enum Commands {
         /// Module query (e.g. Luna, nShield, CloudHSM, YubiKey, or CMVP Cert #).
         module: String,
 
-        /// Firmware version string (default: "7.8.1").
-        #[arg(short, long, default_value = "7.8.1")]
+        /// Optional firmware version string to verify against the CMVP certificate record.
+        #[arg(long, default_value = "")]
         firmware: String,
 
         /// Output format: markdown (default) or json.
@@ -933,7 +973,7 @@ enum Commands {
         format: String,
     },
 
-    /// OASIS KMIP 2.1 / 3.0 Post-Quantum TTLV binary wire protocol frame encoder and decoder.
+    /// OASIS KMIP 2.1 / 3.0 Post-Quantum TTLV binary wire protocol frame encoder, decoder, and live client.
     #[command(name = "kmip-wire", alias = "kmip-test")]
     KmipWire {
         /// Post-quantum algorithm: ML-KEM (default) or ML-DSA.
@@ -944,8 +984,69 @@ enum Commands {
         #[arg(short, long, default_value_t = 768)]
         length: u32,
 
+        /// Optional live KMIP server endpoint (e.g. kmip.example.com:5696) for real TCP/TLS TTLV exchange.
+        #[arg(long)]
+        endpoint: Option<String>,
+
+        /// Use raw TCP instead of TLS when sending to --endpoint.
+        #[arg(long)]
+        plaintext: bool,
+
         /// Output format: markdown (default) or json.
         #[arg(short, long, default_value = "markdown")]
+        format: String,
+    },
+
+    /// Run 8-language cross-file interprocedural cryptographic dataflow & taint analysis (Rust/TS/JS/Py/Go/Java/C/C++).
+    #[command(name = "dataflow", alias = "taint")]
+    Dataflow {
+        /// Target directory or source file path (default: ".").
+        #[arg(default_value = ".")]
+        path: String,
+
+        /// Output format: text (default), json, or markdown.
+        #[arg(short, long, default_value = "text")]
+        format: String,
+    },
+
+    /// Analyze compiler-emitted LLVM IR (.ll SSA) and compiled JVM bytecode (.class/.jar/.war).
+    #[command(name = "ir-scan", alias = "bytecode")]
+    IrScan {
+        /// Target .ll, .class, .jar, .war file or directory path.
+        path: String,
+
+        /// Output format: text (default), json, or sarif.
+        #[arg(short, long, default_value = "text")]
+        format: String,
+    },
+
+    /// Ingest live runtime cryptographic JSONL telemetry from PQCanary C LD_PRELOAD, JVM, or eBPF agents.
+    #[command(name = "telemetry-ingest", alias = "telemetry")]
+    TelemetryIngest {
+        /// Path to JSONL telemetry trace file produced by libpqcanary_preload.so or pqcanary-agent.jar.
+        trace_file: String,
+
+        /// Optional output path to write a CycloneDX 1.7 CBOM derived from observed live runtime calls.
+        #[arg(long)]
+        cbom: Option<String>,
+
+        /// Output format: text (default) or json.
+        #[arg(short, long, default_value = "text")]
+        format: String,
+    },
+
+    /// Verify IETF PLANTS Merkle Tree Certificate (MTC) RFC 6962 inclusion or Landmark consistency proofs.
+    #[command(name = "mtc-verify", alias = "verify-mtc")]
+    MtcVerify {
+        /// Path to JSON file containing an MtcInclusionProof or MtcConsistencyProof.
+        proof_file: String,
+
+        /// Treat input JSON as an RFC 6962 Landmark consistency proof instead of an inclusion proof.
+        #[arg(long, default_value_t = false)]
+        consistency: bool,
+
+        /// Output format: text (default) or json.
+        #[arg(short, long, default_value = "text")]
         format: String,
     },
 }
@@ -978,6 +1079,7 @@ enum MeshAction {
     },
 }
 
+#[cfg(feature = "experimental-models")]
 #[derive(Subcommand, Debug)]
 enum QpuAction {
     /// Generate OpenQASM 2.0 Grover search circuit.
@@ -1008,6 +1110,17 @@ fn read_validated_text(raw_path: &str, label: &str) -> String {
             process::exit(1);
         }
     };
+    let path_obj = std::path::Path::new(&safe_path);
+    if !path_obj.is_file() {
+        eprintln!("FAIL: {} path '{}' is not a regular file.", label, safe_path);
+        process::exit(1);
+    }
+    if let Ok(meta) = fs::metadata(&safe_path) {
+        if meta.len() > MAX_CLI_FILE_BYTES {
+            eprintln!("FAIL: {} file '{}' exceeds 50 MiB limit.", label, safe_path);
+            process::exit(1);
+        }
+    }
     match fs::read_to_string(&safe_path) {
         Ok(content) => content,
         Err(e) => {
@@ -1357,6 +1470,8 @@ async fn main() {
                         if config.is_none() && file_config.is_none() {
                             file_config = PqCanaryConfig::discover(&temp_dir).map(|(c, _)| c);
                         }
+                        // SECURITY: Never auto-load untrusted `.pqcanary.yaml` from cloned remote repositories
+                        // (prevents arbitrary local file overwrite via `output:`, baseline read oracle, and CI gate bypass).
                         let orchestrator = MasterOrchestrator::new(&temp_str);
                         orchestrator.execute_full_scan()
                     }
@@ -1415,6 +1530,7 @@ async fn main() {
                 .or_else(|| file_config.as_ref().and_then(|c| c.baseline.clone()));
             let effective_fail_on = cli_fail_on
                 .clone()
+                .or_else(|| if fail_on_findings { Some("findings".to_string()) } else { None })
                 .or_else(|| file_config.as_ref().and_then(|c| c.fail_on.clone()));
             if let Some(ref raw_fail) = effective_fail_on {
                 if !is_valid_fail_on(raw_fail) {
@@ -1609,7 +1725,7 @@ async fn main() {
                             eprintln!("FAIL: Error writing CBOM to '{}': {}", out_path, e);
                             process::exit(1);
                         }
-                        eprintln!("CycloneDX 1.6 CBOM written to {}", out_path);
+                        eprintln!("CycloneDX 1.7 CBOM written to {}", out_path);
                     } else {
                         println!("{}", json);
                     }
@@ -1823,6 +1939,7 @@ async fn main() {
                 let fetcher = GitRepositoryFetcher::new();
                 match fetcher.fetch_repository(target).await {
                     Ok(temp_dir) => {
+                        let _sarif_guard = CliTempDirGuard(temp_dir.clone());
                         let temp_str = temp_dir.to_string_lossy().to_string();
                         let mut f = MasterOrchestrator::new(&temp_str).execute_full_scan();
                         for item in &mut f {
@@ -1915,14 +2032,24 @@ async fn main() {
             println!("{}", classification.severity_message());
         }
 
-        Commands::Prove { algorithm, output } => {
+        Commands::Prove { algorithm, output, verify } => {
             print_banner();
-            eprintln!("Generating Lean 4 formal proof for: {}", algorithm);
+            eprintln!("Generating standalone Lean 4 formal proof for: {}", algorithm);
             let prover = HottProver::new();
             let proof = prover.export_lean_proof(&algorithm);
             let classification = prover.classify_algorithm(&algorithm);
             eprintln!("Classification: {}", classification.severity_message());
             eprintln!();
+
+            if verify {
+                match HottProver::verify_lean_proof_with_kernel(&proof) {
+                    Ok(ver) => eprintln!("OK: Lean 4 kernel machine-verified proof with 0 errors ({})", ver),
+                    Err(e) => {
+                        eprintln!("FAIL: Lean 4 kernel verification failed: {}", e);
+                        process::exit(1);
+                    }
+                }
+            }
 
             if let Some(out_path) = output {
                 let safe_out = match pqcanary_core::api::validate_local_path(&out_path) {
@@ -1940,6 +2067,7 @@ async fn main() {
             }
         }
 
+        #[cfg(feature = "experimental-models")]
         Commands::Thermo { gates, erased } => {
             print_banner();
             let analyzer = ThermodynamicsAnalyzer::at_room_temperature();
@@ -1984,7 +2112,7 @@ async fn main() {
                     }
                 }
             };
-            eprintln!("Generating CycloneDX 1.6 CBOM for: {}", safe_path);
+            eprintln!("Generating CycloneDX 1.7 CBOM for: {}", safe_path);
             let findings = if GitRepositoryFetcher::is_git_repository_url(&safe_path) {
                 let fetcher = GitRepositoryFetcher::new();
                 match fetcher.fetch_repository(&safe_path).await {
@@ -2090,7 +2218,7 @@ async fn main() {
             eprintln!("   Target: {}", display_target);
             eprintln!();
 
-            // Check if both inputs are CycloneDX 1.6 CBOM JSON files
+            // Check if both inputs are CycloneDX 1.7/1.6 CBOM JSON files
             if let (Some(sb), Some(st)) = (&safe_base_opt, &safe_target_opt) {
                 if Path::new(sb).is_file() && Path::new(st).is_file() {
                     let sb_ok = fs::metadata(sb).map(|m| m.len() <= MAX_CLI_FILE_BYTES).unwrap_or(false);
@@ -2266,6 +2394,7 @@ async fn main() {
             }
         }
 
+        #[cfg(feature = "experimental-models")]
         Commands::Qpu { action } => {
             print_banner();
             let engine = QpuOffloadEngine::new(None);
@@ -2332,10 +2461,10 @@ async fn main() {
             }
         }
 
-        Commands::Serve { port } => {
+        Commands::Serve { port, host } => {
             print_banner();
             eprintln!("Starting PQCanary REST API & Web UI on port {}...", port);
-            if let Err(e) = pqcanary_core::api::ApiDaemon::start_server_on_port(port).await {
+            if let Err(e) = pqcanary_core::api::ApiDaemon::start_server_on_port_and_host(port, host).await {
                 eprintln!("Server error: {}", e);
                 process::exit(2);
             }
@@ -2984,7 +3113,7 @@ async fn main() {
         }
 
         Commands::Agility { path, format } => {
-            let safe_path = match pqcanary_core::api::validate_local_path(&path) {
+            let safe_path = match pqcanary_core::api::validate_existing_local_path(&path) {
                 Ok(p) => p,
                 Err(e) => {
                     eprintln!("FAIL: Target path rejected: {}", e.description);
@@ -3014,7 +3143,7 @@ async fn main() {
                 "markdown" | "md" => println!("{}", AgilityScanner::format_markdown(&rep)),
                 _ => {
                     print_banner();
-                    eprintln!("NIST SP 800-227 Cryptographic Agility Score:\n");
+                    eprintln!("NIST CSWP 39 Cryptographic Agility Score:\n");
                     println!("  Agility Score:         {:.1}/100 ({})", rep.agility_score, rep.agility_level);
                     println!("  Total Crypto Calls:    {}", rep.total_cryptographic_invocations);
                     println!("  Agile Abstractions:    {}", rep.agile_abstractions);
@@ -3029,7 +3158,7 @@ async fn main() {
         }
 
         Commands::Roadmap { path, name, format, output } => {
-            let safe_target = match pqcanary_core::api::validate_local_path(&path) {
+            let safe_target = match pqcanary_core::api::validate_existing_local_path(&path) {
                 Ok(p) => p,
                 Err(e) => {
                     eprintln!("FAIL: Target path rejected: {}", e.description);
@@ -3104,16 +3233,21 @@ async fn main() {
                     }
                 }
             } else {
-                eprintln!("INFO: Specify --generate-probe to output eBPF C kernel filter, or --payload-hex <hex> to analyze packet.");
+                eprintln!("FAIL: Specify --generate-probe to output eBPF C kernel filter, or --payload-hex <hex> to analyze packet.");
+                process::exit(2);
             }
         }
 
         Commands::K8sMesh { platform, name, namespace, hybrid_group, output } => {
             let p = match platform.to_lowercase().as_str() {
+                "istio" | "envoy" => K8sIngressPlatform::IstioEnvoyFilter,
                 "traefik" => K8sIngressPlatform::TraefikTLSOption,
                 "nginx" => K8sIngressPlatform::NginxIngress,
                 "gateway" | "gatewayapi" => K8sIngressPlatform::GatewayApi,
-                _ => K8sIngressPlatform::IstioEnvoyFilter,
+                other => {
+                    eprintln!("FAIL: Invalid --platform '{}'. Expected istio, traefik, nginx, or gateway.", other);
+                    process::exit(2);
+                }
             };
             let cfg = K8sMeshConfig {
                 platform: p,
@@ -3139,7 +3273,11 @@ async fn main() {
                 "aws" | "cloudhsm" => HsmProviderType::AwsCloudHsm,
                 "yubikey" => HsmProviderType::YubiKeyPqc,
                 "kmip" => HsmProviderType::OasisKmip3,
-                _ => HsmProviderType::Pkcs11V3,
+                "pkcs11" | "pkcs11v3" => HsmProviderType::Pkcs11V3,
+                other => {
+                    eprintln!("FAIL: Invalid --provider '{}'. Expected luna, nshield, cloudhsm, yubikey, kmip, or pkcs11.", other);
+                    process::exit(2);
+                }
             };
             let rep = HsmAuditor::audit_hsm(prov, &label, &firmware, keys, ml_kem, ml_dsa);
             match format.to_lowercase().as_str() {
@@ -3149,10 +3287,13 @@ async fn main() {
         }
 
         Commands::Shim { mode, log_path, force_hybrid, output } => {
-            let m = if mode.to_lowercase() == "enforce" {
-                ShimInterceptionMode::ActiveEnforcementAndPqcUpgrade
-            } else {
-                ShimInterceptionMode::AuditAndLogOnly
+            let m = match mode.to_lowercase().as_str() {
+                "enforce" | "active" => ShimInterceptionMode::ActiveEnforcementAndPqcUpgrade,
+                "audit" | "observe" => ShimInterceptionMode::AuditAndLogOnly,
+                other => {
+                    eprintln!("FAIL: Invalid --mode '{}'. Expected 'audit' or 'enforce'.", other);
+                    process::exit(2);
+                }
             };
             let cfg = RuntimeShimConfig {
                 mode: m,
@@ -3171,7 +3312,7 @@ async fn main() {
         }
 
         Commands::Bot { path, repo, branch, commit, author, format } => {
-            let safe_target = match pqcanary_core::api::validate_local_path(&path) {
+            let safe_target = match pqcanary_core::api::validate_existing_local_path(&path) {
                 Ok(p) => p,
                 Err(e) => {
                     eprintln!("FAIL: Target path rejected: {}", e.description);
@@ -3214,7 +3355,7 @@ async fn main() {
         }
 
         Commands::Oscal { path, project, format, output } => {
-            let safe_target = match pqcanary_core::api::validate_local_path(&path) {
+            let safe_target = match pqcanary_core::api::validate_existing_local_path(&path) {
                 Ok(p) => p,
                 Err(e) => {
                     eprintln!("FAIL: Target path rejected: {}", e.description);
@@ -3304,7 +3445,14 @@ async fn main() {
         }
 
         Commands::Otel { path, service, endpoint, output } => {
-            let safe_target = match pqcanary_core::api::validate_local_path(&path) {
+            let clean_ep = endpoint.trim();
+            if !(clean_ep.starts_with("http://") || clean_ep.starts_with("https://"))
+                || clean_ep.chars().any(|c| c.is_control() || c.is_whitespace())
+            {
+                eprintln!("FAIL: Invalid OTLP endpoint URL '{}': expected http:// or https:// without whitespace.", endpoint);
+                process::exit(1);
+            }
+            let safe_target = match pqcanary_core::api::validate_existing_local_path(&path) {
                 Ok(p) => p,
                 Err(e) => {
                     eprintln!("FAIL: Target path rejected: {}", e.description);
@@ -3312,7 +3460,7 @@ async fn main() {
                 }
             };
             let findings = MasterOrchestrator::new(&safe_target).execute_full_scan();
-            let payload = OtelCryptoExporter::export_from_findings(&findings, &service, &endpoint);
+            let payload = OtelCryptoExporter::export_from_findings(&findings, &service, clean_ep);
             if let Some(out_path) = output {
                 let saved = write_validated_output(&out_path, payload.otlp_json.as_bytes(), "OTLP telemetry batch");
                 println!("OTLP telemetry batch saved to '{}'.", saved);
@@ -3321,8 +3469,31 @@ async fn main() {
             }
         }
 
-        Commands::ConstantTime { routine, samples, format } => {
-            let rep = ConstantTimeVerifier::audit_library(&routine, samples);
+        Commands::ConstantTime { routine, samples, samples_file, format } => {
+            let rep = if let Some(path) = samples_file {
+                let raw = read_validated_text(&path, "timing trace");
+                match ConstantTimeVerifier::evaluate_samples_from_text(&routine, &raw) {
+                    Ok(eval) => {
+                        let status = match eval.verdict {
+                            pqcanary_core::scanner::constant_time::TimingLeakageVerdict::DefiniteTimingLeak => "TIMING_SIDE_CHANNEL_DEFECTS_DETECTED",
+                            pqcanary_core::scanner::constant_time::TimingLeakageVerdict::SuspectedTimingLeak => "SUSPECTED_TIMING_LEAKAGE",
+                            pqcanary_core::scanner::constant_time::TimingLeakageVerdict::InsufficientSamples => "INCONCLUSIVE_INSUFFICIENT_SAMPLES",
+                            pqcanary_core::scanner::constant_time::TimingLeakageVerdict::ConstantTimePass => "CONSTANT_TIME_VERIFIED_DUDECT_PASS",
+                        };
+                        pqcanary_core::scanner::constant_time::ConstantTimeReport {
+                            target_binary_or_routine: format!("{} (external trace: {})", routine, path),
+                            overall_constant_time_status: status.to_string(),
+                            evaluations: vec![eval],
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("FAIL: Could not evaluate timing trace '{}': {}", path, e);
+                        process::exit(1);
+                    }
+                }
+            } else {
+                ConstantTimeVerifier::audit_library(&routine, samples)
+            };
             match format.to_lowercase().as_str() {
                 "json" => println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default()),
                 _ => println!("{}", ConstantTimeVerifier::format_markdown(&rep)),
@@ -3402,9 +3573,10 @@ async fn main() {
                 let delta = WorkspaceWatcher::evaluate_cycle(&mut snapshot, &initial_findings);
                 println!("{}", WorkspaceWatcher::format_markdown(&delta));
             } else {
-                println!("Continuous daemon started. Press Ctrl+C to terminate.");
+                let safe_debounce = debounce_ms.max(50);
+                println!("Continuous daemon started (debounce {}ms). Press Ctrl+C to terminate.", safe_debounce);
                 loop {
-                    tokio::time::sleep(std::time::Duration::from_millis(debounce_ms)).await;
+                    tokio::time::sleep(std::time::Duration::from_millis(safe_debounce)).await;
                     let probe = WorkspaceWatcher::initialize_snapshot(&safe_target);
                     let fs_changed = probe.files.len() != snapshot.files.len()
                         || probe.files.iter().any(|(k, v)| {
@@ -3463,11 +3635,26 @@ async fn main() {
                 println!("Companion C shim source written to '{}'.", saved);
             }
             println!("{}", BinaryPatcher::format_markdown(&res));
+            if !res.is_successful {
+                process::exit(1);
+            }
         }
 
         Commands::Pkcs11Interrogate { path, format } => {
-            let data = read_validated_bytes(&path, "PKCS#11 module");
-            let rep = Pkcs11Interrogator::interrogate_module(&path, &data);
+            let safe_path = match pqcanary_core::api::validate_existing_local_path(&path) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("FAIL: PKCS#11 module path rejected: {}", e.description);
+                    process::exit(1);
+                }
+            };
+            let rep = match Pkcs11Interrogator::interrogate_live_module(&safe_path) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("FAIL: PKCS#11 interrogation failed: {}", e);
+                    process::exit(1);
+                }
+            };
             match format.to_lowercase().as_str() {
                 "json" => println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default()),
                 _ => println!("{}", Pkcs11Interrogator::format_markdown(&rep)),
@@ -3487,7 +3674,17 @@ async fn main() {
         }
 
         Commands::PqcLatencyProfile { target, samples, rtt, format } => {
-            let rep = PqcLatencyProfiler::profile_endpoint(&target, samples, rtt);
+            let rep = if let Some(explicit_rtt) = rtt {
+                PqcLatencyProfiler::profile_endpoint(&target, samples, Some(explicit_rtt))
+            } else {
+                match PqcLatencyProfiler::profile_endpoint_live(&target, samples).await {
+                    Ok(live) => live,
+                    Err(e) => {
+                        eprintln!("FAIL: Live PQC latency probe failed for '{}': {} (pass --rtt <ms> for analytical model)", target, e);
+                        process::exit(1);
+                    }
+                }
+            };
             match format.to_lowercase().as_str() {
                 "json" => println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default()),
                 _ => println!("{}", PqcLatencyProfiler::format_markdown(&rep)),
@@ -3528,12 +3725,72 @@ async fn main() {
             }
         }
 
-        Commands::PqcAcme { domain, algo, directory, challenge, format, output } => {
+        Commands::PqcAcme { domain, algo, directory, challenge, live_directory, real_csr, key_out, format, output } => {
+            if live_directory {
+                match PqcAcmeEnrollmentEngine::probe_acme_directory_live(&directory).await {
+                    Ok(live_rep) => {
+                        let out_str = match format.to_lowercase().as_str() {
+                            "json" => serde_json::to_string_pretty(&live_rep).unwrap_or_default(),
+                            _ => format!(
+                                "Live ACME Directory Probe ({}): HTTP {} | ARI RFC 9773: {} | Replay-Nonce: {} | Profiles: {:?}",
+                                live_rep.directory_url,
+                                live_rep.http_status,
+                                live_rep.ari_rfc9773_supported,
+                                live_rep.replay_nonce_verified,
+                                live_rep.profiles
+                            ),
+                        };
+                        if let Some(out_path) = output {
+                            let saved = write_validated_output(&out_path, out_str.as_bytes(), "ACME live probe");
+                            println!("ACME live probe saved to '{}'.", saved);
+                        } else {
+                            println!("{}", out_str);
+                        }
+                        return;
+                    }
+                    Err(e) => {
+                        eprintln!("FAIL: Live ACME directory probe failed: {}", e);
+                        process::exit(1);
+                    }
+                }
+            }
+            if real_csr {
+                let key_path_opt = key_out.as_deref().map(|kp| {
+                    match pqcanary_core::api::validate_local_path(kp) {
+                        Ok(safe) => std::path::PathBuf::from(safe),
+                        Err(e) => {
+                            eprintln!("FAIL: Invalid --key-out path '{}': {}", kp, e.description);
+                            process::exit(1);
+                        }
+                    }
+                });
+                match PqcAcmeEnrollmentEngine::generate_real_pqc_csr(&domain, &algo, key_path_opt.as_deref()) {
+                    Ok(res) => {
+                        let out_str = match format.to_lowercase().as_str() {
+                            "json" => serde_json::to_string_pretty(&res).unwrap_or_default(),
+                            _ => res.csr_pem.clone(),
+                        };
+                        if let Some(out_path) = output {
+                            let saved = write_validated_output(&out_path, out_str.as_bytes(), "FIPS 204 CSR");
+                            println!("Verified {} CSR saved to '{}'.", res.algorithm, saved);
+                        } else {
+                            println!("{}", out_str);
+                        }
+                        return;
+                    }
+                    Err(e) => {
+                        eprintln!("FAIL: Real FIPS 204 CSR generation failed: {}", e);
+                        process::exit(1);
+                    }
+                }
+            }
+
             let plan = PqcAcmeEnrollmentEngine::plan_enrollment(&domain, &algo, &directory, &challenge);
             let out_str = match format.to_lowercase().as_str() {
                 "json" => serde_json::to_string_pretty(&plan).unwrap_or_default(),
                 "k8s" => plan.generated_k8s_cert_manager_crd.clone(),
                 "vault" => plan.generated_vault_acme_role_hcl.clone(),
+                "csr" => plan.generated_pkcs10_csr_pem.clone(),
                 _ => PqcAcmeEnrollmentEngine::format_markdown(&plan),
             };
             if let Some(out_path) = output {
@@ -3544,13 +3801,41 @@ async fn main() {
             }
         }
 
-        Commands::QrngEntropy { source, sample_file, format } => {
-            let data = read_validated_bytes(&sample_file, "QRNG sample");
-            if data.is_empty() {
-                eprintln!("FAIL: QRNG sample file '{}' is empty.", sample_file);
+        Commands::QrngEntropy { source, sample_file, live_os, device, bytes, format } => {
+            let rep = if let Some(ref fpath) = sample_file {
+                let data = read_validated_bytes(fpath, "QRNG sample");
+                if data.is_empty() {
+                    eprintln!("FAIL: QRNG sample file '{}' is empty.", fpath);
+                    process::exit(1);
+                }
+                QrngEntropyEvaluator::evaluate_sample(&source, &data)
+            } else if live_os || device.is_some() {
+                if !(64..=1_048_576).contains(&bytes) {
+                    eprintln!("FAIL: --bytes must be between 64 and 1,048,576.");
+                    process::exit(1);
+                }
+                let safe_device: Option<String> = match device.as_deref() {
+                    Some(dp) if matches!(dp, "/dev/hwrng" | "/dev/urandom" | "/dev/random") => Some(dp.to_string()),
+                    Some(dp) => match pqcanary_core::api::validate_existing_local_path(dp) {
+                        Ok(p) => Some(p),
+                        Err(e) => {
+                            eprintln!("FAIL: RNG device path rejected: {}", e.description);
+                            process::exit(1);
+                        }
+                    },
+                    None => None,
+                };
+                match QrngEntropyEvaluator::sample_hardware_or_os_entropy(safe_device.as_deref(), bytes) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        eprintln!("FAIL: Live entropy sampling failed: {}", e);
+                        process::exit(1);
+                    }
+                }
+            } else {
+                eprintln!("FAIL: Provide a <sample_file>, --live-os, or --device <path>.");
                 process::exit(1);
-            }
-            let rep = QrngEntropyEvaluator::evaluate_sample(&source, &data);
+            };
             match format.to_lowercase().as_str() {
                 "json" => println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default()),
                 _ => println!("{}", QrngEntropyEvaluator::format_markdown(&rep)),
@@ -3565,12 +3850,286 @@ async fn main() {
             }
         }
 
-        Commands::KmipWire { algo, length, format } => {
+        Commands::KmipWire { algo, length, endpoint, plaintext, format } => {
             let wire = KmipWireProtocol::encode_create_key_pair_request(&algo, length);
-            let rep = KmipWireProtocol::decode_response_frame(&wire);
+            let rep = if let Some(ref ep) = endpoint {
+                match KmipWireProtocol::send_kmip_request(ep, &wire, !plaintext).await {
+                    Ok(r) => r,
+                    Err(e) => {
+                        eprintln!("FAIL: Live KMIP request to '{}' failed: {}", ep, e);
+                        process::exit(1);
+                    }
+                }
+            } else {
+                KmipWireProtocol::decode_response_frame(&wire)
+            };
             match format.to_lowercase().as_str() {
                 "json" => println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default()),
                 _ => println!("{}", KmipWireProtocol::format_markdown(&rep)),
+            }
+        }
+
+        Commands::Dataflow { path, format } => {
+            let safe_path = match pqcanary_core::api::validate_existing_local_path(&path) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("FAIL: Invalid dataflow target '{}': {}", path, e.description);
+                    process::exit(1);
+                }
+            };
+            let target_p = Path::new(&safe_path);
+            let mut files: Vec<(String, String)> = Vec::new();
+            if target_p.is_file() {
+                if let Ok(meta) = fs::metadata(target_p) {
+                    if meta.len() > 2 * 1024 * 1024 {
+                        eprintln!("FAIL: Target file '{}' exceeds the 2 MiB single-file dataflow analysis limit.", safe_path);
+                        process::exit(1);
+                    }
+                }
+                if let Ok(src) = fs::read_to_string(target_p) {
+                    files.push((safe_path.clone(), src));
+                }
+            } else {
+                let walker = pqcanary_core::scanner::walker::MonorepoWalker::new(&safe_path);
+                for fp in walker.collect_files() {
+                    if let Ok(meta) = fs::metadata(&fp) {
+                        if meta.len() > 2 * 1024 * 1024 {
+                            continue;
+                        }
+                    }
+                    if let Ok(src) = fs::read_to_string(&fp) {
+                        files.push((fp.to_string_lossy().to_string(), src));
+                    }
+                }
+            }
+            let report = pqcanary_core::scanner::dataflow_engine::InterproceduralDataflowEngine::analyze_files(&files);
+            match format.to_lowercase().as_str() {
+                "json" => println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default()),
+                "markdown" | "md" => {
+                    println!("# Interprocedural Cryptographic Dataflow Audit\n");
+                    println!("- **Files Analyzed:** {}", report.files_analyzed);
+                    println!("- **Functions Indexed:** {}", report.functions_indexed);
+                    println!("- **Types Indexed:** {} | **Templates Instantiated:** {} | **Points-To Aliases:** {}", report.types_indexed, report.templates_instantiated, report.points_to_aliases_resolved);
+                    println!("- **Call-Graph Edges:** {} (virtual dispatch: {})", report.call_graph_edges, report.virtual_dispatch_edges);
+                    println!("- **Taint Findings:** {}\n", report.findings.len());
+                    for f in &report.findings {
+                        println!("- **[{}]** `{}:{}` (`{}`) — {} ({} hop(s)): `{}`", f.severity, f.sink_file, f.sink_line, f.sink_api, f.taint_label, f.hops, f.provenance_chain.join(" => "));
+                    }
+                }
+                _ => {
+                    println!("PQCanary 8-Language Interprocedural Dataflow Analysis");
+                    println!(
+                        "  Files: {} | Functions: {} | Types: {} | Templates: {} | Aliases: {} | Edges: {} | Findings: {}",
+                        report.files_analyzed,
+                        report.functions_indexed,
+                        report.types_indexed,
+                        report.templates_instantiated,
+                        report.points_to_aliases_resolved,
+                        report.call_graph_edges,
+                        report.findings.len()
+                    );
+                    for f in &report.findings {
+                        println!("  [{}] {}:{} -> {} ({}, {} hop(s))", f.severity, f.sink_file, f.sink_line, f.sink_api, f.taint_label, f.hops);
+                        println!("       Provenance: {}", f.provenance_chain.join(" => "));
+                    }
+                }
+            }
+        }
+
+        Commands::IrScan { path, format } => {
+            let safe_path = match pqcanary_core::api::validate_existing_local_path(&path) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("FAIL: Invalid compiler-IR/bytecode target '{}': {}", path, e.description);
+                    process::exit(1);
+                }
+            };
+            let target_p = Path::new(&safe_path);
+            let mut ll_mods: Vec<(String, String)> = Vec::new();
+            let mut all_findings: Vec<pqcanary_core::scanner::orchestrator::ComprehensiveFinding> = Vec::new();
+            let mut classes_total = 0usize;
+            let mut ir_funcs_total = 0usize;
+
+            let inspect_file = |fp: &Path,
+                                ll_mods: &mut Vec<(String, String)>,
+                                all_findings: &mut Vec<pqcanary_core::scanner::orchestrator::ComprehensiveFinding>,
+                                classes_total: &mut usize| {
+                let ext = fp.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+                if let Ok(meta) = fs::metadata(fp) {
+                    if meta.len() > 50 * 1024 * 1024 {
+                        return;
+                    }
+                }
+                if ext == "ll" {
+                    if let Ok(src) = fs::read_to_string(fp) {
+                        ll_mods.push((fp.to_string_lossy().to_string(), src));
+                    }
+                } else if ext == "class" {
+                    if let Ok(bytes) = fs::read(fp) {
+                        if let Ok(rep) = pqcanary_core::scanner::jvm_bytecode_analyzer::JvmBytecodeAnalyzer::analyze_class_bytes(
+                            &fp.to_string_lossy(),
+                            &bytes,
+                        ) {
+                            *classes_total += rep.classes_analyzed;
+                            all_findings.extend(
+                                pqcanary_core::scanner::jvm_bytecode_analyzer::JvmBytecodeAnalyzer::to_comprehensive_findings(&rep),
+                            );
+                        }
+                    }
+                } else if ext == "jar" || ext == "war" {
+                    if let Ok(bytes) = fs::read(fp) {
+                        if let Ok(rep) = pqcanary_core::scanner::jvm_bytecode_analyzer::JvmBytecodeAnalyzer::analyze_jar_bytes(
+                            &fp.to_string_lossy(),
+                            &bytes,
+                        ) {
+                            *classes_total += rep.classes_analyzed;
+                            all_findings.extend(
+                                pqcanary_core::scanner::jvm_bytecode_analyzer::JvmBytecodeAnalyzer::to_comprehensive_findings(&rep),
+                            );
+                        }
+                    }
+                }
+            };
+
+            if target_p.is_file() {
+                inspect_file(target_p, &mut ll_mods, &mut all_findings, &mut classes_total);
+            } else {
+                let walker = pqcanary_core::scanner::walker::MonorepoWalker::new(&safe_path);
+                for fp in walker.collect_files() {
+                    inspect_file(&fp, &mut ll_mods, &mut all_findings, &mut classes_total);
+                }
+            }
+            if !ll_mods.is_empty() {
+                let ir_rep = pqcanary_core::scanner::llvm_ir_analyzer::LlvmIrAnalyzer::analyze_modules(&ll_mods);
+                ir_funcs_total = ir_rep.functions_analyzed;
+                all_findings.extend(
+                    pqcanary_core::scanner::llvm_ir_analyzer::LlvmIrAnalyzer::to_comprehensive_findings(&ir_rep),
+                );
+            }
+
+            match format.to_lowercase().as_str() {
+                "json" => println!("{}", serde_json::to_string_pretty(&all_findings).unwrap_or_default()),
+                "sarif" => {
+                    let sarif = pqcanary_core::scanner::sarif::SarifGenerator::generate_sarif(&all_findings, Some(&safe_path));
+                    println!("{}", pqcanary_core::scanner::sarif::SarifGenerator::to_json(&sarif));
+                }
+                _ => {
+                    println!("PQCanary Compiler-IR (LLVM SSA) & JVM Bytecode Analysis");
+                    println!(
+                        "  LLVM IR Modules: {} ({} funcs) | JVM Classes: {} | Findings: {}",
+                        ll_mods.len(),
+                        ir_funcs_total,
+                        classes_total,
+                        all_findings.len()
+                    );
+                    for f in &all_findings {
+                        println!("  [{}] {}:{} — {}", f.severity, f.file_path, f.line_number, f.description);
+                    }
+                }
+            }
+        }
+
+        Commands::TelemetryIngest { trace_file, cbom, format } => {
+            let jsonl = read_validated_text(&trace_file, "telemetry trace");
+            let safe_path = pqcanary_core::api::validate_existing_local_path(&trace_file)
+                .unwrap_or_else(|_| trace_file.clone());
+            let report = pqcanary_core::scanner::runtime_telemetry::RuntimeTelemetryEngine::ingest_jsonl(&jsonl);
+            let findings = pqcanary_core::scanner::runtime_telemetry::RuntimeTelemetryEngine::to_comprehensive_findings(&report);
+            let qramm = pqcanary_core::scanner::qramm::QrammEngine::calculate_score(&findings);
+
+            if let Some(cbom_out) = cbom {
+                let doc = CbomGenerator::generate_cbom(&findings, &safe_path);
+                let json_bytes = serde_json::to_string_pretty(&doc).unwrap_or_default();
+                let saved = write_validated_output(&cbom_out, json_bytes.as_bytes(), "Runtime CBOM");
+                eprintln!("pqcanary: Runtime CycloneDX 1.7 CBOM saved to '{}'.", saved);
+            }
+
+            match format.to_lowercase().as_str() {
+                "json" => println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                    "telemetry_report": report,
+                    "qramm": qramm,
+                    "findings_count": findings.len(),
+                })).unwrap_or_default()),
+                _ => {
+                    println!("PQCanary Live Runtime Telemetry Ingestion Report");
+                    println!("  Events Ingested: {} (skipped malformed: {})", report.total_events_ingested, report.malformed_lines_skipped);
+                    println!("  Agents Observed: {} | Processes: {}", report.agents_observed.join(", "), report.processes_observed.join(", "));
+                    println!("  Posture: Safe PQC={} | Hybrid PQC={} | Strong Symmetric={} | Quantum-Vulnerable={} | Broken={} | Enforced={}", report.safe_pqc_count, report.hybrid_pqc_count, report.symmetric_strong_count, report.classical_quantum_vulnerable_count, report.broken_classical_count, report.enforced_overrides_count);
+                    println!("  Runtime PQC Readiness: {:.1}% | QRAMM Score: {:.1}% ({})", report.pqc_readiness_pct, qramm.readiness_score, qramm.posture_level);
+                    for u in &report.usages {
+                        println!("  [{:8}] ({}/{}) {}('{}') x{} -> {:?}", u.severity, u.agent, u.comm, u.api, u.algorithm, u.call_count, u.classification);
+                    }
+                }
+            }
+            if report.total_events_ingested == 0 && report.malformed_lines_skipped > 0 {
+                eprintln!("FAIL: Telemetry trace contained 0 valid JSONL events ({} malformed line(s) skipped).", report.malformed_lines_skipped);
+                process::exit(1);
+            }
+        }
+
+        Commands::MtcVerify { proof_file, consistency, format } => {
+            let safe_path = match pqcanary_core::api::validate_existing_local_path(&proof_file) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("FAIL: Invalid MTC proof file '{}': {}", proof_file, e.description);
+                    process::exit(1);
+                }
+            };
+            let raw = match fs::read_to_string(&safe_path) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("FAIL: Could not read MTC proof file '{}': {}", safe_path, e);
+                    process::exit(1);
+                }
+            };
+            if consistency {
+                let proof: pqcanary_core::scanner::mtc_verifier::MtcConsistencyProof = match serde_json::from_str(&raw) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        eprintln!("FAIL: Invalid MtcConsistencyProof JSON: {}", e);
+                        process::exit(1);
+                    }
+                };
+                match pqcanary_core::scanner::mtc_verifier::MtcVerifier::verify_consistency_proof(&proof) {
+                    Ok(res) => {
+                        if format.eq_ignore_ascii_case("json") {
+                            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                        } else {
+                            println!("MTC Consistency Proof ({} -> {}): {} — {}", res.first_tree_size, res.second_tree_size, if res.verified { "VERIFIED" } else { "FAILED" }, res.details);
+                        }
+                        if !res.verified {
+                            process::exit(1);
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("FAIL: MTC consistency verification error: {}", e);
+                        process::exit(1);
+                    }
+                }
+            } else {
+                let proof: pqcanary_core::scanner::mtc_verifier::MtcInclusionProof = match serde_json::from_str(&raw) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        eprintln!("FAIL: Invalid MtcInclusionProof JSON: {}", e);
+                        process::exit(1);
+                    }
+                };
+                match pqcanary_core::scanner::mtc_verifier::MtcVerifier::verify_inclusion_proof(&proof) {
+                    Ok(res) => {
+                        if format.eq_ignore_ascii_case("json") {
+                            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                        } else {
+                            println!("MTC Inclusion Proof (leaf {}/{}): {} — {}", res.leaf_index, res.tree_size, if res.verified { "VERIFIED" } else { "FAILED" }, res.details);
+                        }
+                        if !res.verified {
+                            process::exit(1);
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("FAIL: MTC inclusion verification error: {}", e);
+                        process::exit(1);
+                    }
+                }
             }
         }
     }
@@ -3582,6 +4141,8 @@ mod tests {
 
     #[test]
     fn cli_subcommand_parsing_and_severity_rank() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
         assert!(Cli::try_parse_from(["pqcanary", "mtu", "ML-DSA-87", "--mtu", "1500"]).is_ok());
         assert!(Cli::try_parse_from(["pqcanary", "mtu", "--algorithm", "ML-DSA-87"]).is_err());
 
@@ -3620,6 +4181,11 @@ mod tests {
         assert!(decode_strict_hex("zzzz").is_err());
 
         assert!(Cli::try_parse_from(["pqcanary", "rules", "--severity", "ALL"]).is_ok());
+        assert!(Cli::try_parse_from(["pqcanary", "dataflow", ".", "--format", "json"]).is_ok());
+        assert!(Cli::try_parse_from(["pqcanary", "telemetry-ingest", "trace.jsonl", "--cbom", "out.json"]).is_ok());
+        assert!(Cli::try_parse_from(["pqcanary", "mtc-verify", "proof.json", "--consistency"]).is_ok());
+        assert!(Cli::try_parse_from(["pqcanary", "acme-enroll", "example.com", "--live-directory"]).is_ok());
+        assert!(Cli::try_parse_from(["pqcanary", "acme-enroll", "example.com", "--real-csr"]).is_ok());
     }
 }
 

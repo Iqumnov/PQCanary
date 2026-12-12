@@ -18,7 +18,8 @@ pub struct MaskingOrder(pub u32);
 impl MaskingOrder {
     pub fn is_protected(&self) -> bool { self.0 >= 1 }
     pub fn required_attack_traces(&self) -> u64 {
-        // Statistical rule: O(n^d) traces needed where n ≈ 4 for 1-bit DPA
+        // Under high-noise masking (Chari et al. / Prouff-Rivain), trace complexity scales as
+        // O((sigma^2)^(d+1)); this baseline uses sigma^2 = 4 for normalized single-bit leakage.
         self.0.checked_add(1)
             .and_then(|exp| 4u64.checked_pow(exp))
             .unwrap_or(u64::MAX)
@@ -176,61 +177,80 @@ pub fn hamming_weight(x: u8) -> u32 { x.count_ones() }
 #[inline(always)]
 pub fn hamming_distance(x: u8, y: u8) -> u32 { (x ^ y).count_ones() }
 
-/// Compute the peak Signal-to-Noise Ratio (SNR) across power trace sample columns (Mangard et al., ANOVA):
-///     SNR = max_t ( Var_model(E[T_t | HW]) / E_model(Var[T_t | HW]) )
-/// Evaluates signal-to-noise ratio at every time index t so transient single-cycle S-Box/NTT spikes
-/// are preserved rather than diluted by averaging entire traces into a single scalar.
+/// Compute the peak unbiased ANOVA Signal-to-Noise Ratio (SNR) across power trace columns (Mangard et al.):
+///     SNR = max_t ( Var_signal(E[T_t | HW]) / MSE_within )
+/// Evaluates both the non-linear AES S-Box leakage model `HW(AES_SBOX[pt ^ key_byte])` and the linear
+/// AddRoundKey model `HW(pt ^ key_byte)`, discarding singleton groups (`n_g < 2`) and subtracting finite-sample
+/// ANOVA upward bias `(G - 1) * MSE / N` so white noise does not falsely trigger leakage.
 pub fn compute_snr(traces: &[Vec<f64>], plaintexts: &[u8], key_byte: u8) -> f64 {
     if traces.is_empty() || plaintexts.is_empty() { return 0.0; }
 
     let pair_count = traces.len().min(plaintexts.len());
-    let hw_groups: Vec<u32> = plaintexts[..pair_count].iter().map(|&pt| {
-        hamming_weight(pt ^ key_byte)
-    }).collect();
     let max_len = traces[..pair_count].iter().map(|t| t.len()).max().unwrap_or(0);
     if max_len == 0 {
         return 0.0;
     }
 
-    let mut max_snr = 0.0f64;
-    for t_idx in 0..max_len {
-        let mut group_values: HashMap<u32, Vec<f64>> = HashMap::new();
-        let mut total_count = 0usize;
-        let mut total_sum = 0.0f64;
+    let hw_sbox: Vec<u32> = plaintexts[..pair_count]
+        .iter()
+        .map(|&pt| hamming_weight(crate::scanner::fault_injection::AES_SBOX[(pt ^ key_byte) as usize]))
+        .collect();
+    let hw_linear: Vec<u32> = plaintexts[..pair_count]
+        .iter()
+        .map(|&pt| hamming_weight(pt ^ key_byte))
+        .collect();
 
-        for (trace, &hw) in traces[..pair_count].iter().zip(hw_groups.iter()) {
-            if let Some(&val) = trace.get(t_idx) {
-                if val.is_finite() {
-                    group_values.entry(hw).or_default().push(val);
-                    total_sum += val;
-                    total_count += 1;
+    let eval_model = |hw_groups: &[u32]| -> f64 {
+        let mut max_snr = 0.0f64;
+        for t_idx in 0..max_len {
+            let mut group_values: HashMap<u32, Vec<f64>> = HashMap::new();
+            for (trace, &hw) in traces[..pair_count].iter().zip(hw_groups.iter()) {
+                if let Some(&val) = trace.get(t_idx) {
+                    if val.is_finite() {
+                        group_values.entry(hw).or_default().push(val);
+                    }
                 }
             }
-        }
+            // Retain only groups with >= 2 observations to guarantee valid within-group variance estimation
+            group_values.retain(|_, vals| vals.len() >= 2);
+            let num_groups = group_values.len();
+            let total_count: usize = group_values.values().map(|v| v.len()).sum();
+            if num_groups < 2 || total_count <= num_groups {
+                continue;
+            }
 
-        if group_values.len() <= 1 || total_count == 0 {
-            continue;
-        }
+            let total_sum: f64 = group_values.values().flat_map(|v| v.iter()).sum();
+            let grand_mean = total_sum / total_count as f64;
 
-        let grand_mean = total_sum / total_count as f64;
-        let mut signal_var = 0.0f64;
-        let mut noise_var_sum = 0.0f64;
-        for vals in group_values.values() {
-            let ng = vals.len() as f64;
-            let g_mean = vals.iter().sum::<f64>() / ng;
-            signal_var += (ng / total_count as f64) * (g_mean - grand_mean).powi(2);
-            for &v in vals {
-                noise_var_sum += (v - g_mean).powi(2);
+            let mut ss_between = 0.0f64;
+            let mut ss_within = 0.0f64;
+            for vals in group_values.values() {
+                let ng = vals.len() as f64;
+                let g_mean = vals.iter().sum::<f64>() / ng;
+                ss_between += ng * (g_mean - grand_mean).powi(2);
+                for &v in vals {
+                    ss_within += (v - g_mean).powi(2);
+                }
+            }
+
+            let dof_within = (total_count - num_groups) as f64;
+            let mse = ss_within / dof_within;
+            let unbiased_signal_var = ((ss_between - ((num_groups - 1) as f64) * mse) / total_count as f64).max(0.0);
+            let snr = if mse > 1e-12 {
+                unbiased_signal_var / mse
+            } else if unbiased_signal_var > 1e-12 {
+                1_000_000.0
+            } else {
+                0.0
+            };
+            if snr.is_finite() && snr > max_snr {
+                max_snr = snr;
             }
         }
-        let noise_var = noise_var_sum / total_count as f64;
-        let snr = signal_var / noise_var.max(1e-15);
-        if snr.is_finite() && snr > max_snr {
-            max_snr = snr;
-        }
-    }
+        max_snr
+    };
 
-    max_snr
+    eval_model(&hw_sbox).max(eval_model(&hw_linear))
 }
 
 // ============================================================
@@ -361,7 +381,7 @@ impl LeakageResiliencyScanner {
         }
     }
 
-    /// Scan source code for leakage vulnerabilities with local scope masking verification (±12 lines).
+    /// Scan source code for leakage vulnerabilities with tight local masking verification (±3 lines).
     pub fn scan_source(&self, source: &str, file_path: &str) -> Vec<LeakageFinding> {
         let mut findings = Vec::new();
         let lines: Vec<&str> = source.lines().collect();
@@ -374,8 +394,8 @@ impl LeakageResiliencyScanner {
             }
 
             let line_num = idx as u32 + 1;
-            let win_start = idx.saturating_sub(12);
-            let win_end = (idx + 13).min(lines.len());
+            let win_start = idx.saturating_sub(3);
+            let win_end = (idx + 4).min(lines.len());
             let local_window = &lines[win_start..win_end];
             let has_local_strong_prng = local_window.iter().any(|l| STRONG_PRNG_PATTERNS.iter().any(|p| l.contains(p)));
             let has_local_mask = local_window.iter().any(|l| {
@@ -393,7 +413,7 @@ impl LeakageResiliencyScanner {
                         line_number: line_num,
                         severity: LeakageSeverity::Critical,
                         recommendation: format!(
-                            "Apply first-order Boolean or arithmetic masking: compute SBOX[x ^ mask] or blind intermediate polynomials with OsRng / CSPRNG. \
+                            "Apply first-order Boolean or arithmetic masking: use a precomputed masked S-Box table SBOX_masked[x ^ m_in] = SBOX[x] ^ m_out (or an ISW masked GF(2^8) inversion gadget) and blind lattice polynomials with OsRng / CSPRNG. \
                              {}", description
                         ),
                     });

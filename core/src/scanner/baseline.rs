@@ -86,11 +86,18 @@ impl BaselineEngine {
                                 let pl = loc.get("physicalLocation");
                                 let raw_uri = pl.and_then(|p| p.get("artifactLocation")).and_then(|a| a.get("uri")).and_then(|u| u.as_str()).unwrap_or("unknown");
                                 let stripped = raw_uri.strip_prefix("file://").unwrap_or(raw_uri);
-                                // Turn file:///C:/path -> C:/path on Windows while preserving POSIX /home/user paths
-                                let platform_path = if stripped.starts_with('/') && stripped.as_bytes().get(2) == Some(&b':') {
-                                    &stripped[1..]
+                                // Percent-decode URI escapes (%20, %23, %3F, %25) to match raw file paths
+                                let decoded = stripped
+                                    .replace("%20", " ")
+                                    .replace("%23", "#")
+                                    .replace("%3F", "?")
+                                    .replace("%3f", "?")
+                                    .replace("%25", "%");
+                                // Turn /C:/path -> C:/path on Windows while preserving POSIX /home/user paths
+                                let platform_path = if decoded.starts_with('/') && decoded.as_bytes().get(2) == Some(&b':') {
+                                    &decoded[1..]
                                 } else {
-                                    stripped
+                                    decoded.as_str()
                                 };
                                 let normalized_uri = platform_path.replace('\\', "/");
                                 let line_u64 = pl.and_then(|p| p.get("region")).and_then(|r| r.get("startLine")).and_then(|l| l.as_u64()).unwrap_or(1);
@@ -103,6 +110,11 @@ impl BaselineEngine {
                             let fingerprint = props
                                 .and_then(|p| p.get("fingerprint"))
                                 .and_then(|f| f.as_str())
+                                .or_else(|| {
+                                    res.get("partialFingerprints")
+                                        .and_then(|pf| pf.get("primaryLocationLineHash"))
+                                        .and_then(|f| f.as_str())
+                                })
                                 .map(|s| s.to_string())
                                 .or_else(|| {
                                     Some(crate::scanner::patterns::compute_finding_fingerprint(&file_path, rule_id, message))
@@ -186,6 +198,13 @@ impl BaselineEngine {
                 resolved_findings.push(bf.clone());
             }
         }
+        resolved_findings.sort_by(|a, b| {
+            a.file_path
+                .cmp(&b.file_path)
+                .then_with(|| a.line_number.cmp(&b.line_number))
+                .then_with(|| a.rule_id.cmp(&b.rule_id))
+                .then_with(|| a.fingerprint.cmp(&b.fingerprint))
+        });
 
         BaselineComparisonReport {
             total_current: current_findings.len(),

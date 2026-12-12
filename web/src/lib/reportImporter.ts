@@ -155,7 +155,7 @@ export function parseReportFile(content: string, filename?: string): ImportedRep
         };
       }
 
-      // 2B. CycloneDX 1.6 Cryptographic Bill of Materials (CBOM)
+      // 2B. CycloneDX 1.7 / 1.6 Cryptographic Bill of Materials (CBOM)
       if (
         parsed.bomFormat === 'CycloneDX' ||
         (parsed.$schema && parsed.$schema.includes('bom')) ||
@@ -165,7 +165,7 @@ export function parseReportFile(content: string, filename?: string): ImportedRep
         const secGrade = deriveSecurityGrade(findings);
         return {
           format: 'cbom',
-          formatLabel: 'CycloneDX 1.6 CBOM',
+          formatLabel: parsed.specVersion ? `CycloneDX ${parsed.specVersion} CBOM` : 'CycloneDX 1.7 CBOM',
           target: parsed.metadata?.component?.name || filename || 'CBOM Manifest',
           timestamp: parsed.metadata?.timestamp || new Date().toUTCString(),
           securityGrade: secGrade,
@@ -194,8 +194,17 @@ export function parseReportFile(content: string, filename?: string): ImportedRep
         };
       }
 
-      // 2D. Raw Findings JSON Array
-      if (Array.isArray(parsed) && parsed.length >= 0) {
+      // 2D. Raw Findings JSON Array (validate elements look like finding objects)
+      if (
+        Array.isArray(parsed) &&
+        parsed.length > 0 &&
+        parsed.every(
+          item =>
+            item &&
+            typeof item === 'object' &&
+            ('vulnerability_class' in item || 'vulnerabilityClass' in item || 'rule_id' in item || 'file_path' in item || 'severity' in item)
+        )
+      ) {
         const findings = parsed.map(normalizeFinding);
         const secGrade = deriveSecurityGrade(findings);
         return {
@@ -233,7 +242,7 @@ export function parseReportFile(content: string, filename?: string): ImportedRep
 }
 
 /**
- * Extracts ComprehensiveFindings from a CycloneDX 1.6 CBOM JSON
+ * Extracts ComprehensiveFindings from a CycloneDX 1.7 / 1.6 CBOM JSON
  */
 function extractFindingsFromCbom(cbom: any): ComprehensiveFinding[] {
   const findings: ComprehensiveFinding[] = [];
@@ -245,21 +254,27 @@ function extractFindingsFromCbom(cbom: any): ComprehensiveFinding[] {
       const name = String(c.name || c.cryptoProperties?.algorithmProperties?.name || 'Cryptographic Asset');
       const nameUpper = name.toUpperCase();
       const qRef = String(c.cryptoProperties?.algorithmProperties?.quantumRefinement || '').toLowerCase();
+      const isEcb = nameUpper.includes('ECB');
       const isPqc =
-        qRef === 'post-quantum-safe' ||
-        qRef === 'quantum-safe' ||
-        qRef === 'safe' ||
-        nameUpper.includes('ML-KEM') ||
-        nameUpper.includes('ML-DSA') ||
-        nameUpper.includes('SLH-DSA') ||
-        nameUpper.includes('FN-DSA') ||
-        nameUpper.includes('FALCON') ||
-        nameUpper.includes('KYBER') ||
-        nameUpper.includes('DILITHIUM') ||
-        nameUpper.includes('SPHINCS') ||
-        nameUpper.includes('AES-256') ||
-        nameUpper.includes('CHACHA20') ||
-        c.cryptoProperties?.algorithmProperties?.classicalSecurityLevel >= 256;
+        !isEcb && (
+          qRef === 'post-quantum-safe' ||
+          qRef === 'quantum-safe' ||
+          qRef === 'safe' ||
+          nameUpper.includes('ML-KEM') ||
+          nameUpper.includes('ML-DSA') ||
+          nameUpper.includes('SLH-DSA') ||
+          nameUpper.includes('FN-DSA') ||
+          nameUpper.includes('FALCON') ||
+          nameUpper.includes('KYBER') ||
+          nameUpper.includes('DILITHIUM') ||
+          nameUpper.includes('SPHINCS') ||
+          nameUpper.includes('HQC') ||
+          nameUpper.includes('AES-256-GCM') ||
+          nameUpper.includes('AES-256-CTR') ||
+          nameUpper.includes('AES-256-CBC') ||
+          nameUpper === 'AES-256' ||
+          nameUpper.includes('CHACHA20')
+        );
 
       const severity = isPqc ? 'INFO' : 'HIGH';
       const quantum_risk = isPqc ? 'SAFE' : 'VULNERABLE';
@@ -369,7 +384,8 @@ function parseCsvFindings(csvText: string): ComprehensiveFinding[] {
 
   const headers = records[0];
   const severityIdx = headers.findIndex(h => /severity/i.test(h));
-  const classIdx = headers.findIndex(h => /vulnerability|class|category|name/i.test(h));
+  const primaryClassIdx = headers.findIndex(h => /vulnerability|component|class/i.test(h));
+  const classIdx = primaryClassIdx >= 0 ? primaryClassIdx : headers.findIndex(h => /name|category/i.test(h));
   const descIdx = headers.findIndex(h => /description/i.test(h));
   const ruleIdx = headers.findIndex(h => /rule/i.test(h));
   const riskIdx = headers.findIndex(h => /quantum/i.test(h));
@@ -430,6 +446,10 @@ function normalizeFinding(f: any): ComprehensiveFinding {
     pattern_name: f.pattern_name || f.patternName,
     nist_status: f.nist_status || f.nistStatus,
     quantum_risk: f.quantum_risk || f.quantumRisk,
+    confidence: f.confidence,
+    snippet: f.snippet,
+    column_number: f.column_number !== undefined ? Number(f.column_number) : undefined,
+    fingerprint: f.fingerprint,
   };
 }
 

@@ -60,6 +60,7 @@ import {
   type MeshNodeInfo,
   type MeshEventInfo,
   isBinaryFileName,
+  ensureWasmScannerLoaded,
   diffCbom,
   analyzePqcMtu,
   auditCryptoAgilityClient,
@@ -72,11 +73,12 @@ import {
   generateEbpfProbeClient,
   generateRuntimeShimClient,
   generateAutonomousPrClient,
-  simulateQuantumDowngradeClient,
+  probeDowngradeLive,
+  profilePqcLatencyLive,
+  verifyConstantTimeLive,
   verifyAcvpKatVectorsClient,
   validateCompositeCertClient,
   exportOtelCryptographyClient,
-  verifyConstantTimeExecutionClient,
   attestCbomProvenanceClient,
   auditHbsStateClient,
   auditVpnConfigClient,
@@ -86,7 +88,6 @@ import {
   patchBinaryImportsClient,
   interrogatePkcs11Client,
   planCbomDatalakeClient,
-  profilePqcHandshakeClient,
   validateBinaryTranslationClient,
   auditDynamicSymbolsClient,
   planPqcAcmeEnrollmentClient,
@@ -1204,7 +1205,7 @@ export default function Home() {
   const [z3TimeoutSec, setZ3TimeoutSec] = createSignal(10);
   const [thermoTempKelvin, setThermoTempKelvin] = createSignal(300);
 
-  // Rules Catalog State Signals (Pre-loaded with 193+ built-in NIST & classical cryptographic rules)
+  // Rules Catalog State Signals (Pre-loaded with 199 built-in NIST & classical cryptographic rules)
   const [rulesList, setRulesList] = createSignal<RuleDefinition[]>(BUILTIN_RULES);
   const [isLoadingRules, setIsLoadingRules] = createSignal(false);
   const [rulesSearchQuery, setRulesSearchQuery] = createSignal("");
@@ -1338,7 +1339,7 @@ export default function Home() {
         isSidebarOpen: isSidebarOpen(),
         activeSidebarTab: activeSidebarTab(),
         apiUrl: apiUrl(),
-        apiToken: apiToken(),
+        // SECURITY: Do not persist bearer apiToken into localStorage (memory-only per session)
         minSeverity: minSeverity(),
         exportFormat: exportFormat(),
         z3TimeoutSec: z3TimeoutSec(),
@@ -1595,7 +1596,11 @@ export default function Home() {
           if (saved.isSidebarOpen !== undefined) setIsSidebarOpen(saved.isSidebarOpen);
           if (saved.activeSidebarTab !== undefined) setActiveSidebarTab(saved.activeSidebarTab);
           if (saved.apiUrl !== undefined) setApiUrl(saved.apiUrl);
-          if (saved.apiToken !== undefined) setApiToken(saved.apiToken);
+          // SECURITY: Purge any legacy apiToken persisted by older builds (never hydrate bearer tokens from localStorage)
+          if (saved.apiToken !== undefined) {
+            delete saved.apiToken;
+            try { localStorage.setItem(STORAGE_KEY, JSON.stringify(saved)); } catch { /* ignore */ }
+          }
           if (saved.minSeverity !== undefined) setMinSeverity(saved.minSeverity);
           if (saved.exportFormat !== undefined) setExportFormat(saved.exportFormat);
           if (saved.z3TimeoutSec !== undefined) setZ3TimeoutSec(saved.z3TimeoutSec);
@@ -2237,7 +2242,7 @@ export default function Home() {
           color: "#10b981",
           status: `PASS: 0 Quantum Security Deficits Found${targetSuffix}`,
           recommendations: [
-            `${targetDescriptor} audited against 193 post-quantum security rules. Zero classical cryptographic deficits detected.`,
+            `${targetDescriptor} audited against ${BUILTIN_RULES.length} post-quantum security rules. Zero classical cryptographic deficits detected.`,
             "Conforms to NIST FIPS 203 (ML-KEM) and FIPS 204 (ML-DSA) post-quantum cryptographic standards."
           ]
         };
@@ -2396,11 +2401,34 @@ export default function Home() {
       minSeverity: minSeverity(),
       ignoredRules: ignoredRulesInput(),
       apiUrl: apiUrl(),
+      hasToken: Boolean(apiToken()),
+      strictNistMode: strictNistMode(),
+      enableAst: enableAst(),
+      enableEntropy: enableEntropy(),
+      enableConcolic: enableConcolic(),
+      enableCognitive: enableCognitive(),
+      enableCyclomatic: enableCyclomatic(),
+      enableThermo: enableThermo(),
+      enableClassification: enableClassification(),
+      enableHottProof: enableHottProof(),
+      enableDpa: enableDpa(),
+      enableSandbox: enableSandbox(),
+      enableFfiTaint: enableFfiTaint(),
+      enableRelativistic: enableRelativistic(),
+      enablePulsarClock: enablePulsarClock(),
+      enableBioBrick: enableBioBrick(),
+      enableQasmGrover: enableQasmGrover(),
+      enableCbom: enableCbom(),
+      enablePatchGen: enablePatchGen(),
+      enablePrGuardrail: enablePrGuardrail(),
       qpuNumQubits: qpuNumQubits(),
       qpuTargetBitstring: qpuTargetBitstring(),
       thermoTempKelvin: thermoTempKelvin(),
       z3TimeoutSec: z3TimeoutSec()
     });
+
+    // Ensure WebAssembly engine is initialized once before running any client-side engines
+    const wasm = await ensureWasmScannerLoaded();
 
     // If input and solver configuration are unchanged from previous successful audit, do NOT refresh or clear screen
     if (hasAudited() && target === lastAuditedTarget() && currentConfigSignature === lastAuditConfigSignature) {
@@ -2600,10 +2628,19 @@ export default function Home() {
       finishAudit();
       return;
     }
-    // Branch B: Code Snippet Mode
+    // Branch B: Code Snippet Mode (uses compiled Rust WASM engine when available, with JS fallback)
     else if (inputKind === "Source Code Snippet") {
       clearAllEngineReports();
-      const snippetFindings = scanFilesClientSide([{ path: "snippet.js", content: target }]);
+      let snippetFindings: ComprehensiveFinding[];
+      if (wasm?.scan_source) {
+        try {
+          snippetFindings = JSON.parse(wasm.scan_source(target, "snippet.js"));
+        } catch {
+          snippetFindings = scanFilesClientSide([{ path: "snippet.js", content: target }]);
+        }
+      } else {
+        snippetFindings = scanFilesClientSide([{ path: "snippet.js", content: target }]);
+      }
       const filteredSnippetFindings = filterBySeverityAndIgnore(snippetFindings);
       setScanResults(filteredSnippetFindings);
       fetchedFindings = filteredSnippetFindings;
@@ -2643,7 +2680,7 @@ export default function Home() {
             .then((res) => {
               setCbomJson(res);
               setCbomAttestEnvelope(
-                attestCbomProvenanceClient(res, "snippet.js", "matvei@iqumnov.com")
+                attestCbomProvenanceClient(res, "snippet.js", "pqcanary-local-signer")
               );
             })
             .catch(() => { })
@@ -2865,7 +2902,16 @@ export default function Home() {
       } else if (isNetworkTarget) {
         tasks.push(
           probeTls(target)
-            .then((res) => setTlsProbeResult(res))
+            .then((res) => {
+              setTlsProbeResult(res);
+            })
+            .catch(() => { })
+        );
+        tasks.push(
+          profilePqcLatencyLive(target, 5)
+            .then((lat) => {
+              if (lat) setPqcLatencyReport(lat);
+            })
             .catch(() => { })
         );
       }
@@ -2892,8 +2938,9 @@ export default function Home() {
             .then((res) => {
               setCbomJson(res);
               setCbomAttestEnvelope(
-                attestCbomProvenanceClient(res, target.slice(0, 30) || "production-cbom", "matvei@iqumnov.com")
+                attestCbomProvenanceClient(res, target.slice(0, 30) || "production-cbom", "pqcanary-local-signer")
               );
+              setCbomDatalakePlan(planCbomDatalakeClient(target.slice(0, 40) || "enterprise-repo", res));
             })
             .catch(() => { })
         );
@@ -2978,11 +3025,13 @@ export default function Home() {
         .catch(() => { })
     );
 
-    tasks.push(
-      Promise.resolve(auditCryptoAgilityClient(target))
-        .then((res) => setAgilityResult(res))
-        .catch(() => { })
-    );
+    if (!/^https?:\/\//i.test(target)) {
+      tasks.push(
+        Promise.resolve(auditCryptoAgilityClient(target))
+          .then((res) => setAgilityResult(res))
+          .catch(() => { })
+      );
+    }
 
     tasks.push(
       analyzePqcMtu(mtuAlgorithm(), mtuPacketSize())
@@ -2996,23 +3045,33 @@ export default function Home() {
         .catch(() => { })
     );
 
-    tasks.push(
-      Promise.resolve(generateReencryptPlaybookClient(reencryptProvider(), reencryptKeyArn()))
-        .then((res) => setReencryptPlaybook(res))
-        .catch(() => { })
-    );
+    const hasKmsContext = /\b(kms|arn:aws|vault|key_vault|cloudkms|envelope)\b/i.test(target)
+      || actionableFilteredFindings.some(f => /kms|vault|envelope/i.test(`${f.vulnerability_class} ${f.description}`));
+    if (hasKmsContext) {
+      tasks.push(
+        Promise.resolve(generateReencryptPlaybookClient(reencryptProvider(), reencryptKeyArn()))
+          .then((res) => setReencryptPlaybook(res))
+          .catch(() => { })
+      );
+      tasks.push(
+        Promise.resolve(processKmipWireFrameClient("ML-KEM-768", 768))
+          .then((res) => setKmipWireResult(res))
+          .catch(() => { })
+      );
+    }
 
-    tasks.push(
-      Promise.resolve(generateK8sMeshRemediationClient(k8sPlatform(), "pqc-hybrid-tls-enforce", "istio-system", "X25519MLKEM768"))
-        .then((res) => setK8sRemediation(res))
-        .catch(() => { })
-    );
+    const isNetOrK8sContext = inputKind === "Web Domain / Endpoint URL"
+      || /\b(kubernetes|istio|envoy|linkerd|cilium|nginx|ingress|k8s)\b/i.test(target);
+    if (isNetOrK8sContext) {
+      tasks.push(
+        Promise.resolve(generateK8sMeshRemediationClient(k8sPlatform(), "pqc-hybrid-tls-enforce", "istio-system", "X25519MLKEM768"))
+          .then((res) => setK8sRemediation(res))
+          .catch(() => { })
+      );
+    }
 
-    tasks.push(
-      Promise.resolve(auditHsmDeviceClient(hsmProviderChoice(), "Production-Root-Token", "7.8.1", 40, false, false))
-        .then((res) => setHsmAuditReport(res))
-        .catch(() => { })
-    );
+    // HSM profile audits require explicit user-provided firmware and PKCS#11 capability parameters (HSM tab);
+    // do not synthesize speculative firmware versions solely from target keywords.
 
     tasks.push(
       Promise.resolve(exportOscalComplianceClient(target.slice(0, 40) || "Production Target", actionableFilteredFindings))
@@ -3020,14 +3079,19 @@ export default function Home() {
         .catch(() => { })
     );
 
-    tasks.push(
-      Promise.resolve(analyzeEbpfHandshakeClient("160303004a020000460303a1b2c3d40011ec00", "10.0.0.15:443", "10.0.0.1:54321"))
-        .then((res) => {
-          setEbpfHandshakeAnalysis(res);
-          setEbpfCProbe(generateEbpfProbeClient());
-        })
-        .catch(() => { })
-    );
+    const cleanHexTarget = target.trim().replace(/\s+/g, "");
+    if (/^(1603)[0-9a-f]{28,}$/i.test(cleanHexTarget)) {
+      tasks.push(
+        Promise.resolve(analyzeEbpfHandshakeClient(cleanHexTarget, "captured-client", "captured-server"))
+          .then((res) => {
+            setEbpfHandshakeAnalysis(res);
+            setEbpfCProbe(generateEbpfProbeClient());
+          })
+          .catch(() => { })
+      );
+    } else if (inputKind === "Web Domain / Endpoint URL" || enableFfiTaint()) {
+      setEbpfCProbe(generateEbpfProbeClient());
+    }
 
     tasks.push(
       Promise.resolve(generateRuntimeShimClient(runtimeShimMode(), "/var/log/pqcanary_runtime.log", "X25519MLKEM768:X25519"))
@@ -3035,34 +3099,42 @@ export default function Home() {
         .catch(() => { })
     );
 
-    if (enablePrGuardrail()) {
+    if (enablePrGuardrail() && actionableFilteredFindings.length > 0) {
       tasks.push(
-        Promise.resolve(generateAutonomousPrClient(target.slice(0, 30) || "production-repo", "main", "c0ffee12", "PQCanaryBot", actionableFilteredFindings))
+        Promise.resolve(generateAutonomousPrClient(target.slice(0, 30) || "production-repo", "main", "HEAD", "PQCanaryBot", actionableFilteredFindings))
           .then((res) => setAutonomousPr(res))
           .catch(() => { })
       );
     }
 
-    tasks.push(
-      Promise.resolve(simulateQuantumDowngradeClient(target.slice(0, 40) || "gateway.internal", true))
-        .then((res) => setDowngradeReport(res))
-        .catch(() => { })
-    );
+    if (inputKind === "Web Domain / Endpoint URL") {
+      tasks.push(
+        probeDowngradeLive(target.slice(0, 80))
+          .then((res) => setDowngradeReport(res))
+          .catch(() => { })
+      );
+      tasks.push(
+        Promise.resolve(planPqcAcmeEnrollmentClient(target.slice(0, 80), "ML-DSA-65", "https://acme-v02.api.letsencrypt.org/directory", "dns-01"))
+          .then((res) => setPqcAcmePlan(res))
+          .catch(() => { })
+      );
+    }
 
-    tasks.push(
-      Promise.resolve(verifyAcvpKatVectorsClient("liboqs-sys / RustCrypto-PQC", "all"))
-        .then((res) => setKatReport(res))
-        .catch(() => { })
-    );
+    if (/\b(ml-?kem|ml-?dsa|slh-?dsa|kyber|dilithium|liboqs|fips.?20[345])\b/i.test(target) || actionableFilteredFindings.length > 0) {
+      tasks.push(
+        Promise.resolve(verifyAcvpKatVectorsClient("PQCanary NIST FIPS 203/204/205 Self-Test", "all"))
+          .then((res) => setKatReport(res))
+          .catch(() => { })
+      );
+    }
 
-    const certInputPem = target.includes("-----BEGIN CERTIFICATE-----")
-      ? target
-      : "No X.509 PEM certificate provided in audit input";
-    tasks.push(
-      Promise.resolve(validateCompositeCertClient(target.slice(0, 40) || "pki.internal.corp", certInputPem))
-        .then((res) => setCompositeCertReport(res))
-        .catch(() => { })
-    );
+    if (target.includes("-----BEGIN CERTIFICATE-----")) {
+      tasks.push(
+        Promise.resolve(validateCompositeCertClient(target.slice(0, 40) || "x509-certificate.pem", target))
+          .then((res) => setCompositeCertReport(res))
+          .catch(() => { })
+      );
+    }
 
     tasks.push(
       Promise.resolve(exportOtelCryptographyClient(actionableFilteredFindings, "pqcanary-scanner-agent", "https://otel-collector.internal:4318/v1/logs"))
@@ -3070,37 +3142,37 @@ export default function Home() {
         .catch(() => { })
     );
 
-    tasks.push(
-      Promise.resolve(verifyConstantTimeExecutionClient("mlkem768_decaps_inner", 10000))
-        .then((res) => setConstantTimeReport(res))
-        .catch(() => { })
-    );
-
-    if (!enableCbom() || (inputKind !== "Local Filesystem Path" && inputKind !== "Git Repository (GitHub / GitLab / Bitbucket)" && inputKind !== "Web Domain / Endpoint URL")) {
+    if (enableDpa() && (actionableFilteredFindings.length > 0 || /\b(crypto|kem|dsa|rsa|ecdsa|aes|cipher)\b/i.test(target))) {
       tasks.push(
-        Promise.resolve(attestCbomProvenanceClient(cbomJson() || "{\"bomFormat\":\"CycloneDX\",\"specVersion\":\"1.6\",\"components\":[]}", target.slice(0, 30) || "production-cbom", "matvei@iqumnov.com"))
-          .then((res) => setCbomAttestEnvelope(res))
+        verifyConstantTimeLive("PQCanary FIPS 203/204 Constant-Time Audit", 500)
+          .then((res) => setConstantTimeReport(res))
           .catch(() => { })
       );
     }
 
-    tasks.push(
-      Promise.resolve(auditHbsStateClient(target.slice(0, 40) || "hbs-state.json", target))
-        .then((res) => setHbsReport(res))
-        .catch(() => { })
-    );
+    if (/\b(LMS|XMSS|HSS|hbs|xmssmt)\b/i.test(target)) {
+      tasks.push(
+        Promise.resolve(auditHbsStateClient(target.slice(0, 40) || "hbs-state.json", target))
+          .then((res) => setHbsReport(res))
+          .catch(() => { })
+      );
+    }
 
-    tasks.push(
-      Promise.resolve(auditVpnConfigClient(target.slice(0, 40) || "wg0.conf", target))
-        .then((res) => setVpnReport(res))
-        .catch(() => { })
-    );
+    if (/(\[Interface\]|wg\d+|ipsec|wireguard|ikev2|openvpn)/i.test(target)) {
+      tasks.push(
+        Promise.resolve(auditVpnConfigClient(target.slice(0, 40) || "wg0.conf", target))
+          .then((res) => setVpnReport(res))
+          .catch(() => { })
+      );
+    }
 
-    tasks.push(
-      Promise.resolve(auditDbEnvelopeClient(target.slice(0, 40) || "UserEntity.java", target))
-        .then((res) => setDbEnvelopePlan(res))
-        .catch(() => { })
-    );
+    if (/(@Entity|@Column|CREATE\s+TABLE|EnvelopeKey)/i.test(target)) {
+      tasks.push(
+        Promise.resolve(auditDbEnvelopeClient(target.slice(0, 40) || "schema.sql", target))
+          .then((res) => setDbEnvelopePlan(res))
+          .catch(() => { })
+      );
+    }
 
     tasks.push(
       Promise.resolve(evaluateWatchDeltaClient(target.slice(0, 40) || "workspace", actionableFilteredFindings))
@@ -3108,46 +3180,23 @@ export default function Home() {
         .catch(() => { })
     );
 
-    tasks.push(
-      Promise.resolve(auditKerberosPkinitClient(target.slice(0, 40) || "krb5.conf", target))
-        .then((res) => setKerberosReport(res))
-        .catch(() => { })
-    );
+    if (/(\[libdefaults\]|pkinit_|enctypes|krb5)/i.test(target)) {
+      tasks.push(
+        Promise.resolve(auditKerberosPkinitClient(target.slice(0, 40) || "krb5.conf", target))
+          .then((res) => setKerberosReport(res))
+          .catch(() => { })
+      );
+    }
 
-    tasks.push(
-      Promise.resolve(patchBinaryImportsClient(target.slice(0, 40) || "legacy_app.exe", "", "RSA_generate_key_ex", "PQ_MLKEM768_keygen"))
-        .then((res) => {
-          setBinaryPatchReport(res.result);
-          setPatchedBinaryHex(res.patched_binary_hex);
-        })
-        .catch(() => { })
-    );
+    if (/\b(CKM_|PKCS#?11|C_GetMechanismList|libCryptoki|libsofthsm)\b/i.test(target)) {
+      tasks.push(
+        Promise.resolve(interrogatePkcs11Client(target.slice(0, 40), target))
+          .then((res) => setPkcs11Report(res))
+          .catch(() => { })
+      );
+    }
 
-    tasks.push(
-      Promise.resolve(interrogatePkcs11Client(target.slice(0, 40) || "/usr/lib/libCryptoki2_64.so", target))
-        .then((res) => setPkcs11Report(res))
-        .catch(() => { })
-    );
-
-    tasks.push(
-      Promise.resolve(planCbomDatalakeClient("enterprise-repo", cbomJson() || target))
-        .then((res) => setCbomDatalakePlan(res))
-        .catch(() => { })
-    );
-
-    tasks.push(
-      Promise.resolve(profilePqcHandshakeClient(target.slice(0, 40) || "api.enterprise.internal:443", 10, 24.5))
-        .then((res) => setPqcLatencyReport(res))
-        .catch(() => { })
-    );
-
-    tasks.push(
-      Promise.resolve(validateBinaryTranslationClient("legacy_app.exe", "4d5a90000300000004000000ffff0000", "pqc_app.exe", "4d5a90000300000004000000ffff0000"))
-        .then((res) => setTranslationReport(res))
-        .catch(() => { })
-    );
-
-    if (enableFfiTaint()) {
+    if (enableFfiTaint() && /\b(dlopen|dlsym|EVP_PKEY|RSA_generate_key|PKCS11|C_GetMechanismList)\b/.test(target)) {
       tasks.push(
         Promise.resolve(auditDynamicSymbolsClient(target.slice(0, 40) || "service.c", target))
           .then((res) => setDynamicSymbolsReport(res))
@@ -3155,29 +3204,13 @@ export default function Home() {
       );
     }
 
-    tasks.push(
-      Promise.resolve(planPqcAcmeEnrollmentClient(target.slice(0, 40) || "api.enterprise.internal", "ML-DSA-65", "https://acme-v02.api.pqc-ca.internal/directory", "dns-01"))
-        .then((res) => setPqcAcmePlan(res))
-        .catch(() => { })
-    );
-
-    tasks.push(
-      Promise.resolve(evaluateQrngEntropyClient("Quantis-USB-QRNG", "4a5b6c7d8e9fa0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5"))
-        .then((res) => setQrngEntropyReport(res))
-        .catch(() => { })
-    );
-
-    tasks.push(
-      Promise.resolve(attestCmvpFirmwareClient(target.slice(0, 40) || "SafeNet Luna", "7.8.4"))
-        .then((res) => setCmvpFirmwareReport(res))
-        .catch(() => { })
-    );
-
-    tasks.push(
-      Promise.resolve(processKmipWireFrameClient("ML-KEM-768", 768))
-        .then((res) => setKmipWireResult(res))
-        .catch(() => { })
-    );
+    if (/\b(luna|nshield|cloudhsm|aws kms|yubihsm|yubikey|openssl fips|4962|5450|4745|4884|5302|5605|4985|4282)\b/i.test(target)) {
+      tasks.push(
+        Promise.resolve(attestCmvpFirmwareClient(target.slice(0, 40), ""))
+          .then((res) => setCmvpFirmwareReport(res))
+          .catch(() => { })
+      );
+    }
 
     await Promise.allSettled(tasks);
     setLastAuditedTarget(target);
@@ -3353,12 +3386,34 @@ export default function Home() {
         binary += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, Math.min(i + chunkSize, len))));
       }
       const base64 = btoa(binary);
+      await ensureWasmScannerLoaded();
       const rep = await scanBinaryFile(file.name, (file as any).path || file.name, base64);
       clearAllEngineReports();
       setBinaryReport(rep);
       setHasAudited(true);
       setDetectedTypeLabel(`Compiled Binary (${rep.format})`);
       setScanResults(rep.findings || []);
+
+      // Run real binary inspection analyzers on the uploaded bytes (capped at 2 MiB for hex marshaling)
+      const hexLimit = Math.min(bytes.length, 2 * 1024 * 1024);
+      const hexParts: string[] = new Array(hexLimit);
+      for (let i = 0; i < hexLimit; i++) {
+        hexParts[i] = bytes[i].toString(16).padStart(2, "0");
+      }
+      const realBinaryHex = hexParts.join("");
+      if (bytes.length >= 16) {
+        setQrngEntropyReport(evaluateQrngEntropyClient(file.name, realBinaryHex.slice(0, 131072)));
+      }
+      if (/\.(exe|dll|so|dylib)$/i.test(file.name) && hexLimit > 0) {
+        const patchOut = patchBinaryImportsClient(file.name, realBinaryHex, "RSA_generate_key_ex", "PQ_MLKEM768_keygen");
+        setBinaryPatchReport(patchOut.result);
+        setPatchedBinaryHex(patchOut.patched_binary_hex);
+        if (patchOut.result.is_successful && patchOut.patched_binary_hex) {
+          setTranslationReport(
+            validateBinaryTranslationClient(file.name, realBinaryHex, `pqc_${file.name}`, patchOut.patched_binary_hex)
+          );
+        }
+      }
 
       let binGrade = "F";
       let binColor = "#ef4444";
@@ -3881,7 +3936,7 @@ export default function Home() {
         content = "{}";
       }
     }
-    triggerFileDownload(content, "CycloneDX_CBOM_1.6.json", "application/json;charset=utf-8");
+    triggerFileDownload(content, "CycloneDX_CBOM_1.7.json", "application/json;charset=utf-8");
   };
 
   const downloadCbomExport = async () => {
@@ -4076,7 +4131,7 @@ export default function Home() {
     >
       {/* Comprehensive SEO Meta Tags */}
       <Title>PQCanary | Enterprise Post-Quantum Cryptographic Security Platform</Title>
-      <Meta name="description" content="Universal enterprise post-quantum cryptographic security scanner, NIST FIPS 203/204 audit engine, Z3 concolic solver, Landauer thermodynamic analyzer, and CycloneDX 1.6 CBOM generator." />
+      <Meta name="description" content="Universal enterprise post-quantum cryptographic security scanner, NIST FIPS 203/204/205 audit engine, Z3 concolic solver, and CycloneDX 1.7 CBOM generator." />
       <Meta name="keywords" content="post-quantum cryptography, PQC, quantum security, NIST FIPS 203, ML-KEM, ML-DSA, CBOM, CycloneDX, cryptographic bill of materials, AST scanner, quantum safe, cybersecurity, Z3 concolic" />
       <Meta name="author" content="Matvei Igumnov" />
       <Meta name="robots" content="index, follow" />
@@ -4092,7 +4147,7 @@ export default function Home() {
       <Meta property="og:type" content="website" />
       <Meta property="og:site_name" content="PQCanary" />
       <Meta property="og:title" content="PQCanary | Enterprise Post-Quantum Cryptographic Security & Audit Platform" />
-      <Meta property="og:description" content="Automated discovery, concolic SMT verification, and CycloneDX 1.6 CBOM generation. Defend your codebase against Harvest Now, Decrypt Later quantum threats." />
+      <Meta property="og:description" content="Automated discovery, concolic SMT verification, and CycloneDX 1.7 CBOM generation. Defend your codebase against Harvest Now, Decrypt Later quantum threats." />
       <Meta property="og:url" content="https://pqcanary.iqumnov.com/" />
       <Meta property="og:image" content="https://pqcanary.iqumnov.com/og-banner.png" />
       <Meta property="og:image:secure_url" content="https://pqcanary.iqumnov.com/og-banner.png" />
@@ -4107,7 +4162,7 @@ export default function Home() {
       <Meta name="twitter:site" content="@PQCanary" />
       <Meta name="twitter:creator" content="@Iqumnov" />
       <Meta name="twitter:title" content="PQCanary | Enterprise Post-Quantum Cryptographic Security & Audit Platform" />
-      <Meta name="twitter:description" content="Automated discovery, concolic SMT verification, and CycloneDX 1.6 CBOM generation. Defend your codebase against Harvest Now, Decrypt Later quantum threats." />
+      <Meta name="twitter:description" content="Automated discovery, concolic SMT verification, and CycloneDX 1.7 CBOM generation. Defend your codebase against Harvest Now, Decrypt Later quantum threats." />
       <Meta name="twitter:image" content="https://pqcanary.iqumnov.com/og-banner.png" />
       <Meta name="twitter:image:alt" content="PQCanary Enterprise Post-Quantum Cryptographic Security Platform" />
 
@@ -4119,7 +4174,7 @@ export default function Home() {
           "name": "PQCanary",
           "applicationCategory": "SecurityApplication",
           "operatingSystem": "Cross-platform (Linux, Windows, macOS, Web, Kubernetes)",
-          "description": "Enterprise Post-Quantum Cryptographic Scanner, Concolic SMT Execution Engine, and CycloneDX 1.6 CBOM Generator adhering to NIST FIPS 203, 204, and 205.",
+          "description": "Enterprise Post-Quantum Cryptographic Scanner, Concolic SMT Execution Engine, and CycloneDX 1.7 CBOM Generator adhering to NIST FIPS 203, 204, and 205.",
           "offers": {
             "@type": "Offer",
             "price": "0",
@@ -5970,7 +6025,7 @@ export default function Home() {
                   {/* CBOM Document Output */}
                   <Show when={cbomJson()}>
                     <div>
-                      <h2 style={{ "font-size": "0.9rem", "margin-bottom": "0.5rem", "font-weight": "500", color: "#0d9488", "font-family": "'Space Grotesk', sans-serif" }}>OWASP CycloneDX 1.6 CBOM</h2>
+                      <h2 style={{ "font-size": "0.9rem", "margin-bottom": "0.5rem", "font-weight": "500", color: "#0d9488", "font-family": "'Space Grotesk', sans-serif" }}>OWASP CycloneDX 1.7 CBOM</h2>
                       <pre style={{ ...themeCloudyGlassStyle(), padding: "1.1rem 1.2rem", "font-family": "monospace", color: isDarkMode() ? "#2dd4bf" : "#0f766e", "white-space": "pre-wrap", "word-break": "break-all", "font-size": "0.78rem", "max-height": "280px", "overflow-y": "auto", "font-weight": "300" }}>
                         {cbomJson()}
                       </pre>
@@ -6165,7 +6220,53 @@ export default function Home() {
                                   {tlsProbeResult()!.cipher_suite}
                                 </div>
                               </div>
+                              <Show when={tlsProbeResult()!.certificate_trust_verified !== undefined && tlsProbeResult()!.certificate_trust_verified !== null}>
+                                <div style={{ ...themeSidebarCardStyle(), padding: "0.45rem 0.65rem", "border-radius": "8px" }}>
+                                  <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>WebPKI Trust Chain</div>
+                                  <div style={{ "font-size": "0.78rem", "font-weight": "500", color: tlsProbeResult()!.certificate_trust_verified ? "#10b981" : "#ef4444", "margin-top": "0.15rem" }}>
+                                    {tlsProbeResult()!.certificate_trust_verified ? "VERIFIED" : "UNTRUSTED / FAILED"}
+                                  </div>
+                                </div>
+                              </Show>
+                              <Show when={tlsProbeResult()!.trust_anchors_offered}>
+                                <div style={{ ...themeSidebarCardStyle(), padding: "0.45rem 0.65rem", "border-radius": "8px" }}>
+                                  <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>TLS Trust Anchors (0xCA34)</div>
+                                  <div style={{ "font-size": "0.78rem", "font-weight": "500", color: "#38bdf8", "margin-top": "0.15rem" }}>
+                                    OFFERED (MTC Ready)
+                                  </div>
+                                </div>
+                              </Show>
                             </div>
+                            <Show when={(tlsProbeResult()!.certificate_chain?.length || 0) > 0}>
+                              <div style={{ ...themeSidebarCardStyle(), padding: "0.55rem 0.75rem", "border-radius": "8px", "margin-top": "0.5rem" }}>
+                                <div style={{ "font-size": "0.68rem", color: themeSubTextColor(), "margin-bottom": "0.35rem" }}>
+                                  Presented X.509 Certificate Chain ({tlsProbeResult()!.certificate_chain!.length}):
+                                </div>
+                                <div style={{ display: "flex", "flex-direction": "column", gap: "0.3rem" }}>
+                                  <For each={tlsProbeResult()!.certificate_chain}>
+                                    {(cert) => (
+                                      <div style={{ "font-size": "0.72rem", display: "flex", "flex-wrap": "wrap", "align-items": "center", "justify-content": "space-between", gap: "0.4rem", padding: "0.3rem 0.45rem", "border-radius": "6px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.03)" }}>
+                                        <span style={{ color: themeTextColor(), "font-family": "monospace" }}>
+                                          #{cert.position} {cert.subject}
+                                        </span>
+                                        <span style={{ display: "flex", "align-items": "center", gap: "0.35rem", "font-size": "0.68rem", color: themeSubTextColor() }}>
+                                          <span>{cert.public_key_algorithm} ({cert.key_size_bits}-bit) / {cert.signature_algorithm}</span>
+                                          <Show when={cert.is_expired}>
+                                            <span style={{ color: "#ef4444", "font-weight": "600" }}>EXPIRED</span>
+                                          </Show>
+                                          <Show when={cert.is_weak_signature}>
+                                            <span style={{ color: "#ef4444", "font-weight": "600" }}>WEAK SIG</span>
+                                          </Show>
+                                          <span style={{ color: cert.is_quantum_safe ? "#10b981" : "#f59e0b", "font-weight": "600" }}>
+                                            {cert.is_quantum_safe ? "PQC AUTH" : "CLASSICAL AUTH"}
+                                          </span>
+                                        </span>
+                                      </div>
+                                    )}
+                                  </For>
+                                </div>
+                              </div>
+                            </Show>
                           </div>
                         </Show>
                         <Show when={sshProbeResult()}>
@@ -6224,7 +6325,7 @@ export default function Home() {
                             Target State Amplification: <strong style={{ color: "#c084fc", "font-family": "monospace" }}>{qpuSimReport()!.dominant_state}</strong>
                           </span>
                           <span style={{ "font-size": "0.78rem", "font-weight": "600", color: "#10b981" }}>
-                            P(Target) = {Math.round((qpuSimReport()!.probabilities[qpuSimReport()!.dominant_state.replace(/[^01]/g, "")] ?? 0.95) * 1000) / 10}%
+                            P(Target) = {Math.round((qpuSimReport()!.probabilities[qpuSimReport()!.dominant_state.replace(/[^01]/g, "")] ?? 0) * 1000) / 10}%
                           </span>
                         </div>
                         <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fill, minmax(85px, 1fr))", gap: "0.45rem" }}>
@@ -7324,7 +7425,7 @@ export default function Home() {
                   else if (alg === "RSA-2048") { pkBytes = 256; ctBytes = 256; }
                   else if (alg === "X25519") { pkBytes = 32; ctBytes = 32; }
 
-                  const matchesLive = liveMtu && liveMtu.mtu_bytes === mtu;
+                  const matchesLive = liveMtu && liveMtu.mtu_bytes === mtu && liveMtu.algorithm === alg;
                   const mss = matchesLive ? liveMtu.max_segment_size_bytes : Math.max(64, mtu - 40);
                   const totalWire = matchesLive ? liveMtu.full_handshake_payload_bytes : (pkBytes + ctBytes + 1200);
                   const packetCount = matchesLive ? liveMtu.packets_required : Math.max(1, Math.ceil(totalWire / mss));
@@ -7526,7 +7627,7 @@ export default function Home() {
                 </section>
               </Show>
 
-              {/* Engine 4: NIST SP 800-227 Cryptographic Agility Score (CAS) */}
+              {/* Engine 4: NIST CSWP 39 Cryptographic Agility Score (CAS) */}
               <Show when={agilityResult()}>
                 <section style={{
                   ...themeCloudyGlassStyle(),
@@ -7538,7 +7639,7 @@ export default function Home() {
                   <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.25rem", "flex-wrap": "wrap", gap: "1rem" }}>
                     <div>
                       <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        Architectural Decoupling &bull; NIST SP 800-227 Standard
+                        Architectural Decoupling &bull; NIST CSWP 39 Guidance
                       </span>
                       <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
                         Cryptographic Agility Score (CAS)
@@ -7583,7 +7684,7 @@ export default function Home() {
                     border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)"
                   }}>
                     <div style={{ "font-size": "0.78rem", "font-weight": "600", color: themeTextColor(), "margin-bottom": "0.45rem" }}>
-                      NIST SP 800-227 Agility Remediation Guidelines:
+                      NIST CSWP 39 Agility Remediation Guidelines:
                     </div>
                     <div style={{ display: "flex", "flex-direction": "column", gap: "0.35rem" }}>
                       <For each={agilityResult()!.migration_guidance}>
@@ -7877,7 +7978,7 @@ export default function Home() {
                         Physical Cryptographic Boundary
                       </span>
                       <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
-                        Hardware Security Module (HSM) PKCS#11 v3.0 & KMIP Audit
+                        Hardware Security Module (HSM) PKCS#11 v3.2 & KMIP Audit
                       </h2>
                     </div>
 
@@ -7903,11 +8004,17 @@ export default function Home() {
                     <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(200px, 1fr))", gap: "1rem", "margin-bottom": "1.25rem" }}>
                       <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
                         <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Model & Provider</div>
-                        <div style={{ "font-size": "0.95rem", "font-weight": "600", color: themeTextColor() }}>{hsmAuditReport()!.slots[0].manufacturer} ({hsmAuditReport()!.slots[0].model})</div>
+                        <div style={{ "font-size": "0.95rem", "font-weight": "600", color: themeTextColor() }}>
+                          {hsmAuditReport()!.slots[0]
+                            ? `${hsmAuditReport()!.slots[0].manufacturer} (${hsmAuditReport()!.slots[0].model})`
+                            : hsmAuditReport()!.hsm_provider}
+                        </div>
                       </div>
                       <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
                         <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>FIPS Assurance</div>
-                        <div style={{ "font-size": "0.95rem", "font-weight": "600", color: "#38bdf8" }}>{hsmAuditReport()!.slots[0].fips_assurance_level}</div>
+                        <div style={{ "font-size": "0.95rem", "font-weight": "600", color: "#38bdf8" }}>
+                          {hsmAuditReport()!.slots[0]?.fips_assurance_level ?? hsmAuditReport()!.overall_quantum_readiness}
+                        </div>
                       </div>
                       <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
                         <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Hardware Replacement</div>
@@ -8064,7 +8171,7 @@ export default function Home() {
                       <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
                         <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Negotiated Named Group</div>
                         <div style={{ "font-size": "0.95rem", "font-weight": "600", color: ebpfHandshakeAnalysis()!.is_quantum_safe ? "#10b981" : "#f59e0b" }}>
-                          {ebpfHandshakeAnalysis()!.selected_group ? ebpfHandshakeAnalysis()!.selected_group!.name : "X25519MLKEM768 (Hybrid)"}
+                          {ebpfHandshakeAnalysis()!.selected_group ? ebpfHandshakeAnalysis()!.selected_group!.name : "None / Unparsed"}
                         </div>
                       </div>
                     </div>
@@ -8393,22 +8500,24 @@ export default function Home() {
                         "border-radius": "9999px",
                         "font-size": "0.72rem",
                         "font-weight": "600",
-                        background: downgradeReport()!.overall_quantum_downgrade_resilience.includes("OFFLINE")
+                        background: (downgradeReport()!.overall_quantum_downgrade_resilience.includes("OFFLINE") || downgradeReport()!.overall_quantum_downgrade_resilience.includes("UNPROBED"))
                           ? "rgba(245, 158, 11, 0.15)"
                           : downgradeReport()!.vulnerable_count === 0
                             ? "rgba(16, 185, 129, 0.15)"
                             : "rgba(239, 68, 68, 0.15)",
-                        color: downgradeReport()!.overall_quantum_downgrade_resilience.includes("OFFLINE")
+                        color: (downgradeReport()!.overall_quantum_downgrade_resilience.includes("OFFLINE") || downgradeReport()!.overall_quantum_downgrade_resilience.includes("UNPROBED"))
                           ? (isDarkMode() ? "#f59e0b" : "#d97706")
                           : downgradeReport()!.vulnerable_count === 0
                             ? (isDarkMode() ? "#10b981" : "#059669")
                             : (isDarkMode() ? "#ef4444" : "#dc2626")
                       }}>
-                        {downgradeReport()!.overall_quantum_downgrade_resilience.includes("OFFLINE")
-                          ? "STRICT POLICY MODELED (OFFLINE)"
-                          : downgradeReport()!.vulnerable_count === 0
-                            ? "CNSA 2.0 FAIL-CLOSED COMPLIANT"
-                            : "DOWNGRADE ATTACK VULNERABLE"}
+                        {downgradeReport()!.overall_quantum_downgrade_resilience.includes("UNPROBED")
+                          ? "UNPROBED (DAEMON OFFLINE)"
+                          : downgradeReport()!.overall_quantum_downgrade_resilience.includes("OFFLINE")
+                            ? "STRICT POLICY MODELED (OFFLINE)"
+                            : downgradeReport()!.vulnerable_count === 0
+                              ? "CNSA 2.0 FAIL-CLOSED COMPLIANT"
+                              : "DOWNGRADE ATTACK VULNERABLE"}
                       </span>
 
                       <button
@@ -8637,7 +8746,7 @@ export default function Home() {
                   <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.25rem", "flex-wrap": "wrap", gap: "1rem" }}>
                     <div>
                       <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        RFC 9758 / Dual-Signature PKI Infrastructure
+                        RFC 10073 / 10082 Dual-Signature PKI Infrastructure
                       </span>
                       <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
                         Hybrid & Dual-Key X.509 Composite Certificate Chain Validator
@@ -8699,7 +8808,7 @@ export default function Home() {
                               <div style={{ "font-size": "0.85rem", "font-weight": "600", color: "#38bdf8", "font-family": "'JetBrains Mono', monospace" }}>{cert.composite_oid}</div>
                             </div>
                             <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                              <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Dual Signature (RFC 9758)</div>
+                              <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Dual Signature (RFC 10073)</div>
                               <div style={{ "font-size": "0.85rem", "font-weight": "600", color: cert.has_dual_signature ? "#10b981" : "#f59e0b" }}>
                                 {cert.has_dual_signature ? "PRESENT (altSignatureValue)" : "SINGLE SIGNATURE"}
                               </div>
@@ -8772,10 +8881,10 @@ export default function Home() {
                         "border-radius": "9999px",
                         "font-size": "0.72rem",
                         "font-weight": "600",
-                        background: "rgba(16, 185, 129, 0.15)",
-                        color: isDarkMode() ? "#10b981" : "#059669"
+                        background: "rgba(56, 189, 248, 0.15)",
+                        color: isDarkMode() ? "#38bdf8" : "#0284c7"
                       }}>
-                        OTLP / HTTP v1.1 ACTIVE
+                        OTLP PAYLOAD PREVIEW (LOCAL)
                       </span>
 
                       <button
@@ -8872,12 +8981,12 @@ export default function Home() {
                       "font-weight": "600",
                       background: constantTimeReport()!.overall_constant_time_status === "CONSTANT_TIME_VERIFIED_DUDECT_PASS"
                         ? "rgba(16, 185, 129, 0.15)"
-                        : constantTimeReport()!.overall_constant_time_status.includes("UNVERIFIED")
+                        : (constantTimeReport()!.overall_constant_time_status.includes("UNVERIFIED") || constantTimeReport()!.overall_constant_time_status.includes("INCONCLUSIVE"))
                           ? "rgba(245, 158, 11, 0.15)"
                           : "rgba(239, 68, 68, 0.15)",
                       color: constantTimeReport()!.overall_constant_time_status === "CONSTANT_TIME_VERIFIED_DUDECT_PASS"
                         ? (isDarkMode() ? "#10b981" : "#059669")
-                        : constantTimeReport()!.overall_constant_time_status.includes("UNVERIFIED")
+                        : (constantTimeReport()!.overall_constant_time_status.includes("UNVERIFIED") || constantTimeReport()!.overall_constant_time_status.includes("INCONCLUSIVE"))
                           ? (isDarkMode() ? "#f59e0b" : "#d97706")
                           : (isDarkMode() ? "#ef4444" : "#dc2626")
                     }}>
@@ -8885,7 +8994,9 @@ export default function Home() {
                         ? "DUDECT VERIFIED (|t| < 4.5)"
                         : constantTimeReport()!.overall_constant_time_status.includes("UNVERIFIED")
                           ? "UNVERIFIED (REQUIRES NATIVE/WASM)"
-                          : "TIMING LEAKAGE DETECTED"}
+                          : constantTimeReport()!.overall_constant_time_status.includes("INCONCLUSIVE")
+                            ? "INCONCLUSIVE (MORE SAMPLES NEEDED)"
+                            : "TIMING LEAKAGE DETECTED"}
                     </span>
                   </div>
 
@@ -8976,10 +9087,10 @@ export default function Home() {
                       "border-radius": "9999px",
                       "font-size": "0.72rem",
                       "font-weight": "600",
-                      background: "rgba(16, 185, 129, 0.15)",
-                      color: isDarkMode() ? "#10b981" : "#059669"
+                      background: "rgba(245, 158, 11, 0.15)",
+                      color: isDarkMode() ? "#fbbf24" : "#d97706"
                     }}>
-                      SLSA PROVENANCE V1.0 ATTESTED
+                      DSSE ENVELOPE GENERATED (SIGN VIA COSIGN)
                     </span>
                   </div>
 
@@ -10079,7 +10190,7 @@ export default function Home() {
 
                   <div style={{ "font-size": "0.78rem", color: themeSubTextColor() }}>
                     <div><strong>Original:</strong> {translationReport()!.original_binary_name} &bull; <strong>Patched:</strong> {translationReport()!.patched_binary_name}</div>
-                    <div><strong>Mutated Bytes:</strong> {translationReport()!.total_mutated_bytes} B &bull; <strong>.text Invariant:</strong> {translationReport()!.text_section_invariant ? "Preserved" : "Violated"} &bull; <strong>Entry Point:</strong> Invariant</div>
+                    <div><strong>Mutated Bytes:</strong> {translationReport()!.total_mutated_bytes} B &bull; <strong>.text Invariant:</strong> {translationReport()!.text_section_invariant ? "Preserved" : "Violated"} &bull; <strong>Entry Point:</strong> {translationReport()!.entry_point_invariant ? "Preserved" : "Violated"}</div>
                   </div>
 
                   <pre style={{
@@ -10515,10 +10626,10 @@ export default function Home() {
                         "font-weight": "600",
                         padding: "0.2rem 0.5rem",
                         "border-radius": "4px",
-                        background: "rgba(16, 185, 129, 0.15)",
-                        color: isDarkMode() ? "#10b981" : "#059669"
+                        background: kmipWireResult()!.cnsa20_compliant ? "rgba(16, 185, 129, 0.15)" : "rgba(239, 68, 68, 0.15)",
+                        color: kmipWireResult()!.cnsa20_compliant ? (isDarkMode() ? "#10b981" : "#059669") : (isDarkMode() ? "#ef4444" : "#dc2626")
                       }}>
-                        CNSA 2.0 TTLV ENCODED
+                        {kmipWireResult()!.cnsa20_compliant ? "CNSA 2.0 TTLV COMPLIANT" : "NON-COMPLIANT / CLASSICAL TTLV"}
                       </span>
                       <button
                         type="button"
@@ -10862,7 +10973,7 @@ export default function Home() {
                   color: activeSidebarTab() === "mesh" ? "#F59E0B" : themeSubTextColor()
                 }}
               >
-                {fleetMeshSummary() ? fleetMeshSummary()!.active_nodes.length : 1}
+                {fleetMeshSummary() ? fleetMeshSummary()!.active_nodes.length : 0}
               </span>
               <span
                 class="pq-tab-indicator"
@@ -11026,7 +11137,7 @@ export default function Home() {
                     value={exportFormat()}
                     onChange={setExportFormat}
                     options={[
-                      { value: "cyclonedx-json", label: "OWASP CycloneDX 1.6 JSON" },
+                      { value: "cyclonedx-json", label: "OWASP CycloneDX 1.7 JSON" },
                       { value: "markdown", label: "Markdown Table Report" },
                       { value: "sarif", label: "SARIF v2.1.0 (GitHub Security)" },
                     ]}
@@ -11068,7 +11179,7 @@ export default function Home() {
                 <ToggleSwitch label="13. Cosmic Pulsar Radio Clock Engine" checked={enablePulsarClock()} onChange={setEnablePulsarClock} textColor={themeTextColor()} />
                 <ToggleSwitch label="14. BioBrick Genetic Parts Engine" checked={enableBioBrick()} onChange={setEnableBioBrick} textColor={themeTextColor()} />
                 <ToggleSwitch label="15. OpenQASM Grover QPU Engine" checked={enableQasmGrover()} onChange={setEnableQasmGrover} textColor={themeTextColor()} />
-                <ToggleSwitch label="16. OWASP CycloneDX 1.6 CBOM Engine" checked={enableCbom()} onChange={setEnableCbom} textColor={themeTextColor()} />
+                <ToggleSwitch label="16. OWASP CycloneDX 1.7 CBOM Engine" checked={enableCbom()} onChange={setEnableCbom} textColor={themeTextColor()} />
               </div>
             </div>
 
@@ -11583,7 +11694,7 @@ export default function Home() {
                   "text-align": "center"
                 }}>
                   <div style={{ "font-size": "1.1rem", "font-weight": "600", color: "#38bdf8", "font-family": "'Syne', sans-serif" }}>
-                    {fleetMeshSummary()?.fleet_health_score ?? 100}%
+                    {fleetMeshSummary() ? `${fleetMeshSummary()!.fleet_health_score}%` : "—"}
                   </div>
                   <div style={{ "font-size": "0.68rem", color: themeSubTextColor(), "margin-top": "0.15rem" }}>Fleet Health</div>
                 </div>

@@ -8,6 +8,7 @@
 //!   - Point Prometheus at http://localhost:8080/metrics
 //!   - Import the PQCanary Grafana dashboard
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 
 pub struct MetricsRegistry {
@@ -36,8 +37,11 @@ pub struct MetricsRegistry {
     pub total_scan_duration_ms: u64,
     pub scans_completed: u64,
 
-    // Internal: start time for duration tracking
+    // Internal: start time for duration tracking (Instant on native, epoch ms on wasm32)
+    #[cfg(not(target_arch = "wasm32"))]
     scan_start: Option<Instant>,
+    #[cfg(target_arch = "wasm32")]
+    scan_start_ms: Option<u64>,
 }
 
 impl MetricsRegistry {
@@ -58,7 +62,10 @@ impl MetricsRegistry {
             api_errors: 0,
             total_scan_duration_ms: 0,
             scans_completed: 0,
+            #[cfg(not(target_arch = "wasm32"))]
             scan_start: None,
+            #[cfg(target_arch = "wasm32")]
+            scan_start_ms: None,
         }
     }
 
@@ -66,13 +73,26 @@ impl MetricsRegistry {
 
     /// Record the beginning of a scan session.
     pub fn begin_scan(&mut self) {
-        self.scan_start = Some(Instant::now());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.scan_start = Some(Instant::now());
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.scan_start_ms = Some(crate::current_unix_millis());
+        }
     }
 
     /// Record the completion of a scan session and compute its duration.
     pub fn end_scan(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(start) = self.scan_start.take() {
             self.total_scan_duration_ms += start.elapsed().as_millis() as u64;
+            self.scans_completed += 1;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(start_ms) = self.scan_start_ms.take() {
+            self.total_scan_duration_ms += crate::current_unix_millis().saturating_sub(start_ms);
             self.scans_completed += 1;
         }
     }

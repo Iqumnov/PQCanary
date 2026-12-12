@@ -49,7 +49,7 @@ impl GaloisField {
 // Used to generate reference ciphertexts for DFA.
 // ============================================================
 
-const AES_SBOX: [u8; 256] = [
+pub(crate) const AES_SBOX: [u8; 256] = [
     0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
     0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
     0xb7,0xfd,0x93,0x26,0x36,0x3f,0xf7,0xcc,0x34,0xa5,0xe5,0xf1,0x71,0xd8,0x31,0x15,
@@ -184,9 +184,48 @@ pub struct PowerTrace {
 }
 
 impl PowerTrace {
-    /// Simulates a realistic power trace for an AES-128 operation.
-    /// The power consumption of each byte operation is modelled as the Hamming weight
-    /// of the intermediate value plus Gaussian noise (σ=0.1) — the standard side-channel model.
+    /// Constructs a `PowerTrace` directly from empirical oscilloscope samples captured on hardware
+    /// (e.g. ChipWhisperer / Keysight / Rigol ADC captures).
+    pub fn from_samples(plaintext: [u8; 16], ciphertext: [u8; 16], samples: Vec<f64>) -> Self {
+        Self { samples, plaintext, ciphertext }
+    }
+
+    /// Parses a CSV power trace exported by ChipWhisperer / oscilloscope (`plaintext_hex,ciphertext_hex,s0,s1,...`).
+    pub fn from_csv_line(line: &str) -> Result<Self, String> {
+        let mut parts = line.trim().split(',');
+        let pt_hex = parts.next().ok_or("Missing plaintext hex column")?;
+        let ct_hex = parts.next().ok_or("Missing ciphertext hex column")?;
+        let parse16 = |hex_str: &str| -> Result<[u8; 16], String> {
+            let s = hex_str.trim();
+            if s.len() != 32 || !s.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Err(format!("Expected 32 hex chars for 16-byte block, got '{}'", s));
+            }
+            let mut out = [0u8; 16];
+            for (idx, chunk) in s.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+                let b = u8::from_str_radix(std::str::from_utf8(chunk).unwrap_or("00"), 16)
+                    .map_err(|_| "Invalid hex byte".to_string())?;
+                out[idx] = b;
+            }
+            Ok(out)
+        };
+        let plaintext = parse16(pt_hex)?;
+        let ciphertext = parse16(ct_hex)?;
+        let mut samples = Vec::new();
+        for tok in parts {
+            let v: f64 = tok.trim().parse().map_err(|e| format!("Invalid sample float '{}': {}", tok, e))?;
+            if v.is_finite() {
+                samples.push(v);
+            }
+        }
+        if samples.is_empty() {
+            return Err("CSV power trace contains zero sample points".to_string());
+        }
+        Ok(Self { samples, plaintext, ciphertext })
+    }
+
+    /// Synthetic Hamming-weight power trace generator strictly for offline testing, calibration, and benchmarks
+    /// when a physical oscilloscope / ChipWhisperer is not attached.
+    /// For live hardware captures, use `PowerTrace::from_samples` or `PowerTrace::from_csv_line`.
     pub fn simulate(plaintext: &[u8; 16], round_keys: &[[u8; 16]; 11]) -> Self {
         let ciphertext = aes128_encrypt(plaintext, round_keys);
         let mut samples = Vec::with_capacity(1000);
@@ -333,14 +372,23 @@ impl TraceAligner {
             // IFFT of cross-correlation to get the shift
             let correlation = naive_idft(&cross);
 
-            // Find the peak of the real part (the dominant shift)
-            let shift = correlation.iter().enumerate()
+            // Find the peak of the phase correlation and verify statistical significance before shifting
+            let (shift, peak_val) = correlation.iter().enumerate()
                 .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
-                .map(|(i, _)| i)
-                .unwrap_or(0);
+                .map(|(i, &v)| (i, v))
+                .unwrap_or((0, 0.0));
+            let corr_mean = correlation.iter().sum::<f64>() / correlation.len().max(1) as f64;
+            let corr_std = (correlation.iter().map(|&v| (v - corr_mean).powi(2)).sum::<f64>()
+                / correlation.len().max(1) as f64)
+                .sqrt();
+            let significant_peak = peak_val > corr_mean + 3.0 * corr_std && peak_val > 0.25;
 
-            // Apply the circular shift on the n-sized candidate vector to align the trace
-            let actual_shift = if shift > n / 2 { shift as isize - n as isize } else { shift as isize };
+            // Apply circular shift only when a statistically significant phase-correlation peak exists
+            let actual_shift = if significant_peak {
+                if shift > n / 2 { shift as isize - n as isize } else { shift as isize }
+            } else {
+                0
+            };
             trace.samples = if actual_shift != 0 {
                 circular_shift(&candidate, actual_shift)
             } else {
@@ -434,17 +482,18 @@ impl DifferentialPowerAnalyzer {
 
     /// Pearson correlation coefficient between two f64 slices.
     fn pearson_correlation(x: &[f64], y: &[f64]) -> f64 {
-        let n = x.len().min(y.len()) as f64;
-        if n == 0.0 { return 0.0; }
+        let n_usize = x.len().min(y.len());
+        if n_usize == 0 { return 0.0; }
+        let n = n_usize as f64;
 
-        let mean_x = x.iter().sum::<f64>() / n;
-        let mean_y = y.iter().sum::<f64>() / n;
+        let mean_x = x[..n_usize].iter().sum::<f64>() / n;
+        let mean_y = y[..n_usize].iter().sum::<f64>() / n;
 
         let mut cov = 0.0f64;
         let mut var_x = 0.0f64;
         let mut var_y = 0.0f64;
 
-        for i in 0..n as usize {
+        for i in 0..n_usize {
             let dx = x[i] - mean_x;
             let dy = y[i] - mean_y;
             cov += dx * dy;
@@ -568,9 +617,9 @@ pub struct DfaColumnResult {
 /// against the penultimate (9th) round of AES-128.
 ///
 /// Theory:
-///   A single-byte fault injected into column C of the AES state at the START of round 9
-///   propagates through MixColumns to affect exactly the 4 bytes of column C in the
-///   round-10 input (before the final SubBytes+ShiftRows+AddRoundKey).
+///   A single-byte fault injected into column C of the AES state between Round-9 ShiftRows
+///   and Round-9 MixColumns propagates through Round-9 MixColumns to affect exactly the 4
+///   bytes of column C in the round-10 input (before final SubBytes + ShiftRows + AddRoundKey).
 ///   
 ///   By comparing the valid and faulted ciphertexts, and algebraically inverting the
 ///   final AES round (which has no MixColumns), we can isolate the 4 bytes of the fault
@@ -787,19 +836,21 @@ impl FaultSimulator {
     /// High-level DPA/CPA analysis: takes a set of power traces (after alignment) and
     /// recovers the AES-128 key via statistical correlation.
     pub fn run_cpa_attack(&self, mut traces: Vec<PowerTrace>) -> Option<SecureMaterial> {
-        if traces.is_empty() {
+        if traces.len() < 10 {
             return None;
         }
 
-        // Phase 1: FFT-based trace alignment (compensates for clock jitter)
+        // Phase 1: FFT-based trace alignment (compensates for clock jitter when a significant peak exists)
         TraceAligner::align_traces(&mut traces);
 
         // Phase 2: CPA statistical key recovery
         let (recovered_key, results) = self.dpa.recover_full_key(&traces);
 
-        // Only report if we have reasonable correlation (>0.5 indicates a real key byte)
+        // Require sample-size-aware Fisher t-statistic significance (t > 4.5, floor r > 0.3)
+        let df = (traces.len() - 2) as f64;
+        let r_crit = (4.5 / (20.25 + df).sqrt()).max(0.3);
         let min_correlation = results.iter().map(|r| r.correlation).fold(f64::INFINITY, f64::min);
-        if min_correlation > 0.3 {
+        if min_correlation > r_crit {
             Some(SecureMaterial::new(
                 recovered_key.to_vec(),
                 &format!("cpa_recovered_key_min_corr_{:.3}", min_correlation),
@@ -810,7 +861,7 @@ impl FaultSimulator {
         }
     }
 
-    /// Combined attack: attempt DFA first (fewer traces needed), fall back to DPA.
+    /// Single-fault DFA helper against column 0 (for multi-fault recovery call `run_dfa_attack`).
     pub fn extract_aes128_key(&self, valid_cipher: &[u8; 16], faulted_cipher: &[u8; 16]) -> Option<SecureMaterial> {
         let fault = FaultTrace {
             plaintext: [0u8; 16],
@@ -819,5 +870,20 @@ impl FaultSimulator {
             fault_column: 0,
         };
         self.run_dfa_attack(&[fault])
+    }
+
+    /// Combined hybrid hardware attack: runs multi-fault DFA first and falls back to CPA/DPA
+    /// over empirical power traces if fault pairs do not uniquely resolve all 16 key bytes.
+    pub fn extract_aes128_key_combined(
+        &self,
+        faults: &[FaultTrace],
+        power_traces: Vec<PowerTrace>,
+    ) -> Option<SecureMaterial> {
+        if let Some(dfa_res) = self.run_dfa_attack(faults) {
+            if dfa_res.file_path == "dfa_multi_fault_aes128_master_key" {
+                return Some(dfa_res);
+            }
+        }
+        self.run_cpa_attack(power_traces)
     }
 }

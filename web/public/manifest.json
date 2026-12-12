@@ -60,7 +60,7 @@
     {
       "name": "NIST Rules Catalog",
       "short_name": "Rules",
-      "description": "Browse 193+ post-quantum and classical cryptographic audit rules",
+      "description": "Browse 199 post-quantum and classical cryptographic audit rules",
       "url": "/?tab=rules",
       "icons": [
         {

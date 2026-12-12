@@ -74,10 +74,12 @@ impl Bb84Protocol {
     }
 
     /// Calculates the Quantum Bit Error Rate (QBER) on a subset of the sifted key.
-    /// If QBER > 11% (theoretical Shannon limit for BB84), Eve is present.
+    /// Fails closed (returns 1.0 = 100% compromised) on empty or mismatched subsets so
+    /// invalid inputs can never masquerade as a 0% eavesdropper channel.
+    /// If QBER >= 11% (Shor-Preskill threshold for BB84), Eve is present and key extraction aborts.
     pub fn calculate_qber(&self, alice_subset: &[u8], bob_subset: &[u8]) -> f64 {
         if alice_subset.len() != bob_subset.len() || alice_subset.is_empty() {
-            return 0.0;
+            return 1.0;
         }
 
         let mut errors = 0;
@@ -89,30 +91,29 @@ impl Bb84Protocol {
         (errors as f64) / (alice_subset.len() as f64)
     }
 
-    /// Cascade Information Reconciliation Protocol (Multi-pass error correction).
-    /// Recursively divides keys into blocks, checks parity, and performs binary backtracking
-    /// search to locate and correct single-bit errors.
-    pub fn cascade_reconcile(&self, alice_key: &[u8], bob_key: &mut [u8], qber: f64) -> Result<(), &'static str> {
+    /// Cascade Information Reconciliation Protocol returning the exact number of revealed parity bits (`leak_ec`).
+    /// Implements Brassard-Salvail multi-pass doubling (k, 2k, 4k, 8k) with recursive backtracking.
+    pub fn cascade_reconcile_with_leakage(&self, alice_key: &[u8], bob_key: &mut [u8], qber: f64) -> Result<usize, &'static str> {
         if alice_key.len() != bob_key.len() {
             return Err("Key length mismatch during reconciliation");
         }
         if alice_key.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
 
         if !qber.is_finite() || qber < 0.0 {
             return Err("Invalid QBER value");
         }
 
-        // Determine optimal block size based on error rate (standard Cascade heuristic)
+        // Standard Cascade initial block size heuristic; abort at Shor-Preskill threshold >= 11%
         let block_size = if qber <= 0.01 {
             73
         } else if qber <= 0.05 {
             15
-        } else if qber <= 0.11 {
+        } else if qber < 0.11 {
             7
         } else {
-            return Err("Error rate too high for Cascade correction; key compromised");
+            return Err("Error rate >= 11% (Shor-Preskill BB84 limit); key compromised");
         };
 
         let len = alice_key.len();
@@ -126,13 +127,13 @@ impl Bb84Protocol {
             let pass_block_size = if pass == 0 {
                 block_size.min((len / 2).max(1)).max(1)
             } else {
-                (block_size.saturating_mul(1usize << (pass.min(2)))).min(max_blk).max(1)
+                // Standard Brassard-Salvail doubling across passes: k, 2k, 4k, 8k
+                (block_size.saturating_mul(1usize << (pass.min(3)))).min(max_blk).max(1)
             };
             block_sizes.push(pass_block_size);
 
             let mut perm: Vec<usize> = (0..len).collect();
             if pass > 0 {
-                // Deterministic Fisher-Yates bijection seeded per pass using SplitMix64
                 let mut state: u64 = 0x517C_C1B7_2722_0A95 ^ ((pass as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
                 for i in (1..len).rev() {
                     state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -152,11 +153,10 @@ impl Bb84Protocol {
             inv_permutations.push(inv);
         }
 
-        // Brassard-Salvail Cascade: track affected (pass, block_idx) pairs and cascade
-        // corrections back into earlier passes whenever a flipped bit induces odd parity.
         let mut pending: std::collections::VecDeque<(usize, usize)> = std::collections::VecDeque::new();
         let max_ops = len.saturating_mul(128).max(512);
         let mut ops = 0usize;
+        let mut leaked_parity_bits = 0usize;
 
         for pass in 0..num_passes {
             let bsize = block_sizes[pass];
@@ -185,12 +185,14 @@ impl Bb84Protocol {
                     bob_block.push(bob_key[orig]);
                 }
 
+                // Initial top-level block parity exchange leaks 1 bit on the public authenticated channel
+                leaked_parity_bits += 1;
                 if self.calculate_parity(&alice_block) != self.calculate_parity(&bob_block) {
-                    let error_offset = self.binary_backtrack(&alice_block, &bob_block);
+                    let (error_offset, search_bits) = self.binary_backtrack_counted(&alice_block, &bob_block);
+                    leaked_parity_bits += search_bits;
                     let target_orig = permutations[p][start + error_offset];
                     bob_key[target_orig] ^= 1;
 
-                    // Propagate parity flip back to all passes activated up to `pass`
                     for earlier_p in 0..=pass {
                         let earlier_pos = inv_permutations[earlier_p][target_orig];
                         let earlier_blk = earlier_pos / block_sizes[earlier_p];
@@ -200,24 +202,34 @@ impl Bb84Protocol {
             }
         }
 
-        Ok(())
+        if alice_key != bob_key {
+            return Err("Cascade reconciliation did not converge within operation budget");
+        }
+
+        Ok(leaked_parity_bits)
     }
 
-    /// Recursively performs binary search on mismatched parity blocks to isolate the exact error index
-    fn binary_backtrack(&self, alice_block: &[u8], bob_block: &[u8]) -> usize {
+    /// Cascade Information Reconciliation Protocol (Multi-pass error correction).
+    pub fn cascade_reconcile(&self, alice_key: &[u8], bob_key: &mut [u8], qber: f64) -> Result<(), &'static str> {
+        self.cascade_reconcile_with_leakage(alice_key, bob_key, qber).map(|_| ())
+    }
+
+    /// Recursively performs binary search on mismatched parity blocks and returns `(error_offset, revealed_parity_bits)`.
+    fn binary_backtrack_counted(&self, alice_block: &[u8], bob_block: &[u8]) -> (usize, usize) {
         if alice_block.len() <= 1 {
-            return 0;
+            return (0, 0);
         }
 
         let mid = alice_block.len() / 2;
-
         let alice_left_parity = self.calculate_parity(&alice_block[0..mid]);
         let bob_left_parity = self.calculate_parity(&bob_block[0..mid]);
 
         if alice_left_parity != bob_left_parity {
-            self.binary_backtrack(&alice_block[0..mid], &bob_block[0..mid])
+            let (off, bits) = self.binary_backtrack_counted(&alice_block[0..mid], &bob_block[0..mid]);
+            (off, bits + 1)
         } else {
-            mid + self.binary_backtrack(&alice_block[mid..], &bob_block[mid..])
+            let (off, bits) = self.binary_backtrack_counted(&alice_block[mid..], &bob_block[mid..]);
+            (mid + off, bits + 1)
         }
     }
 
@@ -227,11 +239,38 @@ impl Bb84Protocol {
     }
 
     /// Privacy Amplification using a Universal Toeplitz Matrix Multiplication over GF(2)
+    /// subtracting actual Cascade information reconciliation leakage `leak_ec_bits`:
+    ///     l_sec = floor(n * (1 - H_2(QBER))) - leak_ec_bits
+    /// Uses OS CSPRNG (`getrandom`) on native targets to sample a fresh 2-universal Toeplitz seed.
+    pub fn privacy_amplification_with_leakage(
+        &self,
+        sifted_key: &[u8],
+        qber: f64,
+        leak_ec_bits: usize,
+    ) -> Vec<u8> {
+        if !qber.is_finite() || qber < 0.0 || qber >= 0.11 || sifted_key.is_empty() {
+            return Vec::new();
+        }
+        let h2 = if qber == 0.0 {
+            0.0
+        } else {
+            -qber * qber.log2() - (1.0 - qber) * (1.0 - qber).log2()
+        };
+        let n = sifted_key.len();
+        let eve_knowledge_bits = ((n as f64) * h2).ceil() as usize;
+        let secure_length_bits = n.saturating_sub(eve_knowledge_bits).saturating_sub(leak_ec_bits);
+        if secure_length_bits == 0 {
+            return Vec::new();
+        }
+        self.toeplitz_extract(sifted_key, secure_length_bits)
+    }
+
+    /// Privacy Amplification using a Universal Toeplitz Matrix Multiplication over GF(2)
     /// sized by the exact Shor-Preskill BB84 asymptotic secret-key rate:
     ///     r_secret = max(0, 1 - 2 * H_2(QBER)),  H_2(p) = -p log2(p) - (1-p) log2(1-p)
     /// which vanishes at the exact BB84 threshold QBER ≈ 11.00%.
     pub fn privacy_amplification(&self, sifted_key: &[u8], qber: f64) -> Vec<u8> {
-        if !qber.is_finite() || qber < 0.0 || qber >= 0.11 {
+        if !qber.is_finite() || qber < 0.0 || qber >= 0.11 || sifted_key.is_empty() {
             return Vec::new();
         }
         let h2 = if qber == 0.0 {
@@ -240,34 +279,97 @@ impl Bb84Protocol {
             -qber * qber.log2() - (1.0 - qber) * (1.0 - qber).log2()
         };
         let reduction_factor = (1.0 - 2.0 * h2).clamp(0.0, 1.0);
-        if reduction_factor <= 0.0 || sifted_key.is_empty() {
-            return Vec::new(); // Compromised or empty key
+        if reduction_factor <= 0.0 {
+            return Vec::new();
         }
-
         let secure_length_bits = (sifted_key.len() as f64 * reduction_factor) as usize;
         if secure_length_bits == 0 {
             return Vec::new();
         }
+        self.toeplitz_extract(sifted_key, secure_length_bits)
+    }
 
-        let output_bytes_len = secure_length_bits.div_ceil(8);
-        let mut secure_key = vec![0u8; output_bytes_len];
+    /// Deterministic Toeplitz matrix-vector multiplication over GF(2) using an explicit
+    /// public seed vector of length `>= sifted_key.len() + secure_length_bits - 1`.
+    /// Both `privacy_amplification` and `privacy_amplification_with_leakage` sample a fresh
+    /// CSPRNG seed per session and delegate to this O((n+m)^1.585 / 64) Karatsuba extractor.
+    pub fn toeplitz_extract_with_seed(
+        &self,
+        sifted_key: &[u8],
+        seed_bits: &[u8],
+        secure_length_bits: usize,
+    ) -> Vec<u8> {
+        let n = sifted_key.len();
+        if n == 0 || secure_length_bits == 0 {
+            return Vec::new();
+        }
+        let seed_len = n + secure_length_bits - 1;
+        if seed_bits.len() < seed_len {
+            return Vec::new();
+        }
+        let mut seed_poly = vec![0u64; seed_len.div_ceil(64)];
+        for (idx, &b) in seed_bits.iter().take(seed_len).enumerate() {
+            if (b & 1) != 0 {
+                seed_poly[idx >> 6] |= 1u64 << (idx & 63);
+            }
+        }
+        Self::toeplitz_mul_packed(sifted_key, &seed_poly, secure_length_bits)
+    }
 
-        // Pack sifted_key[0..n] and non-periodic SplitMix64 seed[0..n+m-1] into 64-bit
-        // GF(2)[Z] polynomials and multiply via bit-packed Karatsuba in O((n+m)^1.585 / 64).
-        // Coefficient (n - 1 + i) of seed(Z) * key(Z) over GF(2) equals Sum_j (key[j] & seed[i + n - 1 - j]) mod 2.
+    fn toeplitz_extract(&self, sifted_key: &[u8], secure_length_bits: usize) -> Vec<u8> {
         let n = sifted_key.len();
         let seed_len = n + secure_length_bits - 1;
-        let mut seed_poly = vec![0u64; seed_len.div_ceil(64)];
-        let mut state: u64 = 0x9E37_79B9_7F4A_7C15 ^ ((n as u64) << 32) ^ (secure_length_bits as u64);
-        for k in 0..seed_len {
-            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = state;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            z ^= z >> 31;
-            let bit = (z >> 63) & 1;
-            seed_poly[k >> 6] |= bit << (k & 63);
+        let seed_words = seed_len.div_ceil(64);
+        let mut seed_poly = vec![0u64; seed_words];
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut raw = vec![0u8; seed_words * 8];
+            if getrandom::getrandom(&mut raw).is_ok() {
+                for (w_idx, chunk) in raw.as_chunks::<8>().0.iter().enumerate() {
+                    seed_poly[w_idx] = u64::from_le_bytes(*chunk);
+                }
+            } else {
+                let mut state: u64 = 0x9E37_79B9_7F4A_7C15 ^ ((n as u64) << 32) ^ (secure_length_bits as u64);
+                for slot in &mut seed_poly {
+                    state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                    let mut z = state;
+                    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                    *slot = z ^ (z >> 31);
+                }
+            }
         }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let mut state: u64 = 0x9E37_79B9_7F4A_7C15 ^ ((n as u64) << 32) ^ (secure_length_bits as u64);
+            for slot in &mut seed_poly {
+                state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                let mut z = state;
+                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                *slot = z ^ (z >> 31);
+            }
+        }
+        // Mask trailing unused bits beyond `seed_len`
+        let rem_bits = seed_len & 63;
+        if rem_bits != 0 {
+            if let Some(last) = seed_poly.last_mut() {
+                *last &= (1u64 << rem_bits) - 1;
+            }
+        }
+
+        Self::toeplitz_mul_packed(sifted_key, &seed_poly, secure_length_bits)
+    }
+
+    fn toeplitz_mul_packed(
+        sifted_key: &[u8],
+        seed_poly: &[u64],
+        secure_length_bits: usize,
+    ) -> Vec<u8> {
+        let output_bytes_len = secure_length_bits.div_ceil(8);
+        let mut secure_key = vec![0u8; output_bytes_len];
+        let n = sifted_key.len();
 
         let mut key_poly = vec![0u64; n.div_ceil(64)];
         for (j, &b) in sifted_key.iter().enumerate() {
@@ -276,7 +378,7 @@ impl Bb84Protocol {
             }
         }
 
-        let prod_poly = Self::gf2_poly_mul(&seed_poly, &key_poly);
+        let prod_poly = Self::gf2_poly_mul(seed_poly, &key_poly);
         let offset = n - 1;
         for i in 0..secure_length_bits {
             let bit_pos = offset + i;

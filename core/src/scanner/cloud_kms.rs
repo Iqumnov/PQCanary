@@ -189,7 +189,7 @@ impl CloudKmsAuditor {
                     .or_else(|| item.get("Arn"))
                     .or_else(|| item.get("KeyArn"))
                     .and_then(|v| v.as_str())
-                    .unwrap_or("arn:aws:kms:us-east-1:123456789012:key/default");
+                    .unwrap_or("UNSPECIFIED_AWS_KEY_ID");
 
                 let explicit_spec = item
                     .get("KeySpec")
@@ -348,7 +348,7 @@ impl CloudKmsAuditor {
                     continue;
                 }
                 let kty = kty_opt.unwrap_or("UNKNOWN");
-                let kid = kid_opt.unwrap_or("https://corp-vault.vault.azure.net/keys/main-key");
+                let kid = kid_opt.unwrap_or("UNSPECIFIED_AZURE_KEY_ID");
                 let crv = obj.get("crv").and_then(|v| v.as_str()).unwrap_or("");
                 let explicit_size = obj
                     .get("key_size")
@@ -742,7 +742,7 @@ impl CloudKmsAuditor {
                             provider: CloudProvider::AwsKms,
                             key_spec: spec.to_string(),
                             key_usage: "ENCRYPT_DECRYPT".to_string(),
-                            quantum_risk: if has_rotation || is_pqc { "SAFE".to_string() } else { "HYBRID".to_string() },
+                            quantum_risk: if has_rotation || is_pqc { "SAFE".to_string() } else { "PARTIAL".to_string() },
                             cnsa_2_compliant: true,
                             description: "Terraform AWS KMS Key definition evaluated for quantum agility and automatic rotation.".to_string(),
                             recommendation: if !has_rotation && !is_pqc {
@@ -831,7 +831,7 @@ impl CloudKmsAuditor {
                         } else if has_rotation || is_pqc {
                             "SAFE".to_string()
                         } else {
-                            "HYBRID".to_string()
+                            "PARTIAL".to_string()
                         },
                         cnsa_2_compliant: !is_asymmetric,
                         description: "Terraform GCP Cloud KMS CryptoKey evaluated for quantum risk and automatic rotation.".to_string(),

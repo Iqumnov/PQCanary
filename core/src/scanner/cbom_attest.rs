@@ -1,7 +1,7 @@
 //! Cryptographic Supply Chain Provenance & Sigstore Attestation for CBOMs
 //!
 //! Generates in-toto SLSA Provenance v1.0 and Sigstore / Cosign keyless digital
-//! signing envelopes (DSSE) for CycloneDX 1.6 Cryptographic Bill of Materials (CBOM).
+//! signing envelopes (DSSE) for CycloneDX 1.7 Cryptographic Bill of Materials (CBOM).
 //! Provides non-repudiation and cryptographic integrity for regulatory submissions.
 
 use serde::{Serialize, Deserialize};
@@ -85,7 +85,7 @@ impl CbomAttestor {
             format!("'{}'", s.replace('\'', "'\\''"))
         };
         let cosign_cmd = format!(
-            "cosign verify-blob-attestation --bundle {} --type slsaprovenance --certificate-identity {} --certificate-oidc-issuer https://token.actions.githubusercontent.com -- {}",
+            "cosign verify-blob-attestation --bundle {} --type slsaprovenance1 --certificate-identity {} --certificate-oidc-issuer https://token.actions.githubusercontent.com -- {}",
             shell_quote(&format!("{}-cbom.sigstore.json", clean_project)),
             shell_quote(signer_identity),
             shell_quote(&format!("{}-cbom.json", clean_project))
@@ -108,11 +108,12 @@ impl CbomAttestor {
 
     /// Formats the CBOM attestation envelope as readable Markdown
     pub fn format_markdown(envelope: &CbomAttestationEnvelope) -> String {
+        let esc = |s: &str| s.replace('`', "'").replace(['\r', '\n'], " ");
         let mut md = String::new();
         md.push_str("# Cryptographic Bill of Materials (CBOM) Supply Chain Attestation\n\n");
-        md.push_str(&format!("* **CBOM SHA-256 Digest:** `{}`\n", envelope.cbom_artifact_sha256));
-        md.push_str(&format!("* **Predicate Specification:** `{}`\n", envelope.predicate_type));
-        md.push_str(&format!("* **Provenance Status:** {}\n\n", envelope.slsa_provenance_summary));
+        md.push_str(&format!("* **CBOM SHA-256 Digest:** `{}`\n", esc(&envelope.cbom_artifact_sha256)));
+        md.push_str(&format!("* **Predicate Specification:** `{}`\n", esc(&envelope.predicate_type)));
+        md.push_str(&format!("* **Provenance Status:** {}\n\n", esc(&envelope.slsa_provenance_summary)));
 
         md.push_str("### Sigstore Cosign Verification Command\n\n```bash\n");
         md.push_str(&envelope.cosign_verification_command);

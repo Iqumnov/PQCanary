@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [ "main" ]
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -19,12 +22,13 @@ jobs:
     - name: Install System Dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y libglib2.0-dev libwebkit2gtk-4.1-dev build-essential curl wget file libssl-dev libudev-dev libayatana-appindicator3-dev librsvg2-dev z3 libz3-dev
+        sudo apt-get install -y --no-install-recommends libglib2.0-dev libwebkit2gtk-4.1-dev build-essential curl wget file libssl-dev libudev-dev libayatana-appindicator3-dev librsvg2-dev z3 libz3-dev
     
     - name: Set up Rust
       uses: dtolnay/rust-toolchain@stable
       with:
         components: clippy, rustfmt
+        targets: wasm32-unknown-unknown
         
     - name: Rust Cache
       uses: Swatinem/rust-cache@v2
@@ -37,6 +41,24 @@ jobs:
       
     - name: Lint with Clippy
       run: cargo clippy --workspace --all-targets -- -D warnings
+
+    - name: Check WebAssembly Target
+      run: cargo clippy -p pqcanary-core --target wasm32-unknown-unknown -- -D warnings
+
+    - name: Check Empirical-Only Feature Build (--no-default-features across core, cli, mcp)
+      run: |
+        cargo clippy -p pqcanary-core -p pqcanary-cli -p pqcanary-mcp --no-default-features -- -D warnings
+        cargo test -p pqcanary-core -p pqcanary-cli -p pqcanary-mcp --no-default-features --lib --bins
+
+    - name: Machine-Verify Generated Lean 4 Proofs with Real Lean 4 Kernel
+      run: |
+        curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:stable
+        export PATH="$HOME/.elan/bin:$PATH"
+        lean proofs/HoTT_PQC.lean
+        cargo run --bin pqcanary -- prove ML-KEM-768 --verify --output /tmp/ml_kem_768.lean
+        cargo run --bin pqcanary -- prove SLH-DSA-128s --verify --output /tmp/slh_dsa_128s.lean
+        cargo run --bin pqcanary -- prove RSA-2048 --verify --output /tmp/rsa_2048.lean
+        cargo run --bin pqcanary -- prove MD5 --verify --output /tmp/md5.lean
 
   build_web:
     name: Build Solid.js UI
@@ -54,8 +76,35 @@ jobs:
         cache: 'pnpm'
         
     - name: Install Dependencies
-      run: pnpm install --no-frozen-lockfile
+      run: pnpm install --frozen-lockfile
       
     - name: Build Web Frontend
       working-directory: ./web
       run: pnpm run build
+
+  build_agents:
+    name: Build & Verify All 4 Runtime Agents (LD_PRELOAD, JVM, eBPF, Win64 DLL)
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install Agent Toolchains (GCC, Clang BPF, OpenJDK 21, MinGW-w64)
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends build-essential clang linux-libc-dev openjdk-21-jdk-headless mingw-w64 openssl
+
+    - name: Compile C LD_PRELOAD, JVM Agent, Kernel TC eBPF Object, and Windows PE64 DLL
+      run: |
+        make -C agents/native-preload
+        make -C agents/jvm-agent
+        make -C agents/ebpf-tls
+        make -C agents/windows-agent
+        ls -lh agents/native-preload/libpqcanary_preload.so agents/jvm-agent/pqcanary-agent.jar agents/ebpf-tls/pqcanary_ebpf_tls.o agents/windows-agent/pqcanary_win_agent.dll
+
+    - name: Live-Test Native LD_PRELOAD and JVM Telemetry Capture
+      run: |
+        PQCANARY_TRACE_FILE=/tmp/ci_trace.jsonl LD_PRELOAD="$(pwd)/agents/native-preload/libpqcanary_preload.so" openssl dgst -md5 /dev/null
+        java -javaagent:"$(pwd)/agents/jvm-agent/pqcanary-agent.jar=/tmp/ci_trace.jsonl" -version
+        grep -q '"agent":"native-preload"' /tmp/ci_trace.jsonl
+        grep -q '"algorithm":"md5"' /tmp/ci_trace.jsonl
+        grep -q '"agent":"jvm-agent"' /tmp/ci_trace.jsonl

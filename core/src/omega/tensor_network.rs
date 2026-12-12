@@ -71,7 +71,11 @@ impl Tensor {
 
     /// Construct a tensor from raw data.
     pub fn from_data(shape: Vec<usize>, data: Vec<Complex>) -> Self {
-        debug_assert_eq!(shape.iter().product::<usize>(), data.len());
+        assert_eq!(
+            shape.iter().product::<usize>(),
+            data.len(),
+            "Tensor data length must match product of shape dimensions"
+        );
         Self { shape, data }
     }
 
@@ -702,12 +706,20 @@ impl TensorAnalyzer {
         result
     }
 
-    /// Von Neumann entropy S = -Tr(ρ log₂ ρ) = -Σ λᵢ log₂ λᵢ.
-    /// Given the Schmidt singular values of a bipartition.
+    /// Von Neumann entropy S = -Tr(ρ log₂ ρ) = -Σ λᵢ log₂ λᵢ (in bits).
+    /// Normalizes squared Schmidt singular values by `Σ σᵢ²` so unnormalized inputs remain valid probability distributions.
     pub fn compute_von_neumann_entropy(&self, singular_values: &[f64]) -> f64 {
+        let total_weight: f64 = singular_values
+            .iter()
+            .filter(|sv| sv.is_finite())
+            .map(|&sv| sv * sv)
+            .sum();
+        if !total_weight.is_finite() || total_weight <= 1e-30 {
+            return 0.0;
+        }
         let entropy: f64 = singular_values.iter().map(|&sv| {
             if !sv.is_finite() { return 0.0; }
-            let lam = sv * sv; // λ = σ² (probability)
+            let lam = (sv * sv) / total_weight;
             if lam > 1e-15 && lam <= 1.0 { -lam * lam.log2() } else { 0.0 }
         }).sum();
         if entropy.is_nan() { 0.0 } else { entropy.max(0.0) }
@@ -749,8 +761,8 @@ impl TensorAnalyzer {
                 let sr_root = svd_r.singular_values[q].max(0.0).sqrt();
                 let mut acc = Complex::ZERO;
                 for b in 0..bond_dim {
-                    // For G_R^T[l, l'] = ⟨Φ^R_l | Φ^R_l'⟩ (without extra conj on L contraction),
-                    // exact cross-gram operator uses U_L†[p, b] * U_R[b, q]
+                    // G_L = U_L Σ_L U_L† and G_R^T = (U_R*) Σ_R U_R^T (since G_R is Hermitian),
+                    // so the cross-Gram factor B_L† B_R uses conj(U_L[b, p]) * conj(U_R[b, q]).
                     acc = acc.add(svd_l.u.get(&[b, p]).conjugate().mul(svd_r.u.get(&[b, q]).conjugate()));
                 }
                 overlap.set(&[p, q], acc.scale(sl_root * sr_root));

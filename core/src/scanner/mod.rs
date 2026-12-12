@@ -72,4 +72,11 @@ pub mod pqc_acme_enrollment;
 pub mod qrng_entropy_evaluator;
 pub mod cmvp_firmware_registry;
 pub mod kmip_wire_protocol;
+pub mod pqc_crypto;
+pub mod pqc_signatures;
+pub mod mtc_verifier;
+pub mod dataflow_engine;
+pub mod runtime_telemetry;
+pub mod llvm_ir_analyzer;
+pub mod jvm_bytecode_analyzer;
 

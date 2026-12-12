@@ -19,11 +19,12 @@ navigation, and automated NIST FIPS PQC remediation directly to your editor.
 
 Features:
 - Real-time buffer scanning on TextChanged (debounced 200ms)
-- 193+ detection signatures (RSA, ECC, Diffie-Hellman, DSA, NIST PQC)
+- 199 detection signatures (RSA, ECC, Diffie-Hellman, DSA, NIST PQC)
 - Built-in Neovim `vim.diagnostic` integration
 - Quickfix and Location list integration (:copen / :lopen)
 - Automated PQC remediation via `:PQCanaryFix`
 - Security health score / grade badge calculation (:PQCanaryStatus)
+- Optional PQMesh fleet synchronization (:PQCanaryMesh)
 - Zero external dependencies: works out-of-the-box with pure Lua and vim.regex
 
 ==============================================================================
@@ -33,7 +34,8 @@ Lazy.nvim:
 >lua
     {
       "Iqumnov/PQCanary",
-      config = function()
+      config = function(plugin)
+        vim.opt.rtp:append(plugin.dir .. "/extensions/neovim")
         require("pqcanary").setup({
           enable_realtime = true,
           debounce_ms = 200,
@@ -46,6 +48,7 @@ Packer.nvim:
 >lua
     use {
       "Iqumnov/PQCanary",
+      rtp = "extensions/neovim",
       config = function()
         require("pqcanary").setup()
       end
@@ -54,7 +57,7 @@ Packer.nvim:
 
 Vim-Plug (Classic Vim / Neovim):
 >vim
-    Plug 'Iqumnov/PQCanary'
+    Plug 'Iqumnov/PQCanary', { 'rtp': 'extensions/neovim' }
 <
 
 ==============================================================================
@@ -63,14 +66,16 @@ Vim-Plug (Classic Vim / Neovim):
 Default configuration table:
 >lua
     require("pqcanary").setup({
-      enable_realtime = true,   -- Run diagnostic scan as you type
-      debounce_ms = 200,        -- Debounce delay for typing events
-      virtual_text = true,      -- Show inline diagnostic virtual text
-      signs = true,             -- Show signs in the gutter
-      underline = true,         -- Underline vulnerable symbols
-      min_severity = "INFO",    -- Minimum severity level ("CRITICAL"|"HIGH"|"MEDIUM"|"LOW"|"INFO")
-      auto_quickfix = false,    -- Automatically open quickfix on scan
-      prefer_cli = false,       -- Use pqcanary CLI binary if available
+      enable_realtime = true,              -- Run diagnostic scan as you type
+      debounce_ms = 200,                   -- Debounce delay for typing events
+      virtual_text = true,                 -- Show inline diagnostic virtual text
+      signs = true,                        -- Show signs in the gutter
+      underline = true,                    -- Underline vulnerable symbols
+      min_severity = "INFO",               -- Minimum severity ("CRITICAL"|"HIGH"|"MEDIUM"|"LOW"|"INFO")
+      auto_quickfix = false,               -- Automatically open quickfix on scan
+      prefer_cli = false,                  -- Use pqcanary CLI binary if available
+      mesh_url = "http://localhost:8080",  -- PQMesh daemon endpoint
+      enable_mesh_sync = false,            -- Sync buffer audit telemetry to PQMesh
     })
 <
 
@@ -85,7 +90,7 @@ Default configuration table:
 
 :PQCanaryFix                                                    *:PQCanaryFix*
     Apply automated post-quantum remediation to the vulnerability under the cursor.
-    For instance, automatically replaces RSA/ECC with ML-KEM-768 or ML-DSA-65.
+    For instance, replaces RSA/ECC with ML-KEM-768 or ML-DSA-65.
 
 :PQCanaryStatus                                              *:PQCanaryStatus*
     Display security posture breakdown and letter grade (A+ through F).
@@ -93,8 +98,20 @@ Default configuration table:
 :PQCanaryToggle                                              *:PQCanaryToggle*
     Toggle real-time linting on and off.
 
+:PQCanaryMesh                                                  *:PQCanaryMesh*
+    Inspect connected PQMesh fleet status from the configured daemon.
+
 ==============================================================================
-5. LICENSE & AUTHORSHIP                                      *pqcanary-license*
+5. DIAGNOSTICS & QUICKFIX                                *pqcanary-diagnostics*
+
+Findings are published into the dedicated `pqcanary` `vim.diagnostic` namespace
+with severity mapping (`CRITICAL`/`HIGH` -> ERROR, `MEDIUM` -> WARN, `LOW` ->
+INFO, `INFO` -> HINT). Use `:PQCanaryQuickfix` (or `:copen`) to navigate across
+all findings in the current buffer, and `require("pqcanary").get_status()` to
+render the live posture grade (`PQ: A+`) in statuslines such as lualine.
+
+==============================================================================
+6. LICENSE & AUTHORSHIP                                      *pqcanary-license*
 
 Copyright (C) 2026 Matvei Igumnov.
 Licensed under the Apache License, Version 2.0.

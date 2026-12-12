@@ -1,8 +1,8 @@
 {
   "name": "pqcanary-vscode",
   "displayName": "PQCanary: Post-Quantum Cryptographic Auditor",
-  "description": "Real-time post-quantum cryptographic security analysis, AST diagnostics, and NIST FIPS 203/204 automated remediation in VS Code.",
-  "version": "0.1.1",
+  "description": "Real-time post-quantum cryptographic security analysis (199 NIST FIPS 203/204/205 rules), inline diagnostics, and safe remediation actions in VS Code.",
+  "version": "0.1.2",
   "publisher": "igumnov-matvei",
   "author": "Matvei Igumnov",
   "license": "Apache-2.0",
@@ -66,8 +66,8 @@
         },
         "pqcanary.enableMeshSync": {
           "type": "boolean",
-          "default": true,
-          "description": "Synchronize cryptographic findings and heartbeats with the local PQMesh fleet bus."
+          "default": false,
+          "description": "Opt-in: synchronize cryptographic findings and heartbeats with the local PQMesh fleet bus."
         },
         "pqcanary.meshUrl": {
           "type": "string",
@@ -106,7 +106,7 @@
   },
   "devDependencies": {
     "@types/node": "^20.19.43",
-    "@types/vscode": "^1.140.0",
+    "@types/vscode": "^1.80.0",
     "typescript": "^5.3.0"
   }
 }

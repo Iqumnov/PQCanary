@@ -1,6 +1,6 @@
 {
   "name": "pqcanary-web",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "SolidStart web interface for PQCanary",
   "author": "Matvei Igumnov",
   "license": "Apache-2.0",
@@ -13,7 +13,7 @@
     "tauri:build": "tauri build",
     "tauri:android:init": "tauri android init --ci",
     "tauri:android:build": "tauri android build --apk",
-    "build:wasm": "node -e \"console.log('Using pre-built WebAssembly package in core/pkg')\""
+    "build:wasm": "cargo build --manifest-path ../core/Cargo.toml --target wasm32-unknown-unknown --release && wasm-bindgen --target web --out-dir ../core/pkg ../target/wasm32-unknown-unknown/release/pqcanary_core.wasm && mkdir -p public/wasm && cp ../core/pkg/pqcanary_core* public/wasm/"
   },
   "dependencies": {
     "@solidjs/meta": "^0.29.3",

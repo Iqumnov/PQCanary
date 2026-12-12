@@ -7,56 +7,33 @@
 (function () {
   'use strict';
 
-  // Track runtime WebCrypto algorithm usages
+  const MAX_ALGOS = 256;
   const capturedWebCryptoAlgos = new Set();
 
-  // Listen to custom events dispatched by the main-world interceptor
-  window.addEventListener('__PQCANARY_CRYPTO_EVENT__', function (e) {
-    if (e.detail && typeof e.detail === 'string') {
-      capturedWebCryptoAlgos.add(e.detail);
-    }
-  });
-
-  // Request replay of any WebCrypto calls captured at document_start before document_idle
+  // Establish private MessageChannel port with MAIN world interceptor so untrusted pages
+  // cannot inject spoofed window CustomEvents after handshake.
   try {
-    window.dispatchEvent(new CustomEvent('__PQCANARY_REQUEST_REPLAY__'));
-  } catch {
-    // Sandboxed DOM guard
-  }
-
-  // Fallback: Also monitor subtle crypto directly if accessible in current world
-  try {
-    if (window.crypto && window.crypto.subtle) {
-      const subtle = window.crypto.subtle;
-      const record = function (algo) {
-        if (!algo) return;
-        if (typeof algo === 'string') {
-          capturedWebCryptoAlgos.add(algo);
-        } else if (algo && algo.name) {
-          const mod = algo.modulusLength ? `-${algo.modulusLength}` : '';
-          const curve = algo.namedCurve ? `-${algo.namedCurve}` : '';
-          capturedWebCryptoAlgos.add(`${algo.name}${mod}${curve}`);
-        }
-      };
-
-      const origGenKey = subtle.generateKey ? subtle.generateKey.bind(subtle) : null;
-      if (origGenKey) {
-        subtle.generateKey = function (algorithm, extractable, keyUsages) {
-          record(algorithm);
-          return origGenKey(algorithm, extractable, keyUsages);
-        };
+    const channel = new MessageChannel();
+    channel.port1.onmessage = function (ev) {
+      const msg = ev.data;
+      if (
+        msg &&
+        msg.type === 'algo' &&
+        typeof msg.value === 'string' &&
+        msg.value.length > 0 &&
+        msg.value.length <= 128 &&
+        capturedWebCryptoAlgos.size < MAX_ALGOS
+      ) {
+        capturedWebCryptoAlgos.add(msg.value);
       }
-
-      const origImpKey = subtle.importKey ? subtle.importKey.bind(subtle) : null;
-      if (origImpKey) {
-        subtle.importKey = function (format, keyData, algorithm, extractable, keyUsages) {
-          record(algorithm);
-          return origImpKey(format, keyData, algorithm, extractable, keyUsages);
-        };
-      }
-    }
+    };
+    window.postMessage(
+      { __pqcanary_handshake__: 'CONNECT_PORT' },
+      window.location.origin === 'null' ? '*' : window.location.origin,
+      [channel.port2]
+    );
   } catch {
-    // Cross-origin restriction / sandboxed iframe guard
+    // Sandboxed iframe / restricted DOM guard
   }
 
   function collectPageCryptoData() {
@@ -67,7 +44,6 @@
       if (el.src) {
         scripts.push({ type: "external", src: el.src });
       } else if (el.textContent) {
-        // Sample inline script content up to 100KB to prevent memory exhaustion
         const contentSample = el.textContent.substring(0, 100000);
         scripts.push({ type: "inline", content: contentSample });
       }
@@ -95,16 +71,20 @@
       content: m.getAttribute("content") || ""
     })).filter(m => m.name.toLowerCase().includes("security") || m.name.toLowerCase().includes("csp") || m.name.toLowerCase().includes("crypto"));
 
-    // Check DOM for security certificates / crypto library signatures
+    // Inspect ONLY executable script URLs and inline script source (never page prose/HTML body!)
     const librarySignatures = [];
-    const htmlText = document.documentElement.innerHTML.substring(0, 150000);
-    if (/CryptoJS/i.test(htmlText)) librarySignatures.push("CryptoJS (Classical Crypto)");
-    if (/JSEncrypt/i.test(htmlText)) librarySignatures.push("JSEncrypt (Classical RSA)");
-    if (/node-forge/i.test(htmlText) || /forge\.pkcs/i.test(htmlText)) librarySignatures.push("Forge (Classical X.509/RSA)");
-    if (/sjcl/i.test(htmlText)) librarySignatures.push("SJCL (Stanford JavaScript Crypto)");
-    if (/elliptic/i.test(htmlText) && !/kyber/i.test(htmlText)) librarySignatures.push("Elliptic (Classical ECC)");
-    if (/kyber/i.test(htmlText) || /ml-kem/i.test(htmlText)) librarySignatures.push("Kyber / ML-KEM (Post-Quantum Safe)");
-    if (/dilithium/i.test(htmlText) || /ml-dsa/i.test(htmlText)) librarySignatures.push("Dilithium / ML-DSA (Post-Quantum Safe)");
+    const scriptCorpus = scripts
+      .map(s => (s.src || "") + "\n" + (s.content || ""))
+      .join("\n")
+      .substring(0, 200000);
+
+    if (/\bCryptoJS\b|crypto-js/i.test(scriptCorpus)) librarySignatures.push("CryptoJS (Classical Crypto)");
+    if (/\bJSEncrypt\b|jsencrypt/i.test(scriptCorpus)) librarySignatures.push("JSEncrypt (Classical RSA)");
+    if (/node-forge|forge\.pkcs|forge\.pki/i.test(scriptCorpus)) librarySignatures.push("Node Forge (Classical X.509/RSA)");
+    if (/\bsjcl\b/i.test(scriptCorpus)) librarySignatures.push("SJCL (Stanford JavaScript Crypto)");
+    if (/(?:require\(['"]elliptic['"]\)|elliptic(?:\.min)?\.js)/i.test(scriptCorpus)) librarySignatures.push("Elliptic (Classical ECC)");
+    if (/\b(?:ml[-_]?kem|crystals[-_]?kyber|kyber(?:512|768|1024))\b/i.test(scriptCorpus)) librarySignatures.push("ML-KEM / Kyber (Post-Quantum Safe)");
+    if (/\b(?:ml[-_]?dsa|crystals[-_]?dilithium|slh[-_]?dsa)\b/i.test(scriptCorpus)) librarySignatures.push("ML-DSA / SLH-DSA (Post-Quantum Safe)");
 
     return {
       url: window.location.href,
@@ -123,7 +103,7 @@
 
   // Handle messages from extension popup and background worker
   chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-    if (request.action === "getPageCryptoData") {
+    if (request && request.action === "getPageCryptoData") {
       const data = collectPageCryptoData();
       sendResponse(data);
     }

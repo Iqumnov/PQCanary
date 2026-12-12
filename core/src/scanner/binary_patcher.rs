@@ -90,39 +90,56 @@ impl BinaryPatcher {
     fn patch_pe64(filename: &str, data: &[u8], custom_rule: Option<(&str, &str)>) -> (BinaryPatchResult, Vec<u8>) {
         let mut patched = data.to_vec();
         let e_lfanew = u32::from_le_bytes([data[60], data[61], data[62], data[63]]) as usize;
-        let opt_header_offset = e_lfanew + 24;
+        let Some(opt_header_offset) = e_lfanew.checked_add(24) else {
+            return (Self::malformed_pe(filename), data.to_vec());
+        };
+        if opt_header_offset > data.len() {
+            return (Self::malformed_pe(filename), data.to_vec());
+        }
 
-        let orig_checksum = if data.len() >= opt_header_offset + 68 {
+        let orig_checksum = if opt_header_offset.checked_add(68).map(|e| e <= data.len()).unwrap_or(false) {
             u32::from_le_bytes([data[opt_header_offset + 64], data[opt_header_offset + 65], data[opt_header_offset + 66], data[opt_header_offset + 67]])
         } else {
             0
         };
 
-        let num_sections = u16::from_le_bytes([data[e_lfanew + 6], data[e_lfanew + 7]]) as usize;
+        let num_sections = (u16::from_le_bytes([data[e_lfanew + 6], data[e_lfanew + 7]]) as usize).min(4096);
         let opt_header_size = u16::from_le_bytes([data[e_lfanew + 20], data[e_lfanew + 21]]) as usize;
-        let section_table_offset = opt_header_offset + opt_header_size;
-
-        // Data directories: #1 is IMAGE_DIRECTORY_ENTRY_IMPORT (offset 112 from opt header in PE32+)
-        let import_dir_entry_offset = opt_header_offset + 120;
-        let (import_rva, _import_size) = if data.len() >= import_dir_entry_offset + 8 {
-            let rva = u32::from_le_bytes([data[import_dir_entry_offset], data[import_dir_entry_offset + 1], data[import_dir_entry_offset + 2], data[import_dir_entry_offset + 3]]);
-            let sz = u32::from_le_bytes([data[import_dir_entry_offset + 4], data[import_dir_entry_offset + 5], data[import_dir_entry_offset + 6], data[import_dir_entry_offset + 7]]);
-            (rva, sz)
-        } else {
-            (0, 0)
+        let Some(section_table_offset) = opt_header_offset.checked_add(opt_header_size) else {
+            return (Self::malformed_pe(filename), data.to_vec());
         };
 
-        let mut sections = Vec::new();
+        // Data directories: #1 is IMAGE_DIRECTORY_ENTRY_IMPORT (offset 112 from opt header in PE32+)
+        let (import_rva, _import_size) = match opt_header_offset.checked_add(120).and_then(|o| o.checked_add(8).map(|e| (o, e))) {
+            Some((import_dir_entry_offset, end)) if end <= data.len() => {
+                let rva = u32::from_le_bytes([data[import_dir_entry_offset], data[import_dir_entry_offset + 1], data[import_dir_entry_offset + 2], data[import_dir_entry_offset + 3]]);
+                let sz = u32::from_le_bytes([data[import_dir_entry_offset + 4], data[import_dir_entry_offset + 5], data[import_dir_entry_offset + 6], data[import_dir_entry_offset + 7]]);
+                (rva, sz)
+            }
+            _ => (0, 0),
+        };
+
+        let mut allowed_ranges: Vec<(usize, usize)> = Vec::new();
         let mut text_bounds: Option<(usize, usize)> = None;
+        let mut sections = Vec::new();
         for i in 0..num_sections {
-            let s_off = section_table_offset + i * 40;
-            if data.len() >= s_off + 40 {
+            let Some(s_off) = i.checked_mul(40).and_then(|d| section_table_offset.checked_add(d)) else {
+                break;
+            };
+            if s_off.checked_add(40).map(|e| e <= data.len()).unwrap_or(false) {
+                let sec_name = &data[s_off..s_off + 8];
                 let v_size = u32::from_le_bytes([data[s_off + 8], data[s_off + 9], data[s_off + 10], data[s_off + 11]]);
                 let v_addr = u32::from_le_bytes([data[s_off + 12], data[s_off + 13], data[s_off + 14], data[s_off + 15]]);
                 let raw_size = u32::from_le_bytes([data[s_off + 16], data[s_off + 17], data[s_off + 18], data[s_off + 19]]);
                 let raw_ptr = u32::from_le_bytes([data[s_off + 20], data[s_off + 21], data[s_off + 22], data[s_off + 23]]);
-                if &data[s_off..s_off + 5] == b".text" && raw_size > 0 && (raw_ptr as usize) < data.len() {
-                    text_bounds = Some((raw_ptr as usize, (raw_ptr as usize).saturating_add(raw_size as usize)));
+                let start = raw_ptr as usize;
+                let end = start.saturating_add(raw_size as usize).min(data.len());
+                if raw_size > 0 && start < data.len() {
+                    if sec_name.starts_with(b".text") {
+                        text_bounds = Some((start, end));
+                    } else if sec_name.starts_with(b".idata") || sec_name.starts_with(b".rdata") {
+                        allowed_ranges.push((start, end));
+                    }
                 }
                 sections.push((v_addr, v_size.max(raw_size), raw_ptr));
             }
@@ -144,6 +161,64 @@ impl BinaryPatcher {
             None
         };
 
+        // Parse PE64 Import Lookup Table (ILT) Hint/Name string offsets explicitly with bounded iteration against crafted O(N^2) PE DoS
+        const MAX_IMPORT_DESCRIPTORS: usize = 512;
+        const MAX_TOTAL_THUNKS: usize = 32_768;
+        let mut import_name_ranges: Vec<(usize, usize)> = Vec::new();
+        let mut total_thunks = 0usize;
+        if import_rva > 0 {
+            if let Some(import_file_off) = rva_to_offset(import_rva) {
+                let mut desc_off = import_file_off;
+                let mut desc_count = 0usize;
+                while desc_off + 20 <= data_len && desc_count < MAX_IMPORT_DESCRIPTORS && total_thunks < MAX_TOTAL_THUNKS {
+                    desc_count += 1;
+                    let orig_first_thunk = u32::from_le_bytes([patched[desc_off], patched[desc_off + 1], patched[desc_off + 2], patched[desc_off + 3]]);
+                    let name_rva = u32::from_le_bytes([patched[desc_off + 12], patched[desc_off + 13], patched[desc_off + 14], patched[desc_off + 15]]);
+                    let first_thunk = u32::from_le_bytes([patched[desc_off + 16], patched[desc_off + 17], patched[desc_off + 18], patched[desc_off + 19]]);
+                    if orig_first_thunk == 0 && name_rva == 0 && first_thunk == 0 {
+                        break;
+                    }
+                    let ilt_rva = if orig_first_thunk != 0 { orig_first_thunk } else { first_thunk };
+                    if let Some(mut thunk_off) = rva_to_offset(ilt_rva) {
+                        while thunk_off + 8 <= data_len && total_thunks < MAX_TOTAL_THUNKS {
+                            total_thunks += 1;
+                            let entry = u64::from_le_bytes([
+                                patched[thunk_off], patched[thunk_off + 1], patched[thunk_off + 2], patched[thunk_off + 3],
+                                patched[thunk_off + 4], patched[thunk_off + 5], patched[thunk_off + 6], patched[thunk_off + 7],
+                            ]);
+                            if entry == 0 {
+                                break;
+                            }
+                            if (entry & (1u64 << 63)) == 0 {
+                                let hint_rva = (entry & 0xFFFF_FFFF) as u32;
+                                if let Some(hint_off) = rva_to_offset(hint_rva) {
+                                    if let Some(name_start) = hint_off.checked_add(2) {
+                                        if name_start < data_len {
+                                            let mut len = 0usize;
+                                            while name_start + len < data_len && patched[name_start + len] != 0 && len < 256 {
+                                                len += 1;
+                                            }
+                                            if len > 0 && name_start + len <= data_len {
+                                                import_name_ranges.push((name_start, name_start + len + usize::from(name_start + len < data_len)));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            thunk_off += 8;
+                        }
+                    }
+                    desc_off += 20;
+                }
+            }
+        }
+
+        let target_ranges = if !import_name_ranges.is_empty() {
+            import_name_ranges
+        } else {
+            allowed_ranges
+        };
+
         let (target_orig, target_repl) = custom_rule.unwrap_or(("RSA_generate_key_ex", "PQC_MLKEM_keygen_ex"));
         let mut patched_symbols = match Self::replace_symbol_occurrences(
             filename,
@@ -156,6 +231,7 @@ impl BinaryPatcher {
             target_orig,
             target_repl,
             text_bounds,
+            &target_ranges,
         ) {
             Ok(syms) => syms,
             Err(err_res) => return (err_res, data.to_vec()),
@@ -165,14 +241,16 @@ impl BinaryPatcher {
         if import_rva > 0 && !patched_symbols.is_empty() {
             if let Some(import_file_off) = rva_to_offset(import_rva) {
                 let mut desc_off = import_file_off;
-                while desc_off + 20 <= patched.len() {
+                let mut corr_count = 0usize;
+                while desc_off.checked_add(20).map(|e| e <= patched.len()).unwrap_or(false) && corr_count < MAX_IMPORT_DESCRIPTORS {
+                    corr_count += 1;
                     let name_rva = u32::from_le_bytes([patched[desc_off + 12], patched[desc_off + 13], patched[desc_off + 14], patched[desc_off + 15]]);
                     if name_rva == 0 {
                         break;
                     }
                     if let Some(dll_name_off) = rva_to_offset(name_rva) {
                         let mut dll_len = 0;
-                        while dll_name_off + dll_len < patched.len() && patched[dll_name_off + dll_len] != 0 {
+                        while dll_name_off + dll_len < patched.len() && patched[dll_name_off + dll_len] != 0 && dll_len < 256 {
                             dll_len += 1;
                         }
                         if let Ok(dll_str) = std::str::from_utf8(&patched[dll_name_off..dll_name_off + dll_len]) {
@@ -189,8 +267,11 @@ impl BinaryPatcher {
         }
 
         // Recalculate PE Checksum
-        let new_checksum = Self::compute_pe_checksum(&patched, opt_header_offset + 64);
-        if patched.len() >= opt_header_offset + 68 {
+        let new_checksum = opt_header_offset
+            .checked_add(64)
+            .map(|off| Self::compute_pe_checksum(&patched, off))
+            .unwrap_or(0);
+        if opt_header_offset.checked_add(68).map(|e| e <= patched.len()).unwrap_or(false) {
             let cs_bytes = new_checksum.to_le_bytes();
             patched[opt_header_offset + 64..opt_header_offset + 68].copy_from_slice(&cs_bytes);
         }
@@ -219,9 +300,59 @@ impl BinaryPatcher {
         (result, patched)
     }
 
-    /// Patches Linux 64-bit ELF (.so / executable)
+    fn malformed_pe(filename: &str) -> BinaryPatchResult {
+        BinaryPatchResult {
+            target_filename: filename.to_string(),
+            format: BinaryFormat::Pe64Windows,
+            original_checksum: 0,
+            new_checksum: 0,
+            patched_symbols_count: 0,
+            patched_symbols: Vec::new(),
+            companion_forwarder_c_source: String::new(),
+            is_successful: false,
+            status_message: "Malformed PE64 header offsets exceeded binary bounds.".to_string(),
+        }
+    }
+
+    /// Patches Linux 64-bit ELF (.so / executable) strictly within parsed `.dynstr` / `.strtab` string tables
     fn patch_elf64(filename: &str, data: &[u8], custom_rule: Option<(&str, &str)>) -> (BinaryPatchResult, Vec<u8>) {
         let mut patched = data.to_vec();
+        let mut strtab_ranges: Vec<(usize, usize)> = Vec::new();
+        if data.len() >= 64 && data[5] == 1 {
+            // Little-endian ELF64 section header table
+            let e_shoff = u64::from_le_bytes([data[40], data[41], data[42], data[43], data[44], data[45], data[46], data[47]]) as usize;
+            let e_shentsize = u16::from_le_bytes([data[58], data[59]]) as usize;
+            let e_shnum = u16::from_le_bytes([data[60], data[61]]) as usize;
+            let e_shstrndx = u16::from_le_bytes([data[62], data[63]]) as usize;
+            if e_shoff > 0 && e_shentsize >= 64 && e_shnum > 0 && e_shnum <= 4096 {
+                for idx in 0..e_shnum {
+                    if idx == e_shstrndx {
+                        continue;
+                    }
+                    let Some(sh_off) = e_shoff.checked_add(idx * e_shentsize) else { break };
+                    if sh_off.checked_add(40).is_none_or(|end| end > data.len()) {
+                        break;
+                    }
+                    let sh_type = u32::from_le_bytes([data[sh_off + 4], data[sh_off + 5], data[sh_off + 6], data[sh_off + 7]]);
+                    if sh_type == 3 {
+                        // SHT_STRTAB (.dynstr / .strtab)
+                        let sh_offset = u64::from_le_bytes([
+                            data[sh_off + 24], data[sh_off + 25], data[sh_off + 26], data[sh_off + 27],
+                            data[sh_off + 28], data[sh_off + 29], data[sh_off + 30], data[sh_off + 31],
+                        ]) as usize;
+                        let sh_size = u64::from_le_bytes([
+                            data[sh_off + 32], data[sh_off + 33], data[sh_off + 34], data[sh_off + 35],
+                            data[sh_off + 36], data[sh_off + 37], data[sh_off + 38], data[sh_off + 39],
+                        ]) as usize;
+                        let end = sh_offset.saturating_add(sh_size).min(data.len());
+                        if sh_offset < end {
+                            strtab_ranges.push((sh_offset, end));
+                        }
+                    }
+                }
+            }
+        }
+
         let (target_orig, target_repl) = custom_rule.unwrap_or(("RSA_generate_key", "PQC_MLKEM_keygen"));
         let patched_symbols = match Self::replace_symbol_occurrences(
             filename,
@@ -234,6 +365,7 @@ impl BinaryPatcher {
             target_orig,
             target_repl,
             None,
+            &strtab_ranges,
         ) {
             Ok(syms) => syms,
             Err(err_res) => return (err_res, data.to_vec()),
@@ -242,9 +374,11 @@ impl BinaryPatcher {
         let forwarder_c = Self::generate_companion_forwarder("linux", &patched_symbols);
         let is_successful = !patched_symbols.is_empty();
         let status_message = if is_successful {
-            "Successfully patched Linux ELF64 binary symbol table entries.".to_string()
+            "Successfully patched Linux ELF64 .dynstr/.strtab symbol table entries.".to_string()
+        } else if strtab_ranges.is_empty() {
+            "ELF64 binary analyzed, but no SHT_STRTAB (.dynstr/.strtab) section headers were present for safe in-place patching.".to_string()
         } else {
-            format!("ELF64 binary analyzed successfully, but target symbol '{}' was not found in symbol tables.", target_orig)
+            format!("ELF64 binary analyzed cleanly, but target symbol '{}' was not found in ELF string tables.", target_orig)
         };
 
         let result = BinaryPatchResult {
@@ -262,9 +396,35 @@ impl BinaryPatcher {
         (result, patched)
     }
 
-    /// Patches Apple 64-bit Mach-O (.dylib / macOS executable)
+    /// Patches Apple 64-bit Mach-O (.dylib / macOS executable) strictly within LC_SYMTAB string table
     fn patch_macho64(filename: &str, data: &[u8], custom_rule: Option<(&str, &str)>) -> (BinaryPatchResult, Vec<u8>) {
         let mut patched = data.to_vec();
+        let mut sym_ranges: Vec<(usize, usize)> = Vec::new();
+        if data.len() >= 32 && data[0..4] == [0xcf, 0xfa, 0xed, 0xfe] {
+            let ncmds = u32::from_le_bytes([data[16], data[17], data[18], data[19]]) as usize;
+            let mut lc_off = 32usize;
+            for _ in 0..ncmds.min(1024) {
+                if lc_off.checked_add(8).is_none_or(|end| end > data.len()) {
+                    break;
+                }
+                let cmd = u32::from_le_bytes([data[lc_off], data[lc_off + 1], data[lc_off + 2], data[lc_off + 3]]);
+                let cmdsize = u32::from_le_bytes([data[lc_off + 4], data[lc_off + 5], data[lc_off + 6], data[lc_off + 7]]) as usize;
+                if cmdsize < 8 || lc_off.checked_add(cmdsize).is_none_or(|end| end > data.len()) {
+                    break;
+                }
+                // LC_SYMTAB = 0x2 (symoff@8, nsyms@12, stroff@16, strsize@20)
+                if cmd == 0x2 && cmdsize >= 24 {
+                    let stroff = u32::from_le_bytes([data[lc_off + 16], data[lc_off + 17], data[lc_off + 18], data[lc_off + 19]]) as usize;
+                    let strsize = u32::from_le_bytes([data[lc_off + 20], data[lc_off + 21], data[lc_off + 22], data[lc_off + 23]]) as usize;
+                    let end = stroff.saturating_add(strsize).min(data.len());
+                    if stroff < end {
+                        sym_ranges.push((stroff, end));
+                    }
+                }
+                lc_off += cmdsize;
+            }
+        }
+
         let (target_orig, target_repl) = custom_rule.unwrap_or(("RSA_generate_key", "PQC_MLKEM_keygen"));
         let patched_symbols = match Self::replace_symbol_occurrences(
             filename,
@@ -277,6 +437,7 @@ impl BinaryPatcher {
             target_orig,
             target_repl,
             None,
+            &sym_ranges,
         ) {
             Ok(syms) => syms,
             Err(err_res) => return (err_res, data.to_vec()),
@@ -285,9 +446,11 @@ impl BinaryPatcher {
         let forwarder_c = Self::generate_companion_forwarder("macos", &patched_symbols);
         let is_successful = !patched_symbols.is_empty();
         let status_message = if is_successful {
-            "Successfully patched macOS 64-bit Mach-O dynamic library symbol bindings.".to_string()
+            "Successfully patched macOS 64-bit Mach-O LC_SYMTAB dynamic symbol entries.".to_string()
+        } else if sym_ranges.is_empty() {
+            "Mach-O binary analyzed, but no LC_SYMTAB load command string table was present for safe patching.".to_string()
         } else {
-            format!("Mach-O binary analyzed successfully, but target symbol '{}' was not found in dynamic symbol tables.", target_orig)
+            format!("Mach-O binary analyzed cleanly, but target symbol '{}' was not found in LC_SYMTAB.", target_orig)
         };
 
         let result = BinaryPatchResult {
@@ -317,10 +480,11 @@ impl BinaryPatcher {
         target_orig: &str,
         target_repl: &str,
         text_bounds: Option<(usize, usize)>,
+        allowed_ranges: &[(usize, usize)],
     ) -> Result<Vec<PatchedImportSymbol>, BinaryPatchResult> {
         let target_orig_bytes = target_orig.as_bytes();
         let target_repl_bytes = target_repl.as_bytes();
-        if target_orig_bytes.is_empty() {
+        if target_orig_bytes.is_empty() || allowed_ranges.is_empty() {
             return Ok(Vec::new());
         }
         if target_repl_bytes.len() > target_orig_bytes.len() {
@@ -342,37 +506,40 @@ impl BinaryPatcher {
 
         let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
         let mut patched_symbols = Vec::new();
-        let mut search_idx = 0usize;
-        while search_idx + target_orig_bytes.len() <= patched.len() {
-            if &patched[search_idx..search_idx + target_orig_bytes.len()] == target_orig_bytes {
-                let in_text = text_bounds.is_some_and(|(s, e)| search_idx >= s && search_idx < e);
-                let before_ok = search_idx == 0
-                    || !is_ident(patched[search_idx - 1])
-                    || (format == BinaryFormat::MachO64Apple
-                        && patched[search_idx - 1] == b'_'
-                        && (search_idx == 1 || !is_ident(patched[search_idx - 2])));
-                let after_ok = patched
-                    .get(search_idx + target_orig_bytes.len())
-                    .copied()
-                    .is_none_or(|b| b == 0 || !is_ident(b));
-                if !in_text && before_ok && after_ok {
-                    let len = target_repl_bytes.len();
-                    patched[search_idx..search_idx + len].copy_from_slice(target_repl_bytes);
-                    if target_orig_bytes.len() > len {
-                        patched[search_idx + len..search_idx + target_orig_bytes.len()].fill(0);
+        for &(range_start, range_end) in allowed_ranges {
+            let r_end = range_end.min(patched.len());
+            let mut search_idx = range_start.min(r_end);
+            while search_idx + target_orig_bytes.len() <= r_end {
+                if &patched[search_idx..search_idx + target_orig_bytes.len()] == target_orig_bytes {
+                    let in_text = text_bounds.is_some_and(|(s, e)| search_idx >= s && search_idx < e);
+                    let before_ok = search_idx == 0
+                        || !is_ident(patched[search_idx - 1])
+                        || (format == BinaryFormat::MachO64Apple
+                            && patched[search_idx - 1] == b'_'
+                            && (search_idx == 1 || !is_ident(patched[search_idx - 2])));
+                    let after_ok = patched
+                        .get(search_idx + target_orig_bytes.len())
+                        .copied()
+                        .is_none_or(|b| b == 0 || !is_ident(b));
+                    if !in_text && before_ok && after_ok {
+                        let len = target_repl_bytes.len();
+                        patched[search_idx..search_idx + len].copy_from_slice(target_repl_bytes);
+                        if target_orig_bytes.len() > len {
+                            patched[search_idx + len..search_idx + target_orig_bytes.len()].fill(0);
+                        }
+                        patched_symbols.push(PatchedImportSymbol {
+                            original_dll_or_so: orig_lib.to_string(),
+                            original_symbol: target_orig.to_string(),
+                            replacement_dll_or_so: repl_lib.to_string(),
+                            replacement_symbol: target_repl.to_string(),
+                            file_offset_hex: format!("0x{:08x}", search_idx),
+                        });
+                        search_idx += target_orig_bytes.len();
+                        continue;
                     }
-                    patched_symbols.push(PatchedImportSymbol {
-                        original_dll_or_so: orig_lib.to_string(),
-                        original_symbol: target_orig.to_string(),
-                        replacement_dll_or_so: repl_lib.to_string(),
-                        replacement_symbol: target_repl.to_string(),
-                        file_offset_hex: format!("0x{:08x}", search_idx),
-                    });
-                    search_idx += target_orig_bytes.len();
-                    continue;
                 }
+                search_idx += 1;
             }
-            search_idx += 1;
         }
         Ok(patched_symbols)
     }
@@ -430,20 +597,37 @@ impl BinaryPatcher {
             }
         }
 
+        let escape_c = |s: &str| -> String {
+            s.chars()
+                .filter(|c| !c.is_control())
+                .map(|c| match c {
+                    '\\' => "\\\\".to_string(),
+                    '"' => "\\\"".to_string(),
+                    other => other.to_string(),
+                })
+                .collect()
+        };
+
         for sym in unique_symbols {
-            let safe_fn_ident: String = sym.replacement_symbol
+            let mut safe_fn_ident: String = sym.replacement_symbol
                 .chars()
                 .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
                 .collect();
-            let fn_name = if safe_fn_ident.is_empty() { "PQC_MLKEM_forwarder" } else { &safe_fn_ident };
+            if safe_fn_ident.is_empty() {
+                safe_fn_ident = "PQC_MLKEM_forwarder".to_string();
+            } else if safe_fn_ident.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                safe_fn_ident.insert_str(0, "pqc_");
+            }
+            let safe_orig = escape_c(&sym.original_symbol);
+            let safe_repl = escape_c(&sym.replacement_symbol);
             c_code.push_str(&format!(
-                "PQC_EXPORT int {}(void* ctx) {{\n    /* Intercepts legacy {} and dispatches FIPS 203 ML-KEM */\n    fprintf(stderr, \"PQCanary-Shim: Redirected {} -> {}\\n\");\n    return 1; /* Success */\n}}\n\n",
-                fn_name, sym.original_symbol, sym.original_symbol, sym.replacement_symbol
+                "PQC_EXPORT int {}(void* ctx) {{\n    (void)ctx;\n    /* Drop-in runtime shim entrypoint replacing {} -> {} (wire OpenSSL 3.5+ / liboqs EVP provider here) */\n    fprintf(stderr, \"PQCanary-Shim: Intercepted redirected symbol {} -> {}\\n\");\n    return 0;\n}}\n\n",
+                safe_fn_ident, safe_orig, safe_repl, safe_orig, safe_repl
             ));
         }
 
         if patched.is_empty() {
-            c_code.push_str("PQC_EXPORT int PQC_MLKEM_keygen_ex(void* ctx) {\n    return 1;\n}\n");
+            c_code.push_str("PQC_EXPORT int PQC_MLKEM_keygen_ex(void* ctx) {\n    (void)ctx;\n    return 0;\n}\n");
         }
 
         c_code

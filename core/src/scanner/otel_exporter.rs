@@ -46,10 +46,7 @@ impl OtelCryptoExporter {
         };
 
         let mut records = Vec::new();
-        let base_timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0);
+        let base_timestamp = crate::current_unix_nanos();
 
         for (idx, f) in findings.iter().enumerate() {
             let qr = f.quantum_risk.as_deref().unwrap_or("VULNERABLE");
@@ -63,16 +60,36 @@ impl OtelCryptoExporter {
                 || desc_lower.contains("hybrid")
                 || rule.to_ascii_uppercase().contains("HYBRID");
 
+            let has_word = |haystack: &str, needle: &str| -> bool {
+                let h = haystack.as_bytes();
+                let n = needle.as_bytes();
+                if n.is_empty() || h.len() < n.len() {
+                    return false;
+                }
+                for i in 0..=h.len() - n.len() {
+                    if &h[i..i + n.len()] == n {
+                        let left_ok = i == 0 || !h[i - 1].is_ascii_alphanumeric();
+                        let right_ok = i + n.len() == h.len() || !h[i + n.len()].is_ascii_alphanumeric();
+                        if left_ok && right_ok {
+                            return true;
+                        }
+                    }
+                }
+                false
+            };
+
             let op = if vc_lower.contains("ffi") || vc_lower.contains("memory") {
                 "memory_safety"
             } else if vc_lower.contains("tls") || vc_lower.contains("ssh") || vc_lower.contains("transit") {
                 "transport_security"
-            } else if vc_lower.contains("hash") || desc_lower.contains("md5") || desc_lower.contains("sha") {
+            } else if vc_lower.contains("hash") || has_word(&desc_lower, "md5") || has_word(&desc_lower, "sha1") || desc_lower.contains("sha-") || desc_lower.contains("sha2") || desc_lower.contains("sha3") {
                 "digest_hashing"
-            } else if vc_lower.contains("symmetric") || desc_lower.contains("aes") || desc_lower.contains("des") {
-                "symmetric_encryption"
-            } else if vc_lower.contains("signature") || desc_lower.contains("dsa") || desc_lower.contains("ecdsa") {
+            } else if vc_lower.contains("signature") || has_word(&desc_lower, "dsa") || has_word(&desc_lower, "ecdsa") || desc_lower.contains("ml-dsa") || desc_lower.contains("slh-dsa") {
                 "digital_signature"
+            } else if vc_lower.contains("asymmetric") || has_word(&desc_lower, "rsa") || has_word(&desc_lower, "ecdh") || desc_lower.contains("ml-kem") {
+                "key_exchange_or_asymmetric"
+            } else if has_word(&vc_lower, "symmetric") || has_word(&desc_lower, "aes") || has_word(&desc_lower, "des") || desc_lower.contains("3des") || has_word(&desc_lower, "rc4") || desc_lower.contains("chacha") {
+                "symmetric_encryption"
             } else {
                 "key_exchange_or_asymmetric"
             };

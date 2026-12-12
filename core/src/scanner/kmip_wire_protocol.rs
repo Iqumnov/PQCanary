@@ -78,13 +78,49 @@ impl KmipWireProtocol {
         let mut req_payload = Vec::new();
         // Common Template-Attribute (Tag 0x42001F, Structure)
         let mut template_attr = Vec::new();
-        // Cryptographic Algorithm (Tag 0x420028, Enumeration): ML-KEM = 0x00000020, ML-DSA = 0x00000021
-        let algo_code = if algorithm.to_uppercase().contains("DSA") { 0x00000021 } else { 0x00000020 };
+        // Official OASIS KMIP 3.0 Cryptographic Algorithm Enumeration (Tag 0x420028):
+        //   ML-KEM-512 = 0x39, ML-KEM-768 = 0x3A, ML-KEM-1024 = 0x3B
+        //   ML-DSA-44  = 0x3C, ML-DSA-65  = 0x3D, ML-DSA-87   = 0x3E
+        //   SLH-DSA-*  = 0x3F..=0x4A, XMSS = 0x32, RSA = 0x04, ECDSA = 0x06, AES = 0x03, DES = 0x01
+        let algo_upper = algorithm.to_uppercase();
+        let (algo_code, usage_mask): (u32, i32) = if algo_upper.contains("SLH") || algo_upper.contains("SPHINCS") {
+            let c = if algo_upper.contains("256") { 0x00000043 } else if algo_upper.contains("192") { 0x00000041 } else { 0x0000003F };
+            (c, 0x00000001 | 0x00000002) // Sign | Verify
+        } else if algo_upper.contains("ECDSA") {
+            (0x00000006, 0x00000001 | 0x00000002)
+        } else if algo_upper.contains("ML-DSA") || algo_upper.contains("MLDSA") || algo_upper.contains("DILITHIUM") {
+            let c = match length_bits {
+                44 => 0x0000003C,
+                87 => 0x0000003E,
+                _ => 0x0000003D,
+            };
+            (c, 0x00000001 | 0x00000002) // Sign | Verify
+        } else if algo_upper.contains("DSA") {
+            (0x00000005, 0x00000001 | 0x00000002) // Classical NIST FIPS 186 DSA
+        } else if algo_upper.contains("XMSS") {
+            (0x00000032, 0x00000001 | 0x00000002)
+        } else if algo_upper.contains("RSA") {
+            (0x00000004, 0x00000004 | 0x00000008) // Encrypt | Decrypt
+        } else if algo_upper.contains("AES") {
+            (0x00000003, 0x00000004 | 0x00000008)
+        } else if algo_upper.contains("DES") {
+            (0x00000001, 0x00000004 | 0x00000008)
+        } else if algo_upper.contains("ML-KEM") || algo_upper.contains("MLKEM") || algo_upper.contains("KYBER") {
+            let c = match length_bits {
+                512 => 0x00000039,
+                1024 => 0x0000003B,
+                _ => 0x0000003A,
+            };
+            (c, 0x00000004 | 0x00000008 | 0x00000020) // Encrypt | Decrypt | DeriveKey
+        } else {
+            // Unrecognized/non-standard algorithm: do NOT silently upgrade to ML-KEM
+            (0x00000000, 0x00000000)
+        };
         Self::append_enum(&mut template_attr, 0x420028, algo_code);
         // Cryptographic Length (Tag 0x42002A, Integer): 768 / 1024 / 65
         Self::append_integer(&mut template_attr, 0x42002A, length_bits as i32);
-        // Cryptographic Usage Mask (Tag 0x42002C, Integer): 0x00001004 (Encrypt/Decrypt/DeriveKey)
-        Self::append_integer(&mut template_attr, 0x42002C, 0x00001004);
+        // Cryptographic Usage Mask (Tag 0x42002C, Integer)
+        Self::append_integer(&mut template_attr, 0x42002C, usage_mask);
 
         Self::append_structure(&mut req_payload, 0x42001F, &template_attr);
         Self::append_structure(&mut batch_item, 0x420079, &req_payload);
@@ -100,7 +136,98 @@ impl KmipWireProtocol {
         buf
     }
 
-    /// Decodes a KMIP TTLV frame and extracts post-quantum key management status
+    /// Transmits a binary KMIP TTLV request frame over TCP or TLS (port 5696) to an SSRF-validated KMIP server
+    /// and decodes the live server TTLV response frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn send_kmip_request(
+        endpoint: &str,
+        frame: &[u8],
+        use_tls: bool,
+    ) -> Result<KmipBatchOperationResult, String> {
+        use std::sync::Arc;
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpStream;
+
+        let clean = endpoint
+            .trim()
+            .trim_start_matches("kmip+tls://")
+            .trim_start_matches("kmip://")
+            .trim_start_matches("tls://");
+        let (host, parsed_port) = crate::scanner::network_tls::NetworkTlsProbe::parse_target(clean);
+        let has_explicit_port = if clean.starts_with('[') {
+            clean.contains("]:")
+        } else {
+            clean.parse::<std::net::Ipv6Addr>().is_err() && clean.contains(':')
+        };
+        let port = if has_explicit_port { parsed_port } else { 5696 };
+
+        let addrs = crate::api::resolve_validated_addrs(&host, port)
+            .await
+            .map_err(|e| format!("SSRF protection blocked KMIP endpoint '{}': {}", endpoint, e))?;
+
+        let tcp = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(addrs.as_slice()))
+            .await
+            .map_err(|_| format!("KMIP connection timeout to {}:{}", host, port))?
+            .map_err(|e| format!("KMIP TCP connection failed to {}:{}: {}", host, port, e))?;
+
+        let mut hdr = [0u8; 8];
+        let mut response_bytes = Vec::new();
+        if use_tls {
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add_trust_anchors(webpki_roots::TLS_SERVER_ROOTS.iter().map(|ta| {
+                rustls::OwnedTrustAnchor::from_subject_spki_name_constraints(
+                    ta.subject,
+                    ta.spki,
+                    ta.name_constraints,
+                )
+            }));
+            let cfg = rustls::ClientConfig::builder()
+                .with_safe_defaults()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            let connector = tokio_rustls::TlsConnector::from(Arc::new(cfg));
+            let sni = rustls::ServerName::try_from(host.as_str())
+                .map_err(|_| format!("Invalid KMIP TLS server name '{}'", host))?;
+            let mut tls = tokio::time::timeout(Duration::from_secs(5), connector.connect(sni, tcp))
+                .await
+                .map_err(|_| format!("KMIP TLS handshake timeout with {}:{}", host, port))?
+                .map_err(|e| format!("KMIP TLS handshake failed: {}", e))?;
+            tls.write_all(frame).await.map_err(|e| format!("KMIP TLS write error: {}", e))?;
+            tokio::time::timeout(Duration::from_secs(5), tls.read_exact(&mut hdr))
+                .await
+                .map_err(|_| "KMIP TLS response header timeout".to_string())?
+                .map_err(|e| format!("KMIP TLS header read error: {}", e))?;
+            let body_len = (u32::from_be_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]) as usize).min(1_048_576);
+            let mut body = vec![0u8; body_len];
+            tokio::time::timeout(Duration::from_secs(5), tls.read_exact(&mut body))
+                .await
+                .map_err(|_| "KMIP TLS response body timeout".to_string())?
+                .map_err(|e| format!("KMIP TLS body read error: {}", e))?;
+            response_bytes.extend_from_slice(&hdr);
+            response_bytes.extend_from_slice(&body);
+        } else {
+            let mut tcp = tcp;
+            tcp.write_all(frame).await.map_err(|e| format!("KMIP TCP write error: {}", e))?;
+            tokio::time::timeout(Duration::from_secs(5), tcp.read_exact(&mut hdr))
+                .await
+                .map_err(|_| "KMIP TCP response header timeout".to_string())?
+                .map_err(|e| format!("KMIP TCP header read error: {}", e))?;
+            let body_len = (u32::from_be_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]) as usize).min(1_048_576);
+            let mut body = vec![0u8; body_len];
+            tokio::time::timeout(Duration::from_secs(5), tcp.read_exact(&mut body))
+                .await
+                .map_err(|_| "KMIP TCP response body timeout".to_string())?
+                .map_err(|e| format!("KMIP TCP body read error: {}", e))?;
+            response_bytes.extend_from_slice(&hdr);
+            response_bytes.extend_from_slice(&body);
+        }
+
+        Ok(Self::decode_response_frame(&response_bytes))
+    }
+
+    /// Decodes a KMIP TTLV frame and extracts post-quantum key management status, Result Status (0x42007F),
+    /// and UniqueIdentifier (0x420094).
     pub fn decode_response_frame(data: &[u8]) -> KmipBatchOperationResult {
         if data.len() < 8 {
             return KmipBatchOperationResult {
@@ -116,40 +243,91 @@ impl KmipWireProtocol {
             };
         }
 
-        // Tag: bytes 0..3 (3 bytes tag), Type: byte 3, Length: bytes 4..8
         let tag = u32::from_be_bytes([0, data[0], data[1], data[2]]);
         let len = u32::from_be_bytes([data[4], data[5], data[6], data[7]]) as usize;
         let frame_limit = 8usize.saturating_add(len).min(data.len());
 
         let mut algo_code: Option<u32> = None;
         let mut key_len_bits: Option<u32> = None;
-        Self::scan_ttlv_items(&data[..frame_limit], &mut algo_code, &mut key_len_bits);
+        let mut result_status_code: Option<u32> = None;
+        let mut result_message: Option<String> = None;
+        let mut unique_id: Option<String> = None;
+        let mut operation_code: Option<u32> = None;
+
+        Self::scan_ttlv_items(
+            &data[..frame_limit],
+            0,
+            &mut algo_code,
+            &mut key_len_bits,
+            &mut result_status_code,
+            &mut result_message,
+            &mut unique_id,
+            &mut operation_code,
+        );
 
         let (algo_name, is_pqc) = match algo_code {
-            Some(0x00000020) => ("NIST FIPS 203 ML-KEM".to_string(), true),
-            Some(0x00000021) => ("NIST FIPS 204 ML-DSA".to_string(), true),
-            Some(0x00000001) => ("Classical RSA".to_string(), false),
+            Some(0x00000039..=0x0000003B) => ("NIST FIPS 203 ML-KEM".to_string(), true),
+            Some(0x0000003C..=0x0000003E) => ("NIST FIPS 204 ML-DSA".to_string(), true),
+            Some(0x0000003F..=0x0000004A) => ("NIST FIPS 205 SLH-DSA".to_string(), true),
+            Some(0x00000032) => ("NIST SP 800-208 XMSS".to_string(), true),
+            Some(0x00000001) => ("Classical DES".to_string(), false),
+            Some(0x00000003) => ("AES Symmetric".to_string(), false),
+            Some(0x00000004) => ("Classical RSA".to_string(), false),
             Some(0x00000006) => ("Classical ECDSA".to_string(), false),
             Some(other) => (format!("KMIP Algorithm 0x{:08X}", other), false),
-            None => ("Classical RSA/ECDSA".to_string(), false),
+            None => ("Unspecified Algorithm".to_string(), false),
+        };
+
+        let op_name = match (tag, operation_code) {
+            (0x420078, Some(0x02)) => "CreateKeyPairRequest".to_string(),
+            (0x42007B, Some(0x02)) => "CreateKeyPairResponse".to_string(),
+            (0x420078, _) => "CreateKeyPairRequest".to_string(),
+            (0x42007B, _) => "CreateKeyPairResponse".to_string(),
+            _ => format!("KMIPFrame(0x{:06X})", tag),
+        };
+
+        let result_status = match result_status_code {
+            Some(0x00000000) => "Success".to_string(),
+            Some(0x00000001) => format!("OperationFailed{}", result_message.as_ref().map(|m| format!(": {}", m)).unwrap_or_default()),
+            Some(0x00000002) => "OperationPending".to_string(),
+            Some(0x00000003) => "OperationUndone".to_string(),
+            Some(code) => format!("ResultStatus(0x{:08X})", code),
+            None if tag == 0x420078 => "RequestFrameDecoded (Awaiting KMIP Server Response)".to_string(),
+            None => "ResponseMissingResultStatus (0x42007F)".to_string(),
         };
 
         let resolved_bits = key_len_bits.unwrap_or(0);
+        // Require explicit ResultStatus=Success (0) on Response frames; allow Request frames decoded locally without ResultStatus
+        let status_ok = result_status_code == Some(0x00000000)
+            || (tag == 0x420078 && result_status_code.is_none());
 
         KmipBatchOperationResult {
-            operation_name: if tag == 0x420078 { "CreateKeyPairRequest".to_string() } else { "CreateKeyPairResponse".to_string() },
-            result_status: "Success: TTLV Frame Validated".to_string(),
-            unique_identifier: format!("kmip-key-uuid-{:08x}", tag),
+            operation_name: op_name,
+            result_status,
+            unique_identifier: unique_id.unwrap_or_default(),
             cryptographic_algorithm: algo_name,
             cryptographic_length_bits: resolved_bits,
             is_post_quantum: is_pqc,
             wire_frame_bytes_count: frame_limit,
             wire_frame_hex: Self::bytes_to_hex(&data[..data.len().min(64)]),
-            cnsa20_compliant: is_pqc,
+            cnsa20_compliant: is_pqc && status_ok,
         }
     }
 
-    fn scan_ttlv_items(slice: &[u8], algo_code: &mut Option<u32>, key_len_bits: &mut Option<u32>) {
+    #[allow(clippy::too_many_arguments)]
+    fn scan_ttlv_items(
+        slice: &[u8],
+        depth: usize,
+        algo_code: &mut Option<u32>,
+        key_len_bits: &mut Option<u32>,
+        result_status_code: &mut Option<u32>,
+        result_message: &mut Option<String>,
+        unique_id: &mut Option<String>,
+        operation_code: &mut Option<u32>,
+    ) {
+        if depth > 64 {
+            return;
+        }
         let mut pos = 0;
         while pos + 8 <= slice.len() {
             let tag = u32::from_be_bytes([0, slice[pos], slice[pos + 1], slice[pos + 2]]);
@@ -161,7 +339,16 @@ impl KmipWireProtocol {
                 break;
             }
             if item_type == KmipItemType::Structure as u8 {
-                Self::scan_ttlv_items(&slice[val_start..val_end], algo_code, key_len_bits);
+                Self::scan_ttlv_items(
+                    &slice[val_start..val_end],
+                    depth + 1,
+                    algo_code,
+                    key_len_bits,
+                    result_status_code,
+                    result_message,
+                    unique_id,
+                    operation_code,
+                );
             } else if tag == 0x420028 && len >= 4 {
                 *algo_code = Some(u32::from_be_bytes([
                     slice[val_start], slice[val_start + 1], slice[val_start + 2], slice[val_start + 3],
@@ -173,6 +360,18 @@ impl KmipWireProtocol {
                 if raw > 0 {
                     *key_len_bits = Some(raw as u32);
                 }
+            } else if tag == 0x42007F && len >= 4 {
+                *result_status_code = Some(u32::from_be_bytes([
+                    slice[val_start], slice[val_start + 1], slice[val_start + 2], slice[val_start + 3],
+                ]));
+            } else if tag == 0x42005C && len >= 4 {
+                *operation_code = Some(u32::from_be_bytes([
+                    slice[val_start], slice[val_start + 1], slice[val_start + 2], slice[val_start + 3],
+                ]));
+            } else if tag == 0x42007E && item_type == KmipItemType::TextString as u8 {
+                *result_message = Some(String::from_utf8_lossy(&slice[val_start..val_end]).to_string());
+            } else if tag == 0x420094 && item_type == KmipItemType::TextString as u8 {
+                *unique_id = Some(String::from_utf8_lossy(&slice[val_start..val_end]).to_string());
             }
             let padded_len = if item_type == KmipItemType::Structure as u8 {
                 len

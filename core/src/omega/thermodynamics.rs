@@ -14,8 +14,10 @@ pub struct LandauerReport {
     pub total_dissipation_femtojoules: f64,
     /// Fraction of gates that are irreversible (0.0 = fully reversible, 1.0 = all irreversible).
     pub irreversible_fraction: f64,
-    /// True if the thermal dissipation exceeds the threshold where a thermal SCA is practical.
-    /// Threshold: total_dissipation > 1e-15 J (1 femtojoule) — detectable by IR cameras.
+    /// True if the theoretical Landauer dissipation bound exceeds 1 femtojoule (1e-15 J).
+    /// Note: Real silicon CMOS switches dissipate ~1e4–1e6× more energy (½ C V² ≈ 1–100 fJ per gate)
+    /// than the Landauer lower bound (~2.87e-21 J/bit at 300 K); IR thermography typically requires
+    /// sustained mW-scale power differences (nJ–µJ integrated over ms frames), not 1 fJ single-cycle Landauer heat.
     pub thermal_side_channel_risk: bool,
 }
 
@@ -221,21 +223,17 @@ impl ThermodynamicsAnalyzer {
         self.landauer_energy_per_bit() * bits_erased as f64
     }
 
-    /// Convenience method: simulate the Landauer limit for a circuit with a given number of gates
-    /// and erased bits. Returns a `LandauerReport` suitable for the REST API and Tauri commands.
-    ///
-    /// `total_gates`   — total number of logic gates in the simulated circuit.
-    /// `erased_bits`   — number of those gates that are irreversible (each erases ≥1 bit).
-    ///
-    /// This models a worst-case irreversible CMOS circuit and computes whether the thermal
-    /// side-channel signal would be detectable by a sensitive IR or Peltier sensor (threshold: 1 fJ).
+    /// Convenience method: compute the theoretical Landauer heat lower bound for `erased_bits`
+    /// logical bit erasures across a circuit of `total_gates` gates.
+    /// Note: Multi-input/fan-in circuits can erase more than 1 bit per gate (e.g., AND/OR/NAND/NOR
+    /// erase ~1.1887 bits/gate; an N-to-1 reduction erases N-1 bits), so `erased_bits` is NOT clamped
+    /// to `total_gates`, while `irreversible_fraction` is bounded to `[0.0, 1.0]`.
     pub fn simulate_landauer_limit(&self, total_gates: usize, erased_bits: usize) -> LandauerReport {
-        let erased = erased_bits.min(total_gates); // Clamp: can't erase more bits than gates
         let joules_per_bit = self.landauer_energy_per_bit();
-        let total_joules = joules_per_bit * erased as f64;
+        let total_joules = joules_per_bit * erased_bits as f64;
         let total_fj = total_joules * 1e15;
         let irreversible_fraction = if total_gates > 0 {
-            erased as f64 / total_gates as f64
+            (erased_bits as f64 / total_gates as f64).clamp(0.0, 1.0)
         } else {
             0.0
         };
@@ -246,7 +244,7 @@ impl ThermodynamicsAnalyzer {
             total_dissipation_joules: total_joules,
             total_dissipation_femtojoules: total_fj,
             irreversible_fraction,
-            // 1 fJ = 1e-15 J is the approximate lower bound of practical IR camera sensitivity
+            // Theoretical 1 fJ Landauer lower-bound marker (actual CMOS ½CV² dissipation is ~10^5× larger)
             thermal_side_channel_risk: total_joules > 1e-15,
         }
     }
@@ -298,6 +296,14 @@ impl ThermodynamicsAnalyzer {
         let total_heat_j = self.landauer_energy_per_bit() * total_bits_erased;
         let total_heat_fj = total_heat_j * 1e15; // Convert to femtojoules
 
+        // Gate-sum erasure is an upper bound on per-gate local irreversibility; global circuit-level
+        // information erasure is bounded above by the circuit's input width (H(X) <= input_count bits).
+        let circuit_entropy_loss = if circuit.input_count > 0 {
+            total_bits_erased.min(circuit.input_count as f64)
+        } else {
+            total_bits_erased
+        };
+
         ThermodynamicAnalysis {
             circuit_name: circuit.name.clone(),
             temperature_k: self.temperature_kelvin,
@@ -307,7 +313,7 @@ impl ThermodynamicsAnalyzer {
             total_bits_erased_per_cycle: total_bits_erased,
             min_heat_per_cycle_joules: total_heat_j,
             min_heat_per_cycle_femtojoules: total_heat_fj,
-            entropy_loss_bits: total_bits_erased,
+            entropy_loss_bits: circuit_entropy_loss,
             fully_reversible_possible: true, // In theory, any circuit can be made reversible
             reversible_circuit: if fully_reversible { None } else { Some(reversible_circuit) },
             gate_analysis,

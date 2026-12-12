@@ -239,42 +239,113 @@ impl CognitiveSecurityAnalyzer {
         Self { operators: ops }
     }
 
-    /// Full lexical tokenizer pass over source code to generate Halstead metrics.
-    pub fn analyze_halstead(&self, source_code: &str) -> HalsteadMetrics {
-        let mut metrics = HalsteadMetrics::default();
-        let mut op_set = HashSet::new();
-        let mut operand_set = HashSet::new();
+    fn strip_comments_and_strings(source_code: &str) -> String {
         let bytes = source_code.as_bytes();
-        let mut i = 0;
-
+        let mut out = String::with_capacity(source_code.len());
+        let mut i = 0usize;
+        let mut in_block_comment = false;
         while i < bytes.len() {
-            let b = bytes[i];
-            if !b.is_ascii() {
-                // Skip multi-byte UTF-8 characters safely on char boundaries
-                i += 1;
-                while i < bytes.len() && (bytes[i] & 0b1100_0000) == 0b1000_0000 {
+            if in_block_comment {
+                if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    in_block_comment = false;
+                    out.push_str("  ");
+                    i += 2;
+                } else {
+                    if bytes[i] == b'\n' { out.push('\n'); } else { out.push(' '); }
                     i += 1;
                 }
                 continue;
             }
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                in_block_comment = true;
+                out.push_str("  ");
+                i += 2;
+                continue;
+            }
+            if (i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/') || bytes[i] == b'#' {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if bytes[i] == b'"' || bytes[i] == b'\'' || bytes[i] == b'`' {
+                let delim = bytes[i];
+                out.push(' ');
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                        i += 2;
+                        continue;
+                    }
+                    let ch = bytes[i];
+                    i += 1;
+                    if ch == b'\n' {
+                        out.push('\n');
+                    }
+                    if ch == delim {
+                        break;
+                    }
+                }
+                out.push(' ');
+                continue;
+            }
+            if !bytes[i].is_ascii() {
+                let mut ch_end = i + 1;
+                while ch_end < bytes.len() && (bytes[ch_end] & 0b1100_0000) == 0b1000_0000 {
+                    ch_end += 1;
+                }
+                out.push(' ');
+                i = ch_end;
+                continue;
+            }
+            out.push(bytes[i] as char);
+            i += 1;
+        }
+        out
+    }
+
+    /// Full lexical tokenizer pass over source code (excluding comments/strings and separating keywords as operators) to generate Halstead metrics.
+    pub fn analyze_halstead(&self, source_code: &str) -> HalsteadMetrics {
+        const KEYWORDS: &[&str] = &[
+            "if", "else", "for", "while", "loop", "match", "switch", "case", "default",
+            "return", "break", "continue", "throw", "try", "catch", "finally",
+            "fn", "function", "def", "class", "struct", "enum", "trait", "impl", "pub",
+            "let", "const", "var", "mut", "static", "async", "await", "yield",
+            "import", "export", "from", "use", "mod", "in", "of", "new", "typeof", "sizeof",
+        ];
+
+        let cleaned = Self::strip_comments_and_strings(source_code);
+        let mut metrics = HalsteadMetrics::default();
+        let mut op_set = HashSet::new();
+        let mut operand_set = HashSet::new();
+        let bytes = cleaned.as_bytes();
+        let mut i = 0;
+
+        while i < bytes.len() {
+            let b = bytes[i];
             if b.is_ascii_whitespace() {
                 i += 1;
                 continue;
             }
-            // Identifier or numeric operand
+            // Identifier, keyword, or numeric literal
             if b.is_ascii_alphanumeric() || b == b'_' {
                 let start = i;
                 while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                     i += 1;
                 }
-                let ident = &source_code[start..i];
-                metrics.total_operands += 1;
-                operand_set.insert(ident.to_string());
+                let ident = &cleaned[start..i];
+                if KEYWORDS.contains(&ident) {
+                    metrics.total_operators += 1;
+                    op_set.insert(ident.to_string());
+                } else {
+                    metrics.total_operands += 1;
+                    operand_set.insert(ident.to_string());
+                }
                 continue;
             }
             // Check two-character operator before single-character operator
             if i + 1 < bytes.len() && bytes[i + 1].is_ascii() {
-                let two = &source_code[i..i + 2];
+                let two = &cleaned[i..i + 2];
                 if self.operators.contains(two) {
                     metrics.total_operators += 1;
                     op_set.insert(two.to_string());
@@ -282,7 +353,7 @@ impl CognitiveSecurityAnalyzer {
                     continue;
                 }
             }
-            let one = &source_code[i..i + 1];
+            let one = &cleaned[i..i + 1];
             if self.operators.contains(one) {
                 metrics.total_operators += 1;
                 op_set.insert(one.to_string());
@@ -296,9 +367,10 @@ impl CognitiveSecurityAnalyzer {
     }
 
     /// Constructs the explicit Control Flow Graph (CFG) from source code by
-    /// discovering decision points, conditional branches, loops, and exits,
+    /// stripping comments/string literals and discovering decision points, conditional branches, loops, and exits,
     /// then traverses the graph to evaluate M = E - N + 2P.
     pub fn build_cfg(&self, source_code: &str) -> ControlFlowGraph {
+        let cleaned = Self::strip_comments_and_strings(source_code);
         let mut cfg = ControlFlowGraph::new();
 
         let mut current_block = cfg.add_block(BlockKind::Normal, "init", 1);
@@ -309,9 +381,9 @@ impl CognitiveSecurityAnalyzer {
         // Stack of (switch_header_id, switch_join_id, brace_depth_when_entered, has_open_arm)
         let mut switch_stack: Vec<(usize, usize, isize, bool)> = Vec::new();
 
-        for line in source_code.lines() {
+        for line in cleaned.lines() {
             let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with('#') || trimmed.starts_with("/*") {
+            if trimmed.is_empty() {
                 continue;
             }
 

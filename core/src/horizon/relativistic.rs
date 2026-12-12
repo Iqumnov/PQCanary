@@ -1,3 +1,6 @@
+//! Experimental Mathematical Model: WGS-84 Geodesic Distance & Optical Fiber Light-Cone Lower Bounds.
+//! Computes theoretical propagation latency floors from coordinates and refractive index; does not verify physical routing paths.
+
 use std::f64::consts::PI;
 
 /// Represents Earth's WGS-84 Ellipsoid physical parameters (Nuclear/Military spec)
@@ -8,6 +11,9 @@ const SPEED_OF_LIGHT_VACUUM: f64 = 299_792_458.0; // meters per second
 const FIBER_REFRACTIVE_INDEX: f64 = 1.4682; // Standard silica fiber core index
 const SPEED_OF_LIGHT_FIBER: f64 = SPEED_OF_LIGHT_VACUUM / FIBER_REFRACTIVE_INDEX; // Approx 204,190 km/s
 
+/// Exact WGS-84 semi-meridian arc length (pole-to-pole / exact antipodal geodesic, meters)
+const WGS84_SEMI_MERIDIAN_M: f64 = 20_003_931.458_625_446;
+
 pub struct GeoCoordinate {
     pub lat_rad: f64,
     pub lon_rad: f64,
@@ -15,7 +21,7 @@ pub struct GeoCoordinate {
 
 impl GeoCoordinate {
     pub fn new(lat_deg: f64, lon_deg: f64) -> Self {
-        let lat = if lat_deg.is_finite() { lat_deg.clamp(-89.999999, 89.999999) } else { 0.0 };
+        let lat = if lat_deg.is_finite() { lat_deg.clamp(-90.0, 90.0) } else { 0.0 };
         let lon = if lon_deg.is_finite() { lon_deg } else { 0.0 };
         Self {
             lat_rad: lat * PI / 180.0,
@@ -48,6 +54,11 @@ impl LightConeVerifier {
         if (p1.lat_rad - p2.lat_rad).abs() < 1e-12 && l.abs() < 1e-12 {
             return Ok(0.0);
         }
+        // Exact antipodes (including equatorial (0,0)<->(0,180) and poles (+90)<->(-90)):
+        // shortest WGS-84 geodesic passes over a pole with exact semi-meridian length ~20,003,931.4586 m.
+        if (p1.lat_rad + p2.lat_rad).abs() < 1e-12 && (l.abs() - PI).abs() < 1e-12 {
+            return Ok(WGS84_SEMI_MERIDIAN_M);
+        }
         let u1 = ((1.0 - WGS84_F) * p1.lat_rad.tan()).atan();
         let u2 = ((1.0 - WGS84_F) * p2.lat_rad.tan()).atan();
 
@@ -78,7 +89,7 @@ impl LightConeVerifier {
                 return if cos_sigma > 0.0 {
                     Ok(0.0) // Co-incident points
                 } else {
-                    Ok(PI * 0.5 * (WGS84_A + WGS84_B)) // Antipodal half-circumference
+                    Ok(WGS84_SEMI_MERIDIAN_M) // Exact WGS-84 antipodal semi-meridian
                 };
             }
             sigma = sin_sigma.atan2(cos_sigma);
@@ -109,26 +120,27 @@ impl LightConeVerifier {
         Ok(distance_meters)
     }
 
-    /// Verifies Light-Cone causality by applying Lorentz transformation mechanics to physical network packets.
-    /// Returns True if the response satisfies physics, or False if GPS/Latency is spoofed.
+    /// Verifies strict relativistic Light-Cone causality against the vacuum speed of light `c`
+    /// (`2 * d / c`). Returns `false` if the measured RTT violates special relativity (physical
+    /// impossibility, e.g., location spoofing), or `true` if causal in vacuum (covers LEO laser,
+    /// hollow-core fiber, microwave, and silica fiber paths).
     pub fn verify_causality(&self, node_a: &GeoCoordinate, node_b: &GeoCoordinate, measured_rtt_ms: f64) -> Result<bool, &'static str> {
         if !measured_rtt_ms.is_finite() || measured_rtt_ms < 0.0 {
             return Ok(false);
         }
         let exact_distance_m = self.calculate_vincenty_distance(node_a, node_b)?;
-        
-        // Calculate the theoretical absolute minimum time it takes light to traverse fiber optic cables.
-        // RTT involves traveling there and back (distance * 2).
-        let min_theoretical_rtt_s = (exact_distance_m * 2.0) / SPEED_OF_LIGHT_FIBER;
-        let min_theoretical_rtt_ms = min_theoretical_rtt_s * 1000.0;
+        let min_vacuum_rtt_ms = ((exact_distance_m * 2.0) / SPEED_OF_LIGHT_VACUUM) * 1000.0;
+        Ok(measured_rtt_ms >= min_vacuum_rtt_ms)
+    }
 
-        // If the measured time is FASTER than the speed of light allows, the physical locations are falsified.
-        if measured_rtt_ms < min_theoretical_rtt_ms {
-            // Relativistic bounds violated. The entity is spoofing geographic origin (e.g., claiming to be in 
-            // Tokyo but physically operating from Moscow, while routing through a low-latency proxy).
-            Ok(false)
-        } else {
-            Ok(true)
+    /// Terrestrial silica-fiber advisory check (`2 * d / (c / 1.4682)`).
+    /// Useful for detecting routing through closer proxies when traffic is known to traverse SMF-28e silica fiber.
+    pub fn verify_terrestrial_fiber_bound(&self, node_a: &GeoCoordinate, node_b: &GeoCoordinate, measured_rtt_ms: f64) -> Result<bool, &'static str> {
+        if !measured_rtt_ms.is_finite() || measured_rtt_ms < 0.0 {
+            return Ok(false);
         }
+        let exact_distance_m = self.calculate_vincenty_distance(node_a, node_b)?;
+        let min_fiber_rtt_ms = ((exact_distance_m * 2.0) / SPEED_OF_LIGHT_FIBER) * 1000.0;
+        Ok(measured_rtt_ms >= min_fiber_rtt_ms)
     }
 }

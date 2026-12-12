@@ -16,11 +16,8 @@ metadata:
   name: pqcanary-config
   namespace: pqcanary
 data:
-  PQCANARY_PORT: "8080"
-  RUST_LOG: "info,pqcanary=debug"
+  PQCANARY_BIND_ADDR: "0.0.0.0"
   PQCANARY_WEB_DIR: "/app/web_dist"
-  SCAN_CONCURRENCY: "8"
-  CACHE_TTL_SECONDS: "3600"
   TMPDIR: "/tmp/pqcanary-temp"
 
 ---
@@ -53,14 +50,17 @@ spec:
         prometheus.io/port: "8080"
         prometheus.io/path: "/metrics"
     spec:
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
         runAsGroup: 1000
         fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: pqcanary
-          image: ghcr.io/iqumnov/pqcanary:latest
+          image: ghcr.io/iqumnov/pqcanary:0.1.2
           imagePullPolicy: IfNotPresent
           ports:
             - name: http-api
@@ -70,6 +70,12 @@ spec:
             - configMapRef:
                 name: pqcanary-config
           env:
+            - name: PQCANARY_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: pqcanary-secrets
+                  key: api-token
+                  optional: false
             - name: POD_NAME
               valueFrom:
                 fieldRef:
@@ -112,7 +118,8 @@ spec:
               mountPath: /tmp/pqcanary-temp
       volumes:
         - name: tmp-volume
-          emptyDir: {}
+          emptyDir:
+            sizeLimit: 512Mi
 
 ---
 apiVersion: v1
@@ -144,11 +151,16 @@ metadata:
   name: pqcanary-ingress
   namespace: pqcanary
   annotations:
-    kubernetes.io/ingress.class: nginx
     nginx.ingress.kubernetes.io/ssl-redirect: "true"
-    nginx.ingress.kubernetes.io/proxy-body-size: "50m"
+    nginx.ingress.kubernetes.io/proxy-body-size: "25m"
     nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
 spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - pqcanary.internal
+      secretName: pqcanary-tls
   rules:
     - host: pqcanary.internal
       http:
@@ -217,7 +229,12 @@ spec:
     - Egress
   ingress:
     - from:
-        - namespaceSelector: {}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: pqcanary
       ports:
         - protocol: TCP
           port: 8080
@@ -228,7 +245,9 @@ spec:
         - ipBlock:
             cidr: 0.0.0.0/0
             except:
+              - 0.0.0.0/8
               - 10.0.0.0/8
+              - 100.64.0.0/10
               - 172.16.0.0/12
               - 192.168.0.0/16
               - 127.0.0.0/8

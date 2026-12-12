@@ -1,3 +1,6 @@
+//! Experimental Mathematical Model: Millisecond Pulsar Ephemeris & Geodesic Delay Bounds.
+//! Uses published static ATNF catalog parameters (Manchester et al. 2005); does NOT connect to live radio telescopes.
+
 use std::collections::HashMap;
 
 // ============================================================
@@ -123,10 +126,10 @@ impl PulsarTimingModel {
         self.record.period_s + self.record.period_dot * dt_s
     }
 
-    /// Compute the expected number of pulses observed between the reference epoch and
-    /// the time `dt_s` seconds after it. Uses the Taylor expansion of pulse phase:
+    /// Compute the cumulative pulse phase at `dt_s` seconds after the reference epoch:
     ///   N_total = N_ref + ν₀·Δt + ½·ν̇₀·(Δt)²
-    /// where Δt = t - t_ref, ν = 1/P, ν̇ = -Ṗ/P²
+    /// where Δt = t - t_ref, ν = 1/P, ν̇ = -Ṗ/P².
+    /// Note: When `reference_pulse_count == 0`, this equals the elapsed pulse count over `dt_s`.
     pub fn expected_pulses_in_interval(&self, dt_s: f64) -> f64 {
         let nu_0 = 1.0 / self.record.period_s;
         let nu_dot = -self.record.period_dot / (self.record.period_s.powi(2));
@@ -163,6 +166,7 @@ impl PulsarTimingModel {
 const WGS84_A: f64 = 6_378_137.0;           // Semi-major axis (meters)
 const WGS84_F: f64 = 1.0 / 298.257223563;   // Flattening
 const WGS84_B: f64 = WGS84_A * (1.0 - WGS84_F); // Semi-minor axis
+const WGS84_SEMI_MERIDIAN_M: f64 = 20_003_931.458_625_446; // Exact WGS-84 pole-to-pole / antipodal geodesic (meters)
 
 /// Compute the geodesic distance between two (lat, lon) points in decimal degrees
 /// using the Vincenty formula on the WGS-84 ellipsoid.
@@ -171,12 +175,16 @@ pub fn vincenty_distance(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     if !lat1.is_finite() || !lon1.is_finite() || !lat2.is_finite() || !lon2.is_finite() {
         return 0.0;
     }
-    let lat1 = lat1.clamp(-89.999999, 89.999999);
-    let lat2 = lat2.clamp(-89.999999, 89.999999);
+    let lat1 = lat1.clamp(-90.0, 90.0);
+    let lat2 = lat2.clamp(-90.0, 90.0);
 
     let l = ((lon2 - lon1 + 180.0).rem_euclid(360.0) - 180.0).to_radians();
     if (lat1 - lat2).abs() < 1e-12 && l.abs() < 1e-12 {
         return 0.0;
+    }
+    // Exact antipodal points (e.g., (0,0)<->(0,180) or poles): shortest WGS-84 geodesic is the semi-meridian
+    if (lat1 + lat2).abs() < 1e-12 && (l.abs() - std::f64::consts::PI).abs() < 1e-12 {
+        return WGS84_SEMI_MERIDIAN_M;
     }
 
     let phi1 = lat1.to_radians();
@@ -206,7 +214,7 @@ pub fn vincenty_distance(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
         sin_sigma = (a + b).sqrt();
         cos_sigma = sin_u1 * sin_u2 + cos_u1 * cos_u2 * cos_lambda;
         if sin_sigma == 0.0 {
-            return if cos_sigma > 0.0 { 0.0 } else { std::f64::consts::PI * 0.5 * (WGS84_A + WGS84_B) };
+            return if cos_sigma > 0.0 { 0.0 } else { WGS84_SEMI_MERIDIAN_M };
         }
         sigma = sin_sigma.atan2(cos_sigma);
 
@@ -333,9 +341,11 @@ impl PulsarClock {
         // Expected pulses based on the timing model over claimed_elapsed_seconds (accounts for spin-down)
         let expected_pulses = model.expected_pulses_in_interval(claimed_elapsed_seconds);
 
-        // Statistical tolerance: 0.01% (1σ timing residual for MSPs is ~100ns)
-        // For claimed times, we allow 0.05% deviation to account for signal processing
-        let tolerance = expected_pulses * 0.0005;
+        // Physically grounded pulse-count tolerance:
+        // ±1 pulse quantization margin (integer counting of phase endpoints) plus 5σ TOA uncertainty
+        // (sigma_toa = 1e-4 s for terrestrial receiver jitter + 1e-7 * dt_s clock-drift envelope).
+        let sigma_toa_s = 1e-4 + 1e-7 * claimed_elapsed_seconds;
+        let tolerance = 1.0 + (5.0 * sigma_toa_s) / model.record.period_s.max(1e-9);
 
         let pulse_residual = (observed_pulses as f64 - expected_pulses).abs();
 
@@ -389,8 +399,8 @@ impl PulsarClock {
 
         let is_physically_possible = measured_rtt_s >= min_rtt_vacuum_s;
 
-        // Spoofing confidence: how impossible is this RTT?
-        // 0.0 = impossible (measured < vacuum limit), scaling up to 1.0 for massive violations
+        // Spoofing confidence: 1.0 = physically impossible (RTT < vacuum limit);
+        // 0.0 = consistent with optical fiber propagation; (0.0, 1.0) = faster than silica fiber but causal in vacuum.
         let spoofing_confidence = if is_physically_possible {
             // How much faster than fiber is the connection?
             if measured_rtt_s < min_rtt_fiber_s && min_rtt_fiber_s > 1e-12 {

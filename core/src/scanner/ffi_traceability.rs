@@ -164,8 +164,6 @@ const SAFE_ZEROIZE_PATTERNS: &[&str] = &[
     "SecureZeroMemory(",
     ".fill(0)",
     "OPENSSL_cleanse(",
-    "EVP_MD_CTX_free(",
-    "EVP_PKEY_free(",
     "sodium_memzero(",
     "OQS_MEM_cleanse(",
     "OQS_MEM_secure_free(",
@@ -405,6 +403,10 @@ impl FfiTracker {
             }
         }
 
+        let has_crypto_ffi_context = NAPI_DANGEROUS_PATTERNS.iter().any(|(p, _)| source.contains(p))
+            || source.contains("secret")
+            || source.contains("key");
+
         for (line_num, line) in source.lines().enumerate() {
             let trimmed = line.trim();
             if trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') || trimmed.starts_with('#') {
@@ -430,8 +432,8 @@ impl FfiTracker {
                 }
             }
 
-            // Detect missing zeroize: if there are dangerous patterns but no safe zeroize
-            if !has_zeroize && (line.contains("drop(") || line.contains("free(") || line.contains("dealloc(")) {
+            // Detect missing zeroize: only when file touches FFI/secret-key buffers without zeroization
+            if has_crypto_ffi_context && !has_zeroize && (line.contains("drop(") || line.contains("free(") || line.contains("dealloc(")) {
                 patterns.push(NApiPattern {
                     pattern_type: NApiPatternType::MissingZeroizeBeforeFree,
                     variable_name: "heap_allocation".to_string(),

@@ -1,13 +1,12 @@
 {
   "manifest_version": 3,
   "name": "PQCanary — Post-Quantum Security Auditor",
-  "version": "0.1.1",
-  "description": "Real-time post-quantum cryptographic security scanner for websites. Audits TLS, WebCrypto APIs, certificates, and page scripts.",
+  "version": "0.1.2",
+  "description": "Real-time post-quantum cryptographic security auditor for websites. Audits WebCrypto API calls, page scripts, and client crypto libraries.",
   "author": "Matvei Igumnov",
   "homepage_url": "https://github.com/Iqumnov/PQCanary",
   "permissions": [
     "activeTab",
-    "scripting",
     "storage"
   ],
   "host_permissions": [
@@ -43,17 +42,7 @@
       "js": [
         "content.js"
       ],
-      "run_at": "document_idle"
-    }
-  ],
-  "web_accessible_resources": [
-    {
-      "resources": [
-        "injected.js"
-      ],
-      "matches": [
-        "<all_urls>"
-      ]
+      "run_at": "document_start"
     }
   ],
   "icons": {

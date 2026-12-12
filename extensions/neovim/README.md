@@ -10,7 +10,7 @@ PQCanary detects quantum-vulnerable cryptographic algorithms (RSA, ECC, Diffie-H
 ## Features
 
 - **Real-Time Diagnostics**: As-you-type background scanning debounced at 200ms using native `vim.diagnostic`.
-- **193+ Cryptographic Signatures**: Detects classic public-key algorithms, symmetric deprecations, weak key sizes, and validates NIST FIPS 203/204/205 PQC implementations.
+- **199 Cryptographic Signatures**: Detects classic public-key algorithms, symmetric deprecations, weak key sizes, and validates NIST FIPS 203/204/205 & Draft FIPS 206/207 PQC implementations.
 - **Instant Remediation (`:PQCanaryFix`)**: Automated code fix replacing quantum-vulnerable primitives with NIST-standardized PQC replacements (e.g. `RSA-2048` → `ML-KEM-768`, `ECDSA` → `ML-DSA-65`).
 - **Quickfix & Location List Integration**: Jump across all quantum issues in your workspace with `:PQCanaryQuickfix` (`:copen` / `:lopen`).
 - **Security Health Grade (`:PQCanaryStatus`)**: Instant calculation of file quantum security posture (A+ through F).
@@ -65,8 +65,10 @@ require("pqcanary").setup({
   signs = true,             -- Show gutter signs (Critical, High, Medium, Safe)
   underline = true,         -- Underline vulnerable tokens in code
   min_severity = "INFO",    -- Filter threshold: CRITICAL, HIGH, MEDIUM, LOW, INFO
-  auto_quickfix = false,    -- Automatically open quickfix list on detection
-  prefer_cli = false,       -- Use external `pqcanary` CLI executable if found
+  auto_quickfix = false,              -- Automatically open quickfix list on detection
+  prefer_cli = false,                 -- Use external `pqcanary` CLI executable if found
+  mesh_url = "http://localhost:8080", -- Optional PQMesh daemon endpoint
+  enable_mesh_sync = false,           -- Sync telemetry events with PQMesh
 })
 ```
 
@@ -81,6 +83,7 @@ require("pqcanary").setup({
 | `:PQCanaryQuickfix` | Open the Quickfix list (`:copen`) populated with all quantum findings |
 | `:PQCanaryStatus` | Display quantum security health score and vulnerability breakdown |
 | `:PQCanaryToggle` | Toggle real-time linting on and off |
+| `:PQCanaryMesh` | Inspect live PQMesh distributed fleet status from the local daemon |
 
 ### Recommended Keymaps
 ```lua

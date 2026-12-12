@@ -8,11 +8,10 @@ This document defines the declarative configuration schema for `.pqcanary.yaml` 
 
 When running `pqcanary`, configuration files are automatically discovered in the working directory in the following priority order:
 1. File explicitly passed via `--config <FILE>` or `-c <FILE>`
-2. Environment variable `PQCANARY_CONFIG`
-3. `.pqcanary.yaml` / `.pqcanary.yml`
-4. `pqcanary.yaml` / `pqcanary.yml`
-5. `.pqcanary.toml`
-6. `pqcanary.toml`
+2. `.pqcanary.yaml` / `.pqcanary.yml`
+3. `pqcanary.yaml` / `pqcanary.yml`
+4. `.pqcanary.toml`
+5. `pqcanary.toml`
 
 CLI argument flags override settings declared in the configuration file.
 
@@ -42,8 +41,8 @@ fail_on: "high"
 # Ignore rules, categories, and file paths
 ignore:
   patterns:
-    - "PQC-ASYM-RSA-001"
-    - "PQC-HASH-MD5-*"
+    - "RSA-001"
+    - "MD5-*"
   categories:
     - "Certificates"
     - "Dependency Manifests"
@@ -52,9 +51,10 @@ ignore:
     - "**/fixtures/**"
     - "legacy_crypto.c"
 
-# Granular engine toggles (all true by default)
+# Reserved schema fields (deserialized by PqCanaryConfig for forward compatibility;
+# CLI scan currently applies severity, format, output, baseline, fail_on, ignore.*, and custom_rules)
 engines:
-  ast: true          # Tree-sitter AST & 193+ regex patterns
+  ast: true          # Tree-sitter CST & 199 regex patterns
   concolic: true     # Z3 SSA symbolic execution
   ffi: true          # FFI memory leak traceability
   dpa: true          # Boolean masking & side-channel check
@@ -62,13 +62,13 @@ engines:
   hott: true         # Homotopy Type Theory formal verification
   snn: true          # Neuromorphic spike-rate analysis
 
-# Quantum Processing Unit (QPU) cloud offload credentials
+# Reserved QPU backend metadata (deserialized by PqCanaryConfig)
 qpu:
   token: "IBM_QUANTUM_API_TOKEN"
   backend: "ibm_brisbane"
   shots: 1024
 
-# Webhook notification URL for completed scans or violations
+# Reserved webhook metadata (set PQCANARY_WEBHOOK_URL on `pqcanary serve` for active mesh dispatch)
 webhook_url: "https://security-alerts.internal.corp/pqcanary-webhook"
 
 # Custom enterprise detection patterns
@@ -99,7 +99,7 @@ fail_on = "high"
 webhook_url = "https://security-alerts.internal.corp/pqcanary-webhook"
 
 [ignore]
-patterns = ["PQC-ASYM-RSA-001", "PQC-HASH-MD5-*"]
+patterns = ["RSA-001", "MD5-*"]
 categories = ["Certificates", "Dependency Manifests"]
 files = ["**/tests/**", "**/fixtures/**"]
 
@@ -133,13 +133,13 @@ tags = ["internal", "kdf"]
 ## 4. Property Specifications
 
 ### Global Options
-- **`target`** (`string`, optional): Relative or absolute filesystem path, Git repository URL, or web domain. Default: `"."`.
 - **`severity`** (`string`, optional): Minimum severity filter. Supported values: `CRITICAL`, `HIGH`, `MEDIUM`, `LOW`, `INFO`.
 - **`format`** (`string`, optional): Output reporter type. Values: `text`, `json`, `sarif`, `cbom`, `html`, `markdown`, `csv`.
 - **`output`** (`string`, optional): File path where the formatted report is saved.
 - **`baseline`** (`string`, optional): Path to a historical JSON or SARIF report used for differential auditing.
-- **`fail_on`** (`string`, optional): Exit code 1 trigger condition. Values: `critical`, `high`, `medium`, `low`, `new`, `findings`, `none`.
-- **`webhook_url`** (`string`, optional): HTTPS endpoint where finding payloads are posted upon scan completion.
+- **`fail_on`** (`string`, optional): Exit code 1 trigger condition. Values: `critical`, `high`, `medium`, `low`, `info`, `new`, `findings`, `none`.
+- **`target`**, **`webhook_url`**, **`engines`**, **`qpu`** *(deserialized schema fields reserved for orchestrator/profile tooling; CLI `scan` takes target positionally and `pqcanary serve` reads `PQCANARY_WEBHOOK_URL` from the environment)*.
+- **Security Note**: Auto-discovery of `.pqcanary.yaml` / `pqcanary.toml` applies only to trusted local directories; untrusted cloned remote Git repositories never auto-load repository config files unless explicitly passed via `--config`.
 
 ### `ignore` Table
 - **`patterns`** (`list[string]`): Exact rule IDs or glob patterns (e.g., `PQC-SYM-*`).

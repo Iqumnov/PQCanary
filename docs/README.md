@@ -33,7 +33,7 @@ docs/
 |   |-- configuration-schema.md       # .pqcanary.yaml and pqcanary.toml specification
 |   |-- rest-api-and-metrics.md       # REST endpoints and Prometheus metrics
 |   |-- mcp-specification.md          # Model Context Protocol tools and schemas
-|   `-- cbom-and-sarif.md             # CycloneDX 1.6 and OASIS SARIF 2.1.0 schemas
+|   `-- cbom-and-sarif.md             # CycloneDX 1.7 and OASIS SARIF 2.1.0 schemas
 `-- guides/
     |-- ci-cd-pipelines.md            # Integration with GitHub Actions, GitLab, and Azure
     |-- cloud-kms-auditing.md         # AWS KMS, Azure Key Vault, GCP KMS, and Terraform
@@ -72,7 +72,7 @@ Comprehensive specifications and syntax references:
 - [Configuration Schema](reference/configuration-schema.md): Complete declarative syntax for `.pqcanary.yaml` and `pqcanary.toml`.
 - [REST API and Prometheus Metrics](reference/rest-api-and-metrics.md): Daemon endpoints, request/response models, and OpenMetrics exposition format.
 - [Model Context Protocol Specification](reference/mcp-specification.md): Native tool interfaces for integration with autonomous LLM development agents.
-- [CBOM and SARIF Data Formats](reference/cbom-and-sarif.md): CycloneDX 1.6 Cryptographic Bill of Materials and OASIS SARIF 2.1.0 output structures.
+- [CBOM and SARIF Data Formats](reference/cbom-and-sarif.md): CycloneDX 1.7 Cryptographic Bill of Materials and OASIS SARIF 2.1.0 output structures.
 
 ### 5. Practical How-To Guides
 Step-by-step instructions for specific production use cases:

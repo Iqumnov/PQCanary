@@ -162,8 +162,8 @@ impl DecoherenceSimulator {
     }
 
     /// Numerically integrate the Lindblad equation using 4th-order Runge-Kutta.
-    /// This handles non-standard Hamiltonians and time-varying jump operators.
-    /// Uses dt = 0.001 / (gamma_decay_rate + gamma_dephasing) for numerical stability.
+    /// Automatically sub-steps so `dt <= 0.25 / (gamma_decay_rate + gamma_dephasing)` for numerical stability
+    /// (falling back to the exact closed-form Lindblad solution when stiffness exceeds 2M steps).
     pub fn evolve_rk4(&self, rho_initial: &DensityMatrix, time_t: f64, n_steps: usize) -> DensityMatrix {
         if !time_t.is_finite() || time_t <= 0.0 || n_steps == 0 {
             return rho_initial.clone();
@@ -257,6 +257,8 @@ impl DecoherenceSimulator {
     }
 
     /// Determines if a quantum state has fatally collapsed (decohered) before reaching the receiver.
+    /// Evaluates normalized remaining coherence `|ρ₀₁(t)| / |ρ₀₁(0)| = exp(-t / T₂) in [0.0, 1.0]`
+    /// against `coherence_threshold` (e.g., `0.5` means 50% of initial coherence lost).
     pub fn has_decohered(&self, transmission_time: f64, coherence_threshold: f64) -> bool {
         let remaining_coherence = self.calculate_density_matrix_decay(transmission_time, 1.0);
         remaining_coherence < coherence_threshold

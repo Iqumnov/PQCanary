@@ -4,13 +4,10 @@ on:
   push:
     tags:
       - 'v*'
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 jobs:
   # ─── 1. Windows Release Matrix (CLI, MSI, NSIS EXE) ────────────────────────
@@ -40,7 +37,7 @@ jobs:
           cache: 'pnpm'
 
       - name: Install Dependencies
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --frozen-lockfile
 
       - name: Build Native CLI
         run: cargo build --release --bin pqcanary --bin pqcanary-mcp
@@ -59,7 +56,8 @@ jobs:
           mkdir -p windows-dist windows-installers
           cp target/release/pqcanary.exe windows-dist/
           cp target/release/pqcanary-mcp.exe windows-dist/
-          7z a windows-dist/pqcanary-windows-x86_64.zip ./target/release/pqcanary.exe ./target/release/pqcanary-mcp.exe
+          gcc -shared -O2 -Wall -Wextra -Werror agents/windows-agent/pqcanary_win_agent.c -o windows-dist/pqcanary_win_agent.dll
+          7z a windows-dist/pqcanary-windows-x86_64.zip ./target/release/pqcanary.exe ./target/release/pqcanary-mcp.exe windows-dist/pqcanary_win_agent.dll
           find target/ -type f \( -name "*.msi" -o -name "*setup*.exe" -o -name "*Setup*.exe" \) -exec cp {} windows-installers/ \; 2>/dev/null || true
           find web/ -type f \( -name "*.msi" -o -name "*setup*.exe" -o -name "*Setup*.exe" \) -exec cp {} windows-installers/ \; 2>/dev/null || true
 
@@ -86,7 +84,7 @@ jobs:
       - name: Install System Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libssl-dev libudev-dev libayatana-appindicator3-dev librsvg2-dev z3 libz3-dev musl-tools
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential clang openjdk-21-jdk-headless curl wget file libssl-dev libudev-dev libayatana-appindicator3-dev librsvg2-dev z3 libz3-dev musl-tools
 
       - name: Setup Rust Toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -108,7 +106,7 @@ jobs:
           cache: 'pnpm'
 
       - name: Install Dependencies
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --frozen-lockfile
 
       - name: Build Native CLI & MCP (GNU & Musl Static)
         env:
@@ -119,10 +117,15 @@ jobs:
           mkdir -p linux-dist
           tar -czvf linux-dist/pqcanary-linux-x86_64.tar.gz -C target/x86_64-unknown-linux-gnu/release pqcanary pqcanary-mcp
           tar -czvf linux-dist/pqcanary-linux-x86_64-musl.tar.gz -C target/x86_64-unknown-linux-musl/release pqcanary pqcanary-mcp
-          RELEASE_TAG="v0.1.1"
+          RELEASE_TAG="v0.1.2"
           case "${GITHUB_REF_NAME:-}" in v*) RELEASE_TAG="${GITHUB_REF_NAME}" ;; esac
           cp linux-dist/pqcanary-linux-x86_64-musl.tar.gz "linux-dist/pqcanary-${RELEASE_TAG}-x86_64-unknown-linux-musl.tar.gz"
           cp target/x86_64-unknown-linux-gnu/release/pqcanary linux-dist/pqcanary-linux-x64-cli
+          make -C agents/native-preload
+          make -C agents/jvm-agent
+          make -C agents/ebpf-tls
+          tar -czvf "linux-dist/pqcanary-${RELEASE_TAG}-agents-linux-x86_64.tar.gz" \
+            -C agents native-preload/libpqcanary_preload.so jvm-agent/pqcanary-agent.jar ebpf-tls/pqcanary_ebpf_tls.o README.md
 
       - name: Build Web UI
         working-directory: ./web
@@ -172,7 +175,7 @@ jobs:
           cargo build --release --target aarch64-unknown-linux-musl --bin pqcanary --bin pqcanary-mcp
           mkdir -p linux-arm64-dist
           tar -czvf linux-arm64-dist/pqcanary-linux-aarch64.tar.gz -C target/aarch64-unknown-linux-musl/release pqcanary pqcanary-mcp
-          RELEASE_TAG="v0.1.1"
+          RELEASE_TAG="v0.1.2"
           case "${GITHUB_REF_NAME:-}" in v*) RELEASE_TAG="${GITHUB_REF_NAME}" ;; esac
           cp linux-arm64-dist/pqcanary-linux-aarch64.tar.gz "linux-arm64-dist/pqcanary-${RELEASE_TAG}-aarch64-unknown-linux-musl.tar.gz"
 
@@ -201,7 +204,7 @@ jobs:
           mkdir -p macos-dist
           tar -czvf macos-dist/pqcanary-darwin-arm64.tar.gz -C target/aarch64-apple-darwin/release pqcanary pqcanary-mcp
           tar -czvf macos-dist/pqcanary-darwin-x86_64.tar.gz -C target/x86_64-apple-darwin/release pqcanary pqcanary-mcp
-          RELEASE_TAG="v0.1.1"
+          RELEASE_TAG="v0.1.2"
           case "${GITHUB_REF_NAME:-}" in v*) RELEASE_TAG="${GITHUB_REF_NAME}" ;; esac
           cp macos-dist/pqcanary-darwin-arm64.tar.gz "macos-dist/pqcanary-${RELEASE_TAG}-aarch64-apple-darwin.tar.gz"
           cp macos-dist/pqcanary-darwin-x86_64.tar.gz "macos-dist/pqcanary-${RELEASE_TAG}-x86_64-apple-darwin.tar.gz"
@@ -252,7 +255,7 @@ jobs:
           cache: 'pnpm'
 
       - name: Install Dependencies
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --frozen-lockfile
 
       - name: Build Web Frontend
         working-directory: ./web
@@ -273,7 +276,7 @@ jobs:
           path: web/src-tauri/gen/android/app/build/outputs/apk/**/release/*.apk
           if-no-files-found: ignore
 
-  # ─── 4. Pre-Built WebAssembly & Web Distribution ───────────────────────────
+  # ─── 5. Pre-Built WebAssembly & Web Distribution ───────────────────────────
   build-wasm-web:
     name: Build Web & Pre-Built WASM
     runs-on: ubuntu-latest
@@ -295,7 +298,7 @@ jobs:
           cache: 'pnpm'
 
       - name: Install Dependencies
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --frozen-lockfile
 
       - name: Verify WebAssembly Bundle
         run: bash scripts/build_wasm.sh
@@ -320,7 +323,7 @@ jobs:
           name: pqcanary-web-dist
           path: web-dist/*
 
-  # ─── 5. Multi-Platform Docker Container & GHCR Push ────────────────────────
+  # ─── 6. Multi-Platform Docker Container & GHCR Push ────────────────────────
   build-docker:
     name: Build & Publish Docker Container
     runs-on: ubuntu-latest
@@ -386,7 +389,37 @@ jobs:
           # Copy only distribution packages, archives, installers, and standalone binaries
           find release-assets/ -type f \( -name "*.tar.gz" -o -name "*.zip" -o -name "*.deb" -o -name "*.AppImage" -o -name "*.msi" -o -name "*.dmg" -o -name "*.apk" -o -name "*setup*.exe" -o -name "*Setup*.exe" -o -name "pqcanary-linux-x64-cli" \) ! -name "control.tar.gz" ! -name "data.tar.gz" ! -name "linuxdeploy*" -exec cp {} dist/ \;
           cd dist
-          sha256sum * > SHA256SUMS.txt 2>/dev/null || true
+          sha256sum * > SHA256SUMS.txt
+          echo "=== Generating Verified Homebrew Formula (pqcanary.rb) ==="
+          REL_TAG="${GITHUB_REF_NAME:-v0.1.2}"
+          REL_VER="${REL_TAG#v}"
+          cp ../packaging/homebrew/pqcanary.rb ./pqcanary.rb
+          sed -i "s/version \"[^\"]*\"/version \"${REL_VER}\"/g" ./pqcanary.rb
+          sed -i "s/v0\.1\.1/${REL_TAG}/g" ./pqcanary.rb
+          for ARCH_TUPLE in "aarch64-apple-darwin" "x86_64-apple-darwin" "aarch64-unknown-linux-musl" "x86_64-unknown-linux-musl"; do
+            TARBALL="pqcanary-${REL_TAG}-${ARCH_TUPLE}.tar.gz"
+            if [ -f "$TARBALL" ]; then
+              HASH=$(sha256sum "$TARBALL" | awk '{print $1}')
+              python3 -c "
+import pathlib, re
+p = pathlib.Path('pqcanary.rb')
+txt = p.read_text()
+pattern = r'(url \"[^\"]*${TARBALL}\"\s*\n(?:\s*#.*\n)*\s*sha256 )(?::no_check|\"[^\"]*\")'
+p.write_text(re.sub(pattern, r'\g<1>\"${HASH}\"', txt))
+"
+            fi
+          done
+          echo "=== Generating Verified Arch Linux PKGBUILD ==="
+          cp ../packaging/arch-linux/PKGBUILD ./PKGBUILD
+          sed -i "s/^pkgver=.*/pkgver=${REL_VER}/g" ./PKGBUILD
+          if [ -f "pqcanary-${REL_TAG}-x86_64-unknown-linux-musl.tar.gz" ]; then
+            X64_HASH=$(sha256sum "pqcanary-${REL_TAG}-x86_64-unknown-linux-musl.tar.gz" | awk '{print $1}')
+            sed -i "s/^sha256sums_x86_64=.*/sha256sums_x86_64=('${X64_HASH}')/g" ./PKGBUILD
+          fi
+          if [ -f "pqcanary-${REL_TAG}-aarch64-unknown-linux-musl.tar.gz" ]; then
+            ARM64_HASH=$(sha256sum "pqcanary-${REL_TAG}-aarch64-unknown-linux-musl.tar.gz" | awk '{print $1}')
+            sed -i "s/^sha256sums_aarch64=.*/sha256sums_aarch64=('${ARM64_HASH}')/g" ./PKGBUILD
+          fi
           echo "=== Prepared Release Assets ($(ls -1 | wc -l) files) ==="
           ls -lh
 

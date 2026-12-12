@@ -39,7 +39,11 @@ pub struct PqcMtuAnalyzer;
 impl PqcMtuAnalyzer {
     /// Catalog of Post-Quantum & Classical primitive sizes (in bytes)
     pub fn get_algorithm_spec(algo: &str) -> Option<PqcAlgorithmSpec> {
-        let norm = algo.to_uppercase().replace(['-', '_', ' '], "");
+        let norm = algo
+            .to_uppercase()
+            .replace(['-', '_', ' '], "")
+            .replace("SHAKE", "")
+            .replace("SHA2", "");
         match norm.as_str() {
             // NIST FIPS 203 (ML-KEM / Kyber)
             "MLKEM512" | "KYBER512" => Some(PqcAlgorithmSpec {
@@ -48,7 +52,7 @@ impl PqcMtuAnalyzer {
                 primitive_type: "KEM".to_string(),
                 public_key_bytes: 800,
                 ciphertext_or_signature_bytes: 768,
-                classical_equivalent_bytes: 32, // X25519 is 32 bytes
+                classical_equivalent_bytes: 32,
                 expansion_factor: 25.0,
             }),
             "MLKEM768" | "KYBER768" => Some(PqcAlgorithmSpec {
@@ -77,7 +81,7 @@ impl PqcMtuAnalyzer {
                 primitive_type: "Signature".to_string(),
                 public_key_bytes: 1312,
                 ciphertext_or_signature_bytes: 2420,
-                classical_equivalent_bytes: 64, // ECDSA is 64 bytes
+                classical_equivalent_bytes: 64,
                 expansion_factor: 37.8,
             }),
             "MLDSA65" | "DILITHIUM3" => Some(PqcAlgorithmSpec {
@@ -99,7 +103,7 @@ impl PqcMtuAnalyzer {
                 expansion_factor: 48.2,
             }),
 
-            // NIST FIPS 205 (SLH-DSA / SPHINCS+)
+            // NIST FIPS 205 (SLH-DSA / SPHINCS+ — all 6 security/speed profiles)
             "SLHDSA128S" | "SPHINCS128S" => Some(PqcAlgorithmSpec {
                 name: "SLH-DSA-128s".to_string(),
                 standard: "NIST FIPS 205".to_string(),
@@ -118,8 +122,93 @@ impl PqcMtuAnalyzer {
                 classical_equivalent_bytes: 64,
                 expansion_factor: 267.0,
             }),
+            "SLHDSA192S" | "SPHINCS192S" => Some(PqcAlgorithmSpec {
+                name: "SLH-DSA-192s".to_string(),
+                standard: "NIST FIPS 205".to_string(),
+                primitive_type: "Signature".to_string(),
+                public_key_bytes: 48,
+                ciphertext_or_signature_bytes: 16224,
+                classical_equivalent_bytes: 96,
+                expansion_factor: 169.0,
+            }),
+            "SLHDSA192F" | "SPHINCS192F" => Some(PqcAlgorithmSpec {
+                name: "SLH-DSA-192f".to_string(),
+                standard: "NIST FIPS 205".to_string(),
+                primitive_type: "Signature".to_string(),
+                public_key_bytes: 48,
+                ciphertext_or_signature_bytes: 35664,
+                classical_equivalent_bytes: 96,
+                expansion_factor: 371.5,
+            }),
+            "SLHDSA256S" | "SPHINCS256S" => Some(PqcAlgorithmSpec {
+                name: "SLH-DSA-256s".to_string(),
+                standard: "NIST FIPS 205".to_string(),
+                primitive_type: "Signature".to_string(),
+                public_key_bytes: 64,
+                ciphertext_or_signature_bytes: 29792,
+                classical_equivalent_bytes: 128,
+                expansion_factor: 232.8,
+            }),
+            "SLHDSA256F" | "SPHINCS256F" => Some(PqcAlgorithmSpec {
+                name: "SLH-DSA-256f".to_string(),
+                standard: "NIST FIPS 205".to_string(),
+                primitive_type: "Signature".to_string(),
+                public_key_bytes: 64,
+                ciphertext_or_signature_bytes: 49856,
+                classical_equivalent_bytes: 128,
+                expansion_factor: 389.5,
+            }),
 
-            // Hybrid Key Exchange Groups
+            // Draft FIPS 206 (FN-DSA / Falcon padded signatures)
+            "FNDSA512" | "FALCON512" => Some(PqcAlgorithmSpec {
+                name: "FN-DSA-512".to_string(),
+                standard: "Draft FIPS 206".to_string(),
+                primitive_type: "Signature".to_string(),
+                public_key_bytes: 897,
+                ciphertext_or_signature_bytes: 666,
+                classical_equivalent_bytes: 64,
+                expansion_factor: 10.4,
+            }),
+            "FNDSA1024" | "FALCON1024" => Some(PqcAlgorithmSpec {
+                name: "FN-DSA-1024".to_string(),
+                standard: "Draft FIPS 206".to_string(),
+                primitive_type: "Signature".to_string(),
+                public_key_bytes: 1793,
+                ciphertext_or_signature_bytes: 1280,
+                classical_equivalent_bytes: 96,
+                expansion_factor: 13.3,
+            }),
+
+            // Draft FIPS 207 (HQC backup code-based KEM, NIST 2025/2026 spec)
+            "HQC128" => Some(PqcAlgorithmSpec {
+                name: "HQC-128".to_string(),
+                standard: "Draft FIPS 207".to_string(),
+                primitive_type: "KEM".to_string(),
+                public_key_bytes: 2249,
+                ciphertext_or_signature_bytes: 4433,
+                classical_equivalent_bytes: 32,
+                expansion_factor: 70.3,
+            }),
+            "HQC192" => Some(PqcAlgorithmSpec {
+                name: "HQC-192".to_string(),
+                standard: "Draft FIPS 207".to_string(),
+                primitive_type: "KEM".to_string(),
+                public_key_bytes: 4522,
+                ciphertext_or_signature_bytes: 8978,
+                classical_equivalent_bytes: 32,
+                expansion_factor: 141.3,
+            }),
+            "HQC256" => Some(PqcAlgorithmSpec {
+                name: "HQC-256".to_string(),
+                standard: "Draft FIPS 207".to_string(),
+                primitive_type: "KEM".to_string(),
+                public_key_bytes: 7245,
+                ciphertext_or_signature_bytes: 14421,
+                classical_equivalent_bytes: 32,
+                expansion_factor: 226.4,
+            }),
+
+            // Hybrid Key Exchange Groups (IETF TLS 1.3 Hybrid)
             "X25519MLKEM768" | "HYBRIDKEM" => Some(PqcAlgorithmSpec {
                 name: "X25519 + ML-KEM-768".to_string(),
                 standard: "IETF Hybrid TLS 1.3".to_string(),
@@ -128,6 +217,24 @@ impl PqcMtuAnalyzer {
                 ciphertext_or_signature_bytes: 1120, // 32 + 1088
                 classical_equivalent_bytes: 32,
                 expansion_factor: 38.0,
+            }),
+            "SECP256R1MLKEM768" | "P256MLKEM768" => Some(PqcAlgorithmSpec {
+                name: "SecP256r1 + ML-KEM-768".to_string(),
+                standard: "IETF Hybrid TLS 1.3".to_string(),
+                primitive_type: "Hybrid".to_string(),
+                public_key_bytes: 1249, // 65 + 1184
+                ciphertext_or_signature_bytes: 1153, // 65 + 1088
+                classical_equivalent_bytes: 65,
+                expansion_factor: 19.2,
+            }),
+            "SECP384R1MLKEM1024" | "P384MLKEM1024" => Some(PqcAlgorithmSpec {
+                name: "SecP384r1 + ML-KEM-1024".to_string(),
+                standard: "IETF Hybrid TLS 1.3".to_string(),
+                primitive_type: "Hybrid".to_string(),
+                public_key_bytes: 1665, // 97 + 1568
+                ciphertext_or_signature_bytes: 1665, // 97 + 1568
+                classical_equivalent_bytes: 97,
+                expansion_factor: 17.2,
             }),
 
             // Classical Baselines
@@ -165,30 +272,48 @@ impl PqcMtuAnalyzer {
             expansion_factor: 37.0,
         });
 
-        let mtu_bytes = mtu.unwrap_or(1500).max(576); // Standard Ethernet MTU (min RFC 791: 576)
+        // RFC 8200 mandates minimum 1280 B MTU for IPv6; RFC 791 mandates 576 B for IPv4.
+        let min_mtu = if is_ipv6 { 1280 } else { 576 };
+        let mtu_bytes = mtu.unwrap_or(1500).max(min_mtu);
         let ip_header_bytes = if is_ipv6 { 40 } else { 20 };
         let tcp_header_bytes = 32; // 20 standard + 12 options (timestamps/SACK)
         let tls_record_overhead = 5;
 
         let mss = mtu_bytes.saturating_sub(ip_header_bytes + tcp_header_bytes);
-        let effective_mss = mss.saturating_sub(tls_record_overhead).max(512);
+        let effective_mss = mss.saturating_sub(tls_record_overhead).max(1);
 
-        // Approximate total TLS handshake security frame payload
-        let key_exchange = spec.public_key_bytes;
-        let sig = spec.ciphertext_or_signature_bytes;
-        let cert_chain_estimate = 1200 + sig; // Base cert metadata + leaf signature
-        let full_handshake_bytes = key_exchange + cert_chain_estimate;
+        // Distinguish KEM/Hybrid key-exchange flights from Signature certificate-chain flights:
+        // - KEM / Hybrid: ClientHello (ek + ~280 B TLS extensions) + ServerHello (ct + ~180 B framing)
+        // - Signature / Classical: Certificate + CertificateVerify flight (X.509 ASN.1 ~850 B + pk + sig)
+        let (key_exchange, sig, full_handshake_bytes) = match spec.primitive_type.as_str() {
+            "KEM" | "Hybrid" => {
+                let kex_total = spec.public_key_bytes + spec.ciphertext_or_signature_bytes;
+                let tls_framing = 460; // ClientHello + ServerHello fixed headers & extensions
+                (spec.public_key_bytes, spec.ciphertext_or_signature_bytes, kex_total + tls_framing)
+            }
+            "Signature" => {
+                let cert_asn1_overhead = 850; // Base X.509 DER framing + extensions
+                let kex_share = 32; // Classical X25519 key share baseline
+                (kex_share, spec.ciphertext_or_signature_bytes, kex_share + cert_asn1_overhead + spec.public_key_bytes + spec.ciphertext_or_signature_bytes)
+            }
+            _ => {
+                let cert_asn1_overhead = 850;
+                (spec.public_key_bytes, spec.ciphertext_or_signature_bytes, spec.public_key_bytes + spec.ciphertext_or_signature_bytes + cert_asn1_overhead)
+            }
+        };
 
         let packets_required = full_handshake_bytes.div_ceil(effective_mss);
         let is_fragmented = packets_required > 1;
 
-        // Calculate middlebox drop probability & risk rating
-        let (risk_level, drop_prob, latency_mult) = match packets_required {
+        // Middlebox drop risk & RFC 6928 initcwnd=10 RTT latency multiplier
+        let extra_rtts = packets_required.saturating_sub(1) / 10;
+        let (risk_level, drop_prob, base_latency_mult) = match packets_required {
             1 => ("LOW", 0.05, 1.0),
-            2 => ("MODERATE", 1.80, 1.35),
-            3..=5 => ("HIGH", 8.40, 2.10),
-            _ => ("CRITICAL", 24.50, 4.20),
+            2 => ("MODERATE", 1.80, 1.15),
+            3..=5 => ("HIGH", 8.40, 1.35),
+            _ => ("CRITICAL", 24.50, 1.85),
         };
+        let latency_mult = ((base_latency_mult + extra_rtts as f64) * 100.0).round() / 100.0;
 
         let mut mitigations = Vec::new();
         if is_fragmented {

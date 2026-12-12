@@ -12,14 +12,15 @@ Start the REST API daemon on port 8080 (or custom port via `-p`):
 pqcanary serve --port 8080
 ```
 
-### Authentication Header
-If the `PQCANARY_API_TOKEN` environment variable is configured, all requests must provide a matching Bearer token in the `Authorization` header:
+### Authentication & Multi-Tenant RBAC Headers
+If `PQCANARY_API_TOKEN` is configured, requests must provide a matching global admin Bearer token in `Authorization`. For multi-tenant fleet deployments, `PQCANARY_TENANT_TOKENS="tenantA:tokenA,tenantB:tokenB"` enforces tenant-scoped RBAC paired with the `X-PQCanary-Tenant` header (and durable fleet state persistence via `PQCANARY_FLEET_STATE_DIR`):
 
 ```http
 Authorization: Bearer <TOKEN>
+X-PQCanary-Tenant: tenantA
 ```
 
-Authentication is validated using constant-time string comparison (`subtle::ConstantTimeEq`) to prevent timing side-channel attacks.
+Authentication is validated by hashing both tokens with SHA-256 (normalizing to fixed 32-byte digests) and comparing in constant time (`subtle::ConstantTimeEq`) to eliminate both value and length timing side-channels.
 
 Exempt endpoints accessible without authentication:
 - `GET /health`
@@ -50,7 +51,7 @@ Executes a multi-engine scan against a local directory, remote Git repository UR
     "severity": "HIGH",
     "line_number": 42,
     "remediation": "Migrate to NIST FIPS 204 ML-DSA.",
-    "rule_id": "PQC-ASYM-RSA-001",
+    "rule_id": "RSA-001",
     "quantum_risk": "VULNERABLE",
     "confidence": "HIGH",
     "fingerprint": "a3f5..."
@@ -125,17 +126,17 @@ Exports a Lean 4 formal verification proof file for a designated algorithm.
 **Request:**
 ```json
 {
-  "algorithm": "Kyber512"
+  "algorithm": "ML-KEM-768"
 }
 ```
 
 **Response (200 OK):**
 ```json
 {
-  "algorithm": "Kyber512",
-  "classification": "Post-Quantum Safe (NIST FIPS 203)",
+  "algorithm": "ML-KEM-768",
+  "classification": "POST-QUANTUM SAFE (NIST Level 3): Security reduces to NIST FIPS 203 (ML-KEM / Kyber) Module-LWE",
   "is_safe": true,
-  "lean4_proof": "import Mathlib.Topology.Basic\n..."
+  "lean4_proof": "-- PQCanary Formal Verification Module (Standalone Lean 4 Core — Zero Mathlib, Zero Axioms)\nnamespace PQCanary\n..."
 }
 ```
 
@@ -156,7 +157,7 @@ Applies automated semantic remediation patches to source code.
 ```json
 {
   "changed": true,
-  "rules_applied": ["PQC-REMEDIATE-MD5-TO-SHA256"],
+  "rules_applied": ["[CWE-327-MD5-JS] Replace broken MD5 hash with SHA-256"],
   "unified_diff": "--- src/hasher.js\n+++ src/hasher.js\n@@ -1 +1 @@\n-const h = crypto.createHash('md5').update(d).digest();\n+const h = crypto.createHash('sha256').update(d).digest();",
   "patched_source": "const h = crypto.createHash('sha256').update(d).digest();"
 }
@@ -165,7 +166,7 @@ Applies automated semantic remediation patches to source code.
 ---
 
 ### 2.7. `POST /cbom`
-Generates a CycloneDX 1.6 Cryptographic Bill of Materials (CBOM) JSON object.
+Generates a CycloneDX 1.7 Cryptographic Bill of Materials (CBOM) JSON object.
 
 **Request:**
 ```json
@@ -177,7 +178,7 @@ Generates a CycloneDX 1.6 Cryptographic Bill of Materials (CBOM) JSON object.
 ---
 
 ### 2.8. `GET /rules`
-Queries the 193+ detection rule catalog with optional filtering.
+Queries the 199 detection rule catalog with optional filtering.
 
 **Parameters:**
 - `category` (string, optional)
@@ -221,38 +222,47 @@ Liveness check for Kubernetes probes and metadata. Exempt from Bearer authentica
 {
   "status": "ok",
   "service": "pqcanary-api",
-  "version": "0.1.1"
+  "version": "0.1.2"
 }
 ```
 
 ### 2.11. Complete Endpoint Inventory
 
-In addition to the examples above, `pqcanary serve` exposes the full 37-route REST surface:
+In addition to the examples above, `pqcanary serve` exposes **46 routes** (41 core empirical routes always active, plus 5 optional `experimental-models` routes omitted when compiled with `--no-default-features`):
 
 | Method | Path | Purpose |
 | :--- | :--- | :--- |
 | `POST` | `/scan` | Scan a validated local path, Git URL, or domain/URL |
 | `POST` | `/scan/files` | In-memory batch scan of `{ path, content }` entries |
 | `POST` | `/sarif` | Generate an OASIS SARIF 2.1.0 report for a target |
-| `POST` | `/cbom` | Generate a CycloneDX 1.6 CBOM JSON document |
+| `POST` | `/cbom` | Generate a CycloneDX 1.7 CBOM JSON document |
 | `POST` | `/cbom/audit` | Audit a target CBOM/repo against organizational policies |
-| `POST` | `/cbom/diff` | Diff two CycloneDX 1.6 CBOM JSON documents (`CbomDiffEngine`) |
-| `POST` | `/report` | Generate a full HTML compliance report |
+| `POST` | `/cbom/diff` | Diff two CycloneDX 1.7 CBOM JSON documents (`CbomDiffEngine`) |
+| `POST` | `/report` | Generate a compliance report (`html`, `markdown`/`md`, or `csv`) |
 | `POST` | `/baseline/compare` | Compare findings against a saved JSON baseline |
 | `POST` | `/diff` | Compute security drift between two codebase snapshots |
 | `POST` | `/concolic` | Concolic / Z3 symbolic verification on a snippet |
-| `GET` | `/thermodynamics` | Landauer-limit thermal leakage simulation |
-| `POST` | `/hott/export` | Export a Lean 4 HoTT proof artifact for an algorithm |
+| `POST` | `/hott/export` | Export standalone zero-Mathlib Lean 4 HoTT proof (KEM/Cipher, EUF-CMA Signature, or Non-Compliance) |
 | `POST` | `/patch` | Generate AST-preserving source remediation diff |
 | `POST` | `/probe` | Active TLS 1.3 ClientHello hybrid PQC probe |
 | `POST` | `/probe/ssh` | Active SSH 2.0 KEX algorithm negotiation probe |
-| `POST` | `/qramm` | Quantum Readiness & Agility Maturity Model evaluation |
+| `POST` | `/downgrade` | Live TCP/TLS 1.3 post-quantum downgrade resistance probe (SSRF-validated) |
+| `POST` | `/pqc-latency` | Live empirical TLS 1.3 PQC handshake latency profiler across classical + ML-KEM-768/1024 suites |
+| `POST` | `/constant-time` | Live empirical Dudect Welch's t-test (built-in FIPS 203/204 primitives or uploaded timing traces) |
+| `POST` | `/qramm` | Quantum Risk Assessment and Migration Model (QRAMM) evaluation |
 | `GET` | `/audit/host` | Inspect host OS/OpenSSL/PKCS#11 cryptographic posture |
-| `POST` | `/binary/scan` | Static ELF/PE/Mach-O S-box & OID scanner (`validate_existing_local_path`) |
+| `POST` | `/binary/scan` | Static ELF/PE/Mach-O/WASM S-box & OID scanner (validated local path or inline `base64_content`) |
 | `POST` | `/hndl/evaluate` | Harvest-Now-Decrypt-Later risk exposure calculation |
 | `GET` | `/runtime/processes` | Live running process cryptographic library audit |
-| `GET` | `/mesh/summary` | PQMesh aggregated fleet status and recent events |
+| `POST` | `/runtime/ingest` | Ingest live C `LD_PRELOAD`, JVM JFR, Windows CNG, or eBPF JSONL runtime telemetry (+ optional CBOM) |
+| `POST` | `/dataflow` | 8-language cross-file interprocedural CHA/template/macro cryptographic dataflow analysis |
+| `POST` | `/ir/scan` | Compiler-IR (LLVM `.ll` SSA) & compiled JVM (`.class`/`.jar`/`.war`) bytecode analysis |
+| `POST` | `/mtc/verify` | Verify IETF PLANTS Merkle Tree Certificate inclusion or consistency proofs |
+| `POST` | `/acme/probe-live` | Live SSRF-validated HTTPS ACME RFC 8555 & RFC 9773 ARI directory probe |
+| `GET` | `/mesh/summary` | PQMesh tenant-scoped aggregated fleet status and recent events |
 | `GET` | `/mesh/nodes` | Alias of `/mesh/summary` for active mesh nodes |
+| `GET` | `/mesh/tenants` | List active multi-tenant fleet namespaces (admin-scoped when RBAC enabled) |
+| `GET` | `/mesh/stream` | Real-time Server-Sent Events (SSE) stream of tenant-scoped PQMesh fleet updates |
 | `POST` | `/mesh/register` | Register/heartbeat a PQMesh medium node |
 | `POST` | `/mesh/event` | Publish a `MeshEvent` to the head node bus |
 | `POST` | `/mesh/sync` | Synchronize findings into the deduplicated mesh state |
@@ -260,20 +270,21 @@ In addition to the examples above, `pqcanary serve` exposes the full 37-route RE
 | `POST` | `/classify` | Classify cryptographic algorithm quantum readiness |
 | `POST` | `/cognitive` | Halstead and cyclomatic complexity analysis |
 | `GET` | `/sandbox` | WASM linear memory safety sandbox verification |
-| `POST` | `/qpu/generate` | Generate OpenQASM 2.0 Grover search circuit |
-| `POST` | `/qpu/simulate` | Simulate Grover unitary statevector probabilities |
-| `GET` | `/bio/parts` | Biocomputing / molecular crypto storage catalog |
-| `POST` | `/decoherence/simulate` | Simulate physical qubit decoherence noise channels |
-| `GET` | `/rules` | List or filter all 193 cryptographic detection rules (`"all"` wildcard supported) |
+| `GET` | `/rules` | List or filter all 199 cryptographic detection rules (`"all"` wildcard supported) |
 | `GET` | `/metrics` | OpenMetrics / Prometheus telemetry exposition (unauthenticated) |
 | `GET` | `/health` | Health probe (unauthenticated) |
 | `GET` | `/version` | Service version metadata (unauthenticated) |
+| `GET` | `/thermodynamics` | *(optional `experimental-models`)* Landauer-limit thermal leakage model |
+| `POST` | `/qpu/generate` | *(optional `experimental-models`)* Generate OpenQASM 2.0 Grover search circuit |
+| `POST` | `/qpu/simulate` | *(optional `experimental-models`)* Simulate Grover unitary statevector probabilities |
+| `GET` | `/bio/parts` | *(optional `experimental-models`)* Biocomputing / molecular crypto storage catalog |
+| `POST` | `/decoherence/simulate` | *(optional `experimental-models`)* Simulate physical qubit decoherence noise channels |
 
 ---
 
 ## 3. Prometheus Metrics (`GET /metrics`)
 
-The `/metrics` endpoint exports application telemetry in OpenMetrics Prometheus text format (`TelemetryMetrics::export_prometheus_format()`):
+The `/metrics` endpoint exports application telemetry in OpenMetrics Prometheus text format (`MetricsRegistry::export_prometheus_format()`):
 
 ```prometheus
 # HELP pqcanary_ast_nodes_total Total AST nodes parsed across all files.

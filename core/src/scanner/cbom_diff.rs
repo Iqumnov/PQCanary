@@ -1,4 +1,4 @@
-//! CycloneDX 1.6 CBOM Semantic Drift & Diff Engine
+//! CycloneDX 1.7 CBOM Semantic Drift & Diff Engine
 //!
 //! Compares two Cryptographic Bill of Materials (CBOM) snapshots (Base vs Target),
 //! detecting additions, deletions, algorithmic alterations, and critical security regressions
@@ -68,7 +68,7 @@ impl CbomDiffEngine {
                 format!(
                     "{}:{}:{}",
                     c.crypto_properties.asset_type,
-                    c.crypto_properties.algorithm_properties.execution_location,
+                    c.execution_location(),
                     c.name
                 )
             }
@@ -103,8 +103,8 @@ impl CbomDiffEngine {
                 let base_props = &base_comp.crypto_properties;
                 let target_props = &target_comp.crypto_properties;
 
-                let old_refine = &base_props.algorithm_properties.quantum_refinement;
-                let new_refine = &target_props.algorithm_properties.quantum_refinement;
+                let old_refine = base_comp.quantum_refinement();
+                let new_refine = target_comp.quantum_refinement();
                 let old_level = base_props.algorithm_properties.classical_security_level;
                 let new_level = target_props.algorithm_properties.classical_security_level;
                 let old_q_level = base_props.algorithm_properties.nist_quantum_security_level;
@@ -122,7 +122,7 @@ impl CbomDiffEngine {
                 if is_downgrade {
                     change_type = ChangeType::Downgraded;
                     downgraded_count += 1;
-                    if old_refine != new_refine {
+                    if *old_refine != *new_refine {
                         details.push(format!("Quantum posture downgraded from '{}' to '{}'", old_refine, new_refine));
                     }
                     if new_q_level < old_q_level {
@@ -170,8 +170,9 @@ impl CbomDiffEngine {
                 // Added component
                 added_count += 1;
                 let target_props = &target_comp.crypto_properties;
-                let is_weak = target_props.algorithm_properties.quantum_refinement == "quantum-vulnerable"
-                    || target_props.algorithm_properties.quantum_refinement == "classically-broken";
+                let t_refine = target_comp.quantum_refinement();
+                let is_weak = t_refine == "quantum-vulnerable"
+                    || t_refine == "classically-broken";
 
                 diffs.push(ComponentDiff {
                     component_name: target_comp.name.clone(),
@@ -180,11 +181,11 @@ impl CbomDiffEngine {
                     old_algorithm: None,
                     new_algorithm: Some(target_props.algorithm_properties.primitive.clone()),
                     old_quantum_refinement: None,
-                    new_quantum_refinement: Some(target_props.algorithm_properties.quantum_refinement.clone()),
+                    new_quantum_refinement: Some(t_refine.clone()),
                     old_key_size: None,
                     new_key_size: Some(target_props.algorithm_properties.classical_security_level),
                     details: if is_weak {
-                        format!("New component introduced with vulnerable posture: {}", target_props.algorithm_properties.quantum_refinement)
+                        format!("New component introduced with vulnerable posture: {}", t_refine)
                     } else {
                         format!("New cryptographic asset declared: {}", target_props.algorithm_properties.primitive)
                     },
@@ -208,7 +209,7 @@ impl CbomDiffEngine {
                     change_type: ChangeType::Removed,
                     old_algorithm: Some(base_props.algorithm_properties.primitive.clone()),
                     new_algorithm: None,
-                    old_quantum_refinement: Some(base_props.algorithm_properties.quantum_refinement.clone()),
+                    old_quantum_refinement: Some(base_comp.quantum_refinement()),
                     new_quantum_refinement: None,
                     old_key_size: Some(base_props.algorithm_properties.classical_security_level),
                     new_key_size: None,
@@ -270,7 +271,7 @@ impl CbomDiffEngine {
     /// Generates markdown report table
     pub fn format_markdown(report: &CbomDriftReport) -> String {
         let mut out = String::new();
-        out.push_str("# CycloneDX 1.6 CBOM Semantic Drift Report\n\n");
+        out.push_str("# CycloneDX 1.7 CBOM Semantic Drift Report\n\n");
         out.push_str(&format!("- **Status**: `{}`\n", report.status));
         out.push_str(&format!("- **Cryptographic Drift Score**: `{:.1}%`\n", report.drift_score_percent));
         out.push_str(&format!("- **Base Assets**: `{}` | **Target Assets**: `{}`\n", report.base_total_assets, report.target_total_assets));

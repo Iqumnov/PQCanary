@@ -40,9 +40,11 @@ PQMesh nodes identify themselves via one of ten standardized `OperationalMedium`
 PQMesh state is managed inside the `pqcanary serve` head node (`FleetMeshState`) and synchronized over authenticated HTTP JSON endpoints:
 
 - `POST /mesh/register`: Registers or refreshes a `MeshNode` (`node_id`, `medium`, `label`, `version`, `endpoint`, `status`, `registered_at_epoch`, `last_heartbeat_epoch`, `active_context`, `findings_count`, `scans_count`, `patches_applied`).
-- `POST /mesh/event`: Records a `MeshEvent` and fans it out to subscribed listeners / optional webhook targets.
+- `POST /mesh/event`: Records a `MeshEvent` and fans it out to subscribed SSE listeners / optional webhook targets.
 - `POST /mesh/sync`: Synchronizes local `ComprehensiveFinding` batches into the head node's deduplicated finding map.
 - `GET /mesh/summary` (alias `GET /mesh/nodes`): Returns `FleetMeshSummary` (`total_nodes_online`, `nodes_by_medium`, `total_fleet_findings`, `critical_findings_count`, `fleet_health_score`, `active_nodes`, `recent_events`).
+- `GET /mesh/stream`: Server-Sent Events (SSE) live stream of `MeshEvent` updates with periodic keepalive comments.
+- `GET /mesh/tenants`: Admin-only multi-tenant registry summary listing isolated tenant fleet states.
 
 Every `MeshEvent` payload conforms to the following JSON schema:
 
@@ -56,7 +58,7 @@ Every `MeshEvent` payload conforms to the following JSON schema:
   "title": "Classical RSA key detected",
   "details": "Legacy RSA public key detected in /var/run/secrets/tls.crt",
   "severity": "CRITICAL",
-  "payload_json": "{\"rule_id\":\"PQC-CERT-RSA-OBSOLETE\",\"line_number\":1}"
+  "payload_json": "{\"rule_id\":\"RSA-001\",\"line_number\":1}"
 }
 ```
 
@@ -86,6 +88,7 @@ PQMesh defines nine standardized event types:
 
 ## 5. Security and Access Control
 
-1. **Bearer Authentication**: When `PQCANARY_API_TOKEN` is set on the head node, `/mesh/*` HTTP endpoints enforce constant-time Bearer token verification via `auth_middleware`.
-2. **Webhook Forwarding**: Outbound webhook notifications (`webhook_url`) respect configured URL validation controls and timeout bounds.
-3. **Standalone Local Mode**: When running without an external head node, CLI and desktop workflows inspect local state directly in-process without transmitting findings externally.
+1. **Bearer Authentication & Multi-Tenant RBAC**: When `PQCANARY_API_TOKEN` or `PQCANARY_TENANT_TOKENS` (`tenant_id=secret,...`) is set on the head node, `/mesh/*` endpoints enforce SHA-256 constant-time Bearer token verification via `auth_middleware`, scoping tenant tokens strictly to their own `X-PQCanary-Tenant` partition and blocking access to `/mesh/tenants` and host/probe endpoints.
+2. **Durable Fleet State (`PQCANARY_FLEET_STATE_DIR`)**: Optional disk persistence serializes tenant mesh snapshots atomically to JSON on state updates.
+3. **Webhook Forwarding**: Outbound webhook notifications (`PQCANARY_WEBHOOK_URL`) respect SSRF URL validation controls and timeout bounds.
+4. **Standalone Local Mode**: When running without an external head node, CLI and desktop workflows inspect local state directly in-process without transmitting findings externally.

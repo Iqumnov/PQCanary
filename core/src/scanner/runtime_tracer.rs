@@ -45,7 +45,12 @@ impl RuntimeProcessAuditor {
             processes.extend(Self::inspect_linux_processes());
         }
 
-        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        #[cfg(target_os = "macos")]
+        {
+            processes.extend(Self::inspect_macos_processes());
+        }
+
+        #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
         {
             processes.extend(Self::inspect_generic_processes());
         }
@@ -127,7 +132,7 @@ impl RuntimeProcessAuditor {
                                     executable_path: format!("C:\\Windows\\System32\\{}", name),
                                     loaded_crypto_modules: vec![desc.to_string()],
                                     runtime_posture: posture,
-                                    memory_rss_mb: 28.5,
+                                    memory_rss_mb: Self::windows_process_rss_mb(pid),
                                     risk_score: risk,
                                     recommendation: "Ensure application invokes CNG with post-quantum ML-KEM provider algorithm flags.".to_string(),
                                 });
@@ -195,12 +200,71 @@ impl RuntimeProcessAuditor {
         results
     }
 
+    #[cfg(target_os = "windows")]
+    fn windows_process_rss_mb(pid: u32) -> f32 {
+        let Ok(out) = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {}", pid), "/FO", "CSV", "/NH"])
+            .output() else { return 0.0 };
+        let txt = String::from_utf8_lossy(&out.stdout);
+        for line in txt.lines() {
+            if let Some(mem_col) = line.rsplit(',').next() {
+                let digits: String = mem_col.chars().filter(|c| c.is_ascii_digit()).collect();
+                if let Ok(kb) = digits.parse::<f32>() {
+                    return (kb / 1024.0 * 10.0).round() / 10.0;
+                }
+            }
+        }
+        0.0
+    }
+
+    #[cfg(target_os = "macos")]
+    fn inspect_macos_processes() -> Vec<RunningCryptoProcess> {
+        let mut results = Vec::new();
+        let Ok(out) = std::process::Command::new("ps").args(["-eo", "pid,rss,comm"]).output() else {
+            return results;
+        };
+        if !out.status.success() {
+            return results;
+        }
+        for line in String::from_utf8_lossy(&out.stdout).lines().skip(1) {
+            let mut parts = line.split_whitespace();
+            let Some(pid) = parts.next().and_then(|s| s.parse::<u32>().ok()) else { continue };
+            let rss_kb = parts.next().and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);
+            let comm = parts.collect::<Vec<_>>().join(" ");
+            if comm.is_empty() { continue; }
+            if let Ok(vm) = std::process::Command::new("vmmap").args(["-summary", &pid.to_string()]).output() {
+                if vm.status.success() {
+                    let vm_txt = String::from_utf8_lossy(&vm.stdout);
+                    let mut modules = Vec::new();
+                    if vm_txt.contains("Security.framework") { modules.push("Security.framework".to_string()); }
+                    if vm_txt.contains("libcrypto") { modules.push("libcrypto.dylib".to_string()); }
+                    if vm_txt.contains("libssl") { modules.push("libssl.dylib".to_string()); }
+                    if vm_txt.contains("liboqs") { modules.push("liboqs.dylib (PQC)".to_string()); }
+                    if !modules.is_empty() {
+                        let has_pqc = modules.iter().any(|m| m.contains("liboqs"));
+                        results.push(RunningCryptoProcess {
+                            pid,
+                            name: comm.clone(),
+                            executable_path: comm,
+                            loaded_crypto_modules: modules,
+                            runtime_posture: if has_pqc { "QUANTUM_RESILIENT".to_string() } else { "CLASSICAL_VULNERABLE".to_string() },
+                            memory_rss_mb: (rss_kb / 1024.0 * 10.0).round() / 10.0,
+                            risk_score: if has_pqc { 15 } else { 75 },
+                            recommendation: "Upgrade macOS TLS/crypto runtimes to Apple CryptoKit PQ / OpenSSL 3.5+ ML-KEM.".to_string(),
+                        });
+                    }
+                }
+            }
+        }
+        results
+    }
+
     #[allow(dead_code)]
     fn inspect_generic_processes() -> Vec<RunningCryptoProcess> {
         Vec::new()
     }
 
-    /// Sample reference process dataset for simulation, unit testing, and benchmarking
+    /// Reference fixture dataset for offline unit testing and UI schema preview (never returned by `audit_system_processes`)
     pub fn sample_reference_processes() -> Vec<RunningCryptoProcess> {
         vec![
             RunningCryptoProcess {

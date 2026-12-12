@@ -52,7 +52,7 @@ jobs:
 
       - name: Install PQCanary
         run: |
-          cargo install --path ./cli --bin pqcanary
+          cargo install --git https://github.com/Iqumnov/PQCanary.git --tag v0.1.2 --bin pqcanary --locked
 
       - name: Run Cryptographic Audit
         run: |
@@ -119,17 +119,17 @@ stages:
 
 pqcanary_audit:
   stage: security
-  image: rust:latest
-  before_script:
-    - cargo install --path ./cli --bin pqcanary
+  image:
+    name: ghcr.io/iqumnov/pqcanary:0.1.2
+    entrypoint: [""]
   script:
-    - pqcanary scan . --format json --output pqcanary-results.json --fail-on critical
+    - pqcanary cbom . --format json --output cyclonedx-cbom-1.7.json
+    - pqcanary scan . --format sarif --output pqcanary-results.sarif --fail-on critical
   artifacts:
     when: always
     paths:
-      - pqcanary-results.json
-    reports:
-      sast: pqcanary-results.json
+      - pqcanary-results.sarif
+      - cyclonedx-cbom-1.7.json
 ```
 
 ---
@@ -151,7 +151,7 @@ steps:
       rustVersion: 'stable'
 
   - script: |
-      cargo install --path ./cli --bin pqcanary
+      cargo install --git https://github.com/Iqumnov/PQCanary.git --tag v0.1.2 --bin pqcanary --locked
       pqcanary scan . --format sarif --output $(Build.ArtifactStagingDirectory)/pqcanary.sarif --fail-on high
     displayName: 'Execute PQCanary Post-Quantum Audit'
 
@@ -166,22 +166,12 @@ steps:
 
 ## 5. Local Git Pre-Commit Hook
 
-To prevent engineers from accidentally committing hardcoded private keys or classical ciphers locally, configure a Git pre-commit hook:
-
-Create `.git/hooks/pre-commit`:
+Install PQCanary's built-in sub-15ms incremental staged-diff pre-commit hook directly in any Git repository:
 
 ```bash
-#!/usr/bin/env bash
-set -e
+# Install `.git/hooks/pre-commit` automatically (scans `git diff --cached`)
+pqcanary hooks install
 
-echo "Running PQCanary pre-commit cryptographic check..."
-pqcanary scan . --severity CRITICAL --fail-on critical
-
-echo "PQCanary check passed: no critical cryptographic violations."
-exit 0
-```
-
-Make the script executable:
-```bash
-chmod +x .git/hooks/pre-commit
+# Manually test the hook against staged files
+pqcanary hooks run
 ```
