@@ -39,7 +39,7 @@ cargo run --release -p pqcanary-mcp
 
 ## 2. Standard MCP Tools Catalog
 
-The server exposes **62 native tools** by default (**61 pure-empirical tools** when compiled with `--no-default-features`, omitting the experimental `analyze_thermodynamics` tool):
+The server exposes **63 native tools** by default (**62 pure-empirical tools** when compiled with `--no-default-features`, omitting the experimental `analyze_thermodynamics` tool):
 
 | Tool Identifier | Primary Function | Input Parameters |
 | :--- | :--- | :--- |
@@ -58,7 +58,7 @@ The server exposes **62 native tools** by default (**61 pure-empirical tools** w
 | `audit_crypto_agility` | Evaluates NIST CSWP 39 agility score (CAS) | `source_code` (string, required), `file_name` (string) |
 | `generate_migration_roadmap` | Synthesizes 5-phase CNSA 2.0 / OMB M-23-02 roadmap | `path` (string, required), `project_name` (string) |
 | `generate_reencrypt_playbook`| Generates Terraform & Python KMS re-encryption scripts | `provider` (string, required), `resource_name` (string, required) |
-| `probe_tls_endpoint` | Probes remote host for TLS 1.3 ML-KEM | `target` (string, required) |
+| `probe_tls_endpoint` | Probes remote host (or STARTTLS / bounded IPv4 CIDR) for TLS 1.3 ML-KEM | `target` (string, required), `starttls` (string), `port` (int) |
 | `probe_ssh_endpoint` | Probes remote host for SSH 2.0 PQC KEX | `target` (string, required) |
 | `generate_sarif` | Generates OASIS SARIF 2.1.0 JSON | `path` (string, required) |
 | `generate_report` | Generates HTML, Markdown, or CSV report | `path` (string, required), `format` ("html" \| "markdown" \| "csv") |
@@ -105,6 +105,7 @@ The server exposes **62 native tools** by default (**61 pure-empirical tools** w
 | `analyze_compiler_ir` | Analyzes compiler-emitted LLVM IR (`.ll` SSA with `!dbg` source mapping) and compiled JVM bytecode (`.class`/`.jar`/`.war`) | `ir_source`, `class_hex`, or `path` (string) |
 | `ingest_runtime_telemetry` | Ingests live C `LD_PRELOAD`, JVM JFR, Windows CNG/Schannel DLL, or Linux TC eBPF JSONL telemetry and computes posture/CBOM | `jsonl` (string, required), `emit_cbom` (bool) |
 | `verify_mtc_proof` | Verifies IETF PLANTS Merkle Tree Certificate RFC 6962 inclusion or consistency proofs | `inclusion_proof` (object), `consistency_proof` (object) |
+| `scan_keystore` | Unpacks and audits JKS/JCEKS, PKCS#12/PFX, PKCS#7/CMS, OpenSSH keys, and K8s TLS Secrets | `path`, `hex_content`, or `text_content` (string), `file_name` (string) |
 
 ---
 

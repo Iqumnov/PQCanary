@@ -52,6 +52,7 @@ export const wasmscanner_run_memory_sandbox: () => [number, number];
 export const wasmscanner_scan_binary_buffer: (a: number, b: number, c: number, d: number) => [number, number];
 export const wasmscanner_scan_certificate_pem: (a: number, b: number, c: number, d: number) => [number, number];
 export const wasmscanner_scan_dependency_manifest: (a: number, b: number, c: number, d: number) => [number, number];
+export const wasmscanner_scan_keystore_hex: (a: number, b: number, c: number, d: number) => [number, number];
 export const wasmscanner_scan_source: (a: number, b: number, c: number, d: number) => [number, number];
 export const wasmscanner_simulate_quantum: (a: number, b: number, c: number, d: number) => [number, number];
 export const wasmscanner_simulate_quantum_downgrade: (a: number, b: number, c: number) => [number, number];

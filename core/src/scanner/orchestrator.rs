@@ -156,7 +156,7 @@ impl MasterOrchestrator {
                     return None;
                 }
                 let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
-                let is_binary_ext = matches!(ext.as_str(), "exe" | "dll" | "so" | "dylib" | "wasm" | "node" | "bin" | "der" | "class" | "jar" | "war" | "png" | "jpg" | "jpeg" | "gif" | "ico" | "pdf" | "zip" | "tar" | "gz");
+                let is_binary_ext = matches!(ext.as_str(), "exe" | "dll" | "so" | "dylib" | "wasm" | "node" | "bin" | "der" | "class" | "jar" | "war" | "jks" | "jceks" | "p12" | "pfx" | "p7b" | "p7c" | "spc" | "png" | "jpg" | "jpeg" | "gif" | "ico" | "pdf" | "zip" | "tar" | "gz");
                 if is_binary_ext {
                     return None;
                 }
@@ -391,8 +391,12 @@ impl MasterOrchestrator {
             );
         }
 
-        // 3c. Compiler-IR Analysis: LLVM IR (`.ll`) SSA Dataflow
+        // 3c. Compiler-IR Analysis: LLVM IR (`.ll`) SSA Dataflow & Text Credential Stores (OpenSSH / K8s TLS Secrets)
         {
+            for (p, c) in &file_data {
+                let ks = crate::scanner::keystore_scanner::KeystoreScanner::scan_text_keystore(p, c);
+                all_findings.extend(ks.findings);
+            }
             let ll_inputs: Vec<(String, String)> = file_data
                 .iter()
                 .filter(|(p, _)| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("ll")))
@@ -423,6 +427,20 @@ impl MasterOrchestrator {
                 if let Ok(bytes) = fs::read(path) {
                     let cert_findings = crate::scanner::certificate_scanner::CertificateScanner::scan_certificate_file(path, "", Some(&bytes));
                     all_findings.extend(cert_findings);
+                }
+            } else if matches!(ext.as_str(), "jks" | "jceks" | "p12" | "pfx" | "p7b" | "p7c" | "spc") {
+                let Ok(meta) = fs::metadata(path) else { continue };
+                let len = meta.len();
+                if !meta.is_file() || len > MAX_FILE_BYTES || total_loaded_bytes + len > MAX_AGGREGATE_BYTES {
+                    continue;
+                }
+                total_loaded_bytes += len;
+                if let Ok(bytes) = fs::read(path) {
+                    let ks = crate::scanner::keystore_scanner::KeystoreScanner::scan_binary_keystore(
+                        &path.to_string_lossy(),
+                        &bytes,
+                    );
+                    all_findings.extend(ks.findings);
                 }
             } else if matches!(ext.as_str(), "class" | "jar" | "war") {
                 let Ok(meta) = fs::metadata(path) else { continue };

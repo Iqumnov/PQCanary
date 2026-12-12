@@ -15,7 +15,7 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::needless_bool, clippy::needless_range_loop)]
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use indicatif::{ProgressBar, ProgressStyle};
 use std::fs;
 use std::path::Path;
@@ -88,62 +88,321 @@ struct Cli {
     command: Commands,
 }
 
+#[derive(Args, Debug)]
+struct ScanArgs {
+    /// Path to directory, remote Git URL, or website URL (default: current directory ".").
+    #[arg(default_value = ".")]
+    path: String,
+
+    /// Output findings to this file path.
+    #[arg(short, long, value_name = "FILE")]
+    output: Option<String>,
+
+    /// Output format: text (default if unset in config), json, sarif, cbom, html, markdown, or csv.
+    #[arg(short, long)]
+    format: Option<String>,
+
+    /// Minimum severity threshold: CRITICAL, HIGH, MEDIUM, LOW, INFO.
+    #[arg(short, long)]
+    severity: Option<String>,
+
+    /// Path to baseline JSON or SARIF file for tracking new regressions only.
+    #[arg(short, long, value_name = "FILE")]
+    baseline: Option<String>,
+
+    /// Exit with code 1 ONLY if new findings exist compared to baseline.
+    #[arg(long, default_value_t = false)]
+    fail_on_new: bool,
+
+    /// Exit condition: "critical", "high", "medium", "low", "new", "findings", or "none".
+    #[arg(long)]
+    fail_on: Option<String>,
+
+    /// Exit with code 1 if any findings are found (legacy CI gate).
+    #[arg(long, default_value_t = false)]
+    fail_on_findings: bool,
+
+    /// Specific pattern IDs to ignore (comma-separated, e.g. "RSA-001,CERT-*").
+    #[arg(long)]
+    ignore: Option<String>,
+
+    /// Entire pattern categories to ignore (e.g. "Certificates,Dependency Manifests").
+    #[arg(long)]
+    ignore_category: Option<String>,
+
+    /// Explicit path to YAML/TOML configuration file (.pqcanary.yaml).
+    #[arg(short, long, value_name = "FILE")]
+    config: Option<String>,
+
+    /// Display animated streaming progress bar.
+    #[arg(short, long, default_value_t = false)]
+    progress: bool,
+
+    /// Automatically stream and synchronize findings into the local/remote PQMesh fleet network.
+    #[arg(long, default_value_t = false)]
+    sync: bool,
+}
+
+#[derive(Args, Debug)]
+struct ProbeArgs {
+    /// Target host, host:port, or IPv4 CIDR /24..=/32 (e.g. "cloudflare.com", "mail.example.com:587", "203.0.113.0/28").
+    target: String,
+
+    /// Optional port override (defaults to 443, or protocol default when --starttls is set).
+    #[arg(short, long)]
+    port: Option<u16>,
+
+    /// Optional plaintext STARTTLS upgrade before TLS handshake: smtp, imap, pop3, postgres, or ldap.
+    #[arg(long)]
+    starttls: Option<String>,
+
+    /// Max concurrent connections for CIDR sweeps (1..=32, default: 8).
+    #[arg(long, default_value_t = 8)]
+    concurrency: usize,
+
+    /// Output format: text (default) or json.
+    #[arg(short, long, default_value = "text")]
+    format: String,
+}
+
+#[derive(Args, Debug)]
+struct CloudKmsArgs {
+    /// Path to JSON export, policy document, or Terraform configuration file (or '-' for stdin).
+    #[arg(default_value = ".")]
+    path: String,
+
+    /// Query a live HashiCorp Vault Transit Engine URL (reads token from VAULT_TOKEN env var).
+    #[arg(long)]
+    live_vault: Option<String>,
+
+    /// HashiCorp Vault Transit Engine mount path (default: "transit").
+    #[arg(long, default_value = "transit")]
+    vault_mount: String,
+
+    /// Query live AWS KMS via authenticated `aws` CLI (`kms list-keys` + `describe-key`).
+    #[arg(long, default_value_t = false)]
+    live_aws: bool,
+
+    /// Query live GCP Cloud KMS via authenticated `gcloud` CLI.
+    #[arg(long, default_value_t = false)]
+    live_gcp: bool,
+
+    /// Query live Azure Key Vault via authenticated `az` CLI (requires --vault-name).
+    #[arg(long, default_value_t = false)]
+    live_azure: bool,
+
+    /// Optional AWS region override for --live-aws.
+    #[arg(long)]
+    region: Option<String>,
+
+    /// Azure Key Vault name (for --live-azure) or GCP KMS keyring name (for --live-gcp).
+    #[arg(long)]
+    vault_name: Option<String>,
+
+    /// GCP Cloud KMS location (default: "global", for --live-gcp).
+    #[arg(long)]
+    location: Option<String>,
+
+    /// GCP project ID override (for --live-gcp).
+    #[arg(long)]
+    project: Option<String>,
+
+    /// Output format: text (default), json, or markdown.
+    #[arg(short, long, default_value = "text")]
+    format: String,
+}
+
+#[derive(Args, Debug)]
+struct HsmArgs {
+    /// HSM provider: luna (default), nshield, cloudhsm, yubikey, kmip, or pkcs11.
+    #[arg(short, long, default_value = "luna")]
+    provider: String,
+
+    /// Token label name (default: "Production-Root-CA").
+    #[arg(short, long, default_value = "Production-Root-CA")]
+    label: String,
+
+    /// Firmware version string (default: "7.8.1").
+    #[arg(long, default_value = "7.8.1")]
+    firmware: String,
+
+    /// Total cryptographic keys stored in token (default: 50).
+    #[arg(long, default_value_t = 50)]
+    keys: usize,
+
+    /// Assert token has NIST FIPS 203 (ML-KEM) key generation capability.
+    #[arg(long, default_value_t = false)]
+    ml_kem: bool,
+
+    /// Assert token has NIST FIPS 204 (ML-DSA) signature capability.
+    #[arg(long, default_value_t = false)]
+    ml_dsa: bool,
+
+    /// Output format: markdown (default) or json.
+    #[arg(short, long, default_value = "markdown")]
+    format: String,
+}
+
+#[derive(Args, Debug)]
+struct BotArgs {
+    /// Path to directory to scan (default: ".").
+    #[arg(default_value = ".")]
+    path: String,
+
+    /// Repository name (e.g. "org/repo").
+    #[arg(short, long, default_value = "workspace/repo")]
+    repo: String,
+
+    /// Default target branch (default: "main").
+    #[arg(short, long, default_value = "main")]
+    branch: String,
+
+    /// Commit SHA triggering remediation.
+    #[arg(long, default_value = "head-commit")]
+    commit: String,
+
+    /// Author name for trigger.
+    #[arg(long, default_value = "CI/CD")]
+    author: String,
+
+    /// Output format: markdown (default) or json.
+    #[arg(short, long, default_value = "markdown")]
+    format: String,
+}
+
+#[derive(Args, Debug)]
+struct BinaryPatchArgs {
+    /// Target compiled PE64 or ELF64 binary file path.
+    binary_path: String,
+
+    /// Output patched binary file path.
+    #[arg(short, long)]
+    output: Option<String>,
+
+    /// Classical algorithm symbol to replace (e.g. RSA_generate_key_ex, EVP_PKEY_CTX_new_id).
+    #[arg(long, default_value = "RSA_generate_key_ex")]
+    target_symbol: String,
+
+    /// Post-quantum replacement symbol (e.g. PQ_MLKEM768_keygen, OQS_KEM_mlkem_768_keypair).
+    #[arg(long, default_value = "PQ_MLKEM768_keygen")]
+    replacement_symbol: String,
+
+    /// Generate companion C shim forwarder code file path.
+    #[arg(long)]
+    shim_output: Option<String>,
+}
+
+#[derive(Args, Debug)]
+struct VerifyPatchArgs {
+    /// Original unpatched binary file path.
+    original_binary: String,
+
+    /// Patched post-quantum binary file path.
+    patched_binary: String,
+
+    /// Output format: markdown (default) or json.
+    #[arg(short, long, default_value = "markdown")]
+    format: String,
+
+    /// Save generated Z3 SMT-LIB2 proof formula to this file path.
+    #[arg(long)]
+    smt_output: Option<String>,
+
+    /// Save generated Lean 4 equivalence theorem to this file path.
+    #[arg(long)]
+    lean_output: Option<String>,
+}
+
+#[derive(Args, Debug)]
+struct PqcAcmeArgs {
+    /// Target domain name (e.g. "api.enterprise.internal").
+    domain: String,
+
+    /// Primary post-quantum signature algorithm (default: "ML-DSA-65").
+    #[arg(short, long, default_value = "ML-DSA-65")]
+    algo: String,
+
+    /// ACME directory URL.
+    #[arg(long, default_value = "https://acme.enterprise.internal/directory")]
+    directory: String,
+
+    /// Challenge type: dns-01 (default), http-01, or tls-alpn-01.
+    #[arg(short, long, default_value = "dns-01")]
+    challenge: String,
+
+    /// Perform a live SSRF-validated HTTPS ACME RFC 8555 + RFC 9773 ARI directory & Replay-Nonce probe.
+    #[arg(long, default_value_t = false)]
+    live_directory: bool,
+
+    /// Generate and cryptographically self-verify a real NIST FIPS 204 ML-DSA PKCS#10 CSR via OpenSSL 3.5+.
+    #[arg(long, default_value_t = false)]
+    real_csr: bool,
+
+    /// Optional output file path to persist the generated ML-DSA private key (mode 0600) when using --real-csr.
+    #[arg(long)]
+    key_out: Option<String>,
+
+    /// Output format: markdown (default), json, k8s, vault, or csr.
+    #[arg(short, long, default_value = "markdown")]
+    format: String,
+
+    /// Output manifest or CSR to file path.
+    #[arg(short, long)]
+    output: Option<String>,
+}
+
+#[derive(Args, Debug)]
+struct QrngEntropyArgs {
+    /// Source identifier or hardware descriptor name.
+    source: String,
+
+    /// Optional path to raw entropy sample binary file (omit with --live-os or --device).
+    sample_file: Option<String>,
+
+    /// Sample live OS CSPRNG bytes via getrandom instead of reading a static file.
+    #[arg(long)]
+    live_os: bool,
+
+    /// Hardware RNG character device path (e.g. /dev/hwrng).
+    #[arg(long)]
+    device: Option<String>,
+
+    /// Number of bytes to collect for --live-os or --device (64..1048576, default: 4096).
+    #[arg(long, default_value_t = 4096)]
+    bytes: usize,
+
+    /// Output format: markdown (default) or json.
+    #[arg(short, long, default_value = "markdown")]
+    format: String,
+}
+
+#[derive(Args, Debug)]
+struct KmipWireArgs {
+    /// Post-quantum algorithm: ML-KEM (default) or ML-DSA.
+    #[arg(short, long, default_value = "ML-KEM")]
+    algo: String,
+
+    /// Key length in bits (default: 768).
+    #[arg(short, long, default_value_t = 768)]
+    length: u32,
+
+    /// Optional live KMIP server endpoint (e.g. kmip.example.com:5696) for real TCP/TLS TTLV exchange.
+    #[arg(long)]
+    endpoint: Option<String>,
+
+    /// Use raw TCP instead of TLS when sending to --endpoint.
+    #[arg(long)]
+    plaintext: bool,
+
+    /// Output format: markdown (default) or json.
+    #[arg(short, long, default_value = "markdown")]
+    format: String,
+}
+
 #[derive(Subcommand, Debug)]
 enum Commands {
     /// Scan a directory, remote Git repository, or web URL for cryptographic vulnerabilities.
-    Scan {
-        /// Path to directory, remote Git URL, or website URL (default: current directory ".").
-        #[arg(default_value = ".")]
-        path: String,
-
-        /// Output findings to this file path.
-        #[arg(short, long, value_name = "FILE")]
-        output: Option<String>,
-
-        /// Output format: text (default if unset in config), json, sarif, cbom, html, markdown, or csv.
-        #[arg(short, long)]
-        format: Option<String>,
-
-        /// Minimum severity threshold: CRITICAL, HIGH, MEDIUM, LOW, INFO.
-        #[arg(short, long)]
-        severity: Option<String>,
-
-        /// Path to baseline JSON or SARIF file for tracking new regressions only.
-        #[arg(short, long, value_name = "FILE")]
-        baseline: Option<String>,
-
-        /// Exit with code 1 ONLY if new findings exist compared to baseline.
-        #[arg(long, default_value_t = false)]
-        fail_on_new: bool,
-
-        /// Exit condition: "critical", "high", "medium", "low", "new", "findings", or "none".
-        #[arg(long)]
-        fail_on: Option<String>,
-
-        /// Exit with code 1 if any findings are found (legacy CI gate).
-        #[arg(long, default_value_t = false)]
-        fail_on_findings: bool,
-
-        /// Specific pattern IDs to ignore (comma-separated, e.g. "RSA-001,CERT-*").
-        #[arg(long)]
-        ignore: Option<String>,
-
-        /// Entire pattern categories to ignore (e.g. "Certificates,Dependency Manifests").
-        #[arg(long)]
-        ignore_category: Option<String>,
-
-        /// Explicit path to YAML/TOML configuration file (.pqcanary.yaml).
-        #[arg(short, long, value_name = "FILE")]
-        config: Option<String>,
-
-        /// Display animated streaming progress bar.
-        #[arg(short, long, default_value_t = false)]
-        progress: bool,
-
-        /// Automatically stream and synchronize findings into the local/remote PQMesh fleet network.
-        #[arg(long, default_value_t = false)]
-        sync: bool,
-    },
+    Scan(Box<ScanArgs>),
 
     /// Generate an OASIS SARIF 2.1.0 report for GitHub Code Scanning.
     Sarif {
@@ -266,16 +525,9 @@ enum Commands {
         host: Option<String>,
     },
 
-    /// Probe a live network endpoint over TCP/TLS 1.3 for Post-Quantum key exchange (ML-KEM / Kyber).
+    /// Probe a live network endpoint (or bounded IPv4 CIDR /24..=/32) over TCP/TLS 1.3 or STARTTLS for Post-Quantum key exchange.
     #[command(alias = "probe-tls")]
-    Probe {
-        /// Target host or host:port to probe (e.g. "cloudflare.com", "google.com:443").
-        target: String,
-
-        /// Output format: text (default) or json.
-        #[arg(short, long, default_value = "text")]
-        format: String,
-    },
+    Probe(Box<ProbeArgs>),
 
     /// Probe a live SSH server over TCP for Post-Quantum hybrid key exchange (sntrup761 / mlkem768).
     #[command(alias = "ssh-probe")]
@@ -375,17 +627,9 @@ enum Commands {
         format: String,
     },
 
-    /// Audit Cloud KMS (AWS KMS, Azure Key Vault, GCP Cloud KMS) configurations and Terraform files.
+    /// Audit Cloud KMS (AWS KMS, Azure Key Vault, GCP Cloud KMS, HashiCorp Vault) from files, stdin, or live endpoints/CLIs.
     #[command(name = "cloud-kms", alias = "kms")]
-    CloudKms {
-        /// Path to JSON export, policy document, or Terraform configuration file (or '-' for stdin).
-        #[arg(default_value = ".")]
-        path: String,
-
-        /// Output format: text (default), json, or markdown.
-        #[arg(short, long, default_value = "text")]
-        format: String,
-    },
+    CloudKms(Box<CloudKmsArgs>),
 
     /// Manage Git pre-commit hooks for shift-left incremental cryptographic security.
     #[command(alias = "hook")]
@@ -514,35 +758,7 @@ enum Commands {
 
     /// Audit Hardware Security Module (HSM) PKCS#11 v3.2 / OASIS KMIP tokens and firmware.
     #[command(name = "hsm", alias = "hsm-audit")]
-    Hsm {
-        /// HSM provider: luna (default), nshield, cloudhsm, yubikey, kmip, or pkcs11.
-        #[arg(short, long, default_value = "luna")]
-        provider: String,
-
-        /// Token label name (default: "Production-Root-CA").
-        #[arg(short, long, default_value = "Production-Root-CA")]
-        label: String,
-
-        /// Firmware version string (default: "7.8.1").
-        #[arg(long, default_value = "7.8.1")]
-        firmware: String,
-
-        /// Total cryptographic keys stored in token (default: 50).
-        #[arg(long, default_value_t = 50)]
-        keys: usize,
-
-        /// Assert token has NIST FIPS 203 (ML-KEM) key generation capability.
-        #[arg(long, default_value_t = false)]
-        ml_kem: bool,
-
-        /// Assert token has NIST FIPS 204 (ML-DSA) signature capability.
-        #[arg(long, default_value_t = false)]
-        ml_dsa: bool,
-
-        /// Output format: markdown (default) or json.
-        #[arg(short, long, default_value = "markdown")]
-        format: String,
-    },
+    Hsm(Box<HsmArgs>),
 
     /// Generate dynamic runtime cryptographic interception C shim (LD_PRELOAD / Detours) for legacy binaries.
     #[command(name = "runtime-shim", alias = "shim")]
@@ -566,31 +782,7 @@ enum Commands {
 
     /// Synthesize autonomous Pull Request with unified diff patches and Lean 4 formal proofs.
     #[command(name = "autonomous-pr", alias = "bot")]
-    Bot {
-        /// Path to directory to scan (default: ".").
-        #[arg(default_value = ".")]
-        path: String,
-
-        /// Repository name (e.g. "org/repo").
-        #[arg(short, long, default_value = "workspace/repo")]
-        repo: String,
-
-        /// Default target branch (default: "main").
-        #[arg(short, long, default_value = "main")]
-        branch: String,
-
-        /// Commit SHA triggering remediation.
-        #[arg(long, default_value = "head-commit")]
-        commit: String,
-
-        /// Author name for trigger.
-        #[arg(long, default_value = "CI/CD")]
-        author: String,
-
-        /// Output format: markdown (default) or json.
-        #[arg(short, long, default_value = "markdown")]
-        format: String,
-    },
+    Bot(Box<BotArgs>),
 
     /// Export NIST SP 800-53 OSCAL assessment JSON & EU DORA compliance matrix.
     #[command(alias = "compliance")]
@@ -790,26 +982,7 @@ enum Commands {
 
     /// Direct Binary IAT/GOT Import Table Post-Quantum Patcher without source recompilation.
     #[command(name = "binary-patch", alias = "patch-binary")]
-    BinaryPatch {
-        /// Target compiled PE64 or ELF64 binary file path.
-        binary_path: String,
-
-        /// Output patched binary file path.
-        #[arg(short, long)]
-        output: Option<String>,
-
-        /// Classical algorithm symbol to replace (e.g. RSA_generate_key_ex, EVP_PKEY_CTX_new_id).
-        #[arg(long, default_value = "RSA_generate_key_ex")]
-        target_symbol: String,
-
-        /// Post-quantum replacement symbol (e.g. PQ_MLKEM768_keygen, OQS_KEM_mlkem_768_keypair).
-        #[arg(long, default_value = "PQ_MLKEM768_keygen")]
-        replacement_symbol: String,
-
-        /// Generate companion C shim forwarder code file path.
-        #[arg(long)]
-        shim_output: Option<String>,
-    },
+    BinaryPatch(Box<BinaryPatchArgs>),
 
     /// Interrogate physical HSM PKCS#11 module mechanisms and evaluate hardware enforcement.
     #[command(name = "pkcs11-interrogate", alias = "pkcs11")]
@@ -858,25 +1031,7 @@ enum Commands {
 
     /// Formally verify binary translation equivalence using SMT-LIB2 and Lean 4.
     #[command(name = "verify-patch", alias = "patch-verify")]
-    VerifyPatch {
-        /// Original unpatched binary file path.
-        original_binary: String,
-
-        /// Patched post-quantum binary file path.
-        patched_binary: String,
-
-        /// Output format: markdown (default) or json.
-        #[arg(short, long, default_value = "markdown")]
-        format: String,
-
-        /// Save generated Z3 SMT-LIB2 proof formula to this file path.
-        #[arg(long)]
-        smt_output: Option<String>,
-
-        /// Save generated Lean 4 equivalence theorem to this file path.
-        #[arg(long)]
-        lean_output: Option<String>,
-    },
+    VerifyPatch(Box<VerifyPatchArgs>),
 
     /// Audit dynamic symbol loader calls (dlsym / GetProcAddress) and generate runtime interceptors.
     #[command(name = "dynamic-symbols", alias = "dlsym-audit")]
@@ -895,68 +1050,11 @@ enum Commands {
 
     /// Automated Post-Quantum ACME (RFC 8555 / ARI RFC 9773) & EST (RFC 7030) certificate enrollment planner & live probe.
     #[command(name = "acme-pqc", alias = "acme-enroll")]
-    PqcAcme {
-        /// Target domain name (e.g. "api.enterprise.internal").
-        domain: String,
-
-        /// Primary post-quantum signature algorithm (default: "ML-DSA-65").
-        #[arg(short, long, default_value = "ML-DSA-65")]
-        algo: String,
-
-        /// ACME directory URL.
-        #[arg(long, default_value = "https://acme.enterprise.internal/directory")]
-        directory: String,
-
-        /// Challenge type: dns-01 (default), http-01, or tls-alpn-01.
-        #[arg(short, long, default_value = "dns-01")]
-        challenge: String,
-
-        /// Perform a live SSRF-validated HTTPS ACME RFC 8555 + RFC 9773 ARI directory & Replay-Nonce probe.
-        #[arg(long, default_value_t = false)]
-        live_directory: bool,
-
-        /// Generate and cryptographically self-verify a real NIST FIPS 204 ML-DSA PKCS#10 CSR via OpenSSL 3.5+.
-        #[arg(long, default_value_t = false)]
-        real_csr: bool,
-
-        /// Optional output file path to persist the generated ML-DSA private key (mode 0600) when using --real-csr.
-        #[arg(long)]
-        key_out: Option<String>,
-
-        /// Output format: markdown (default), json, k8s, vault, or csr.
-        #[arg(short, long, default_value = "markdown")]
-        format: String,
-
-        /// Output manifest or CSR to file path.
-        #[arg(short, long)]
-        output: Option<String>,
-    },
+    PqcAcme(Box<PqcAcmeArgs>),
 
     /// Evaluate physical noise source or live OS CSPRNG/TRNG min-entropy conforming to NIST SP 800-90B & AIS 31.
     #[command(name = "qrng-eval", alias = "entropy-test")]
-    QrngEntropy {
-        /// Source identifier or hardware descriptor name.
-        source: String,
-
-        /// Optional path to raw entropy sample binary file (omit with --live-os or --device).
-        sample_file: Option<String>,
-
-        /// Sample live OS CSPRNG bytes via getrandom instead of reading a static file.
-        #[arg(long)]
-        live_os: bool,
-
-        /// Hardware RNG character device path (e.g. /dev/hwrng).
-        #[arg(long)]
-        device: Option<String>,
-
-        /// Number of bytes to collect for --live-os or --device (64..1048576, default: 4096).
-        #[arg(long, default_value_t = 4096)]
-        bytes: usize,
-
-        /// Output format: markdown (default) or json.
-        #[arg(short, long, default_value = "markdown")]
-        format: String,
-    },
+    QrngEntropy(Box<QrngEntropyArgs>),
 
     /// Attest cryptographic hardware token against NIST CMVP FIPS 140-3 certificate database.
     #[command(name = "cmvp-attest", alias = "fips140-audit")]
@@ -975,27 +1073,7 @@ enum Commands {
 
     /// OASIS KMIP 2.1 / 3.0 Post-Quantum TTLV binary wire protocol frame encoder, decoder, and live client.
     #[command(name = "kmip-wire", alias = "kmip-test")]
-    KmipWire {
-        /// Post-quantum algorithm: ML-KEM (default) or ML-DSA.
-        #[arg(short, long, default_value = "ML-KEM")]
-        algo: String,
-
-        /// Key length in bits (default: 768).
-        #[arg(short, long, default_value_t = 768)]
-        length: u32,
-
-        /// Optional live KMIP server endpoint (e.g. kmip.example.com:5696) for real TCP/TLS TTLV exchange.
-        #[arg(long)]
-        endpoint: Option<String>,
-
-        /// Use raw TCP instead of TLS when sending to --endpoint.
-        #[arg(long)]
-        plaintext: bool,
-
-        /// Output format: markdown (default) or json.
-        #[arg(short, long, default_value = "markdown")]
-        format: String,
-    },
+    KmipWire(Box<KmipWireArgs>),
 
     /// Run 8-language cross-file interprocedural cryptographic dataflow & taint analysis (Rust/TS/JS/Py/Go/Java/C/C++).
     #[command(name = "dataflow", alias = "taint")]
@@ -1046,6 +1124,17 @@ enum Commands {
         consistency: bool,
 
         /// Output format: text (default) or json.
+        #[arg(short, long, default_value = "text")]
+        format: String,
+    },
+
+    /// Audit enterprise keystore & credential containers (.jks, .jceks, .p12, .pfx, .p7b, OpenSSH keys, K8s TLS Secrets).
+    #[command(name = "keystore-scan", alias = "keystore")]
+    KeystoreScan {
+        /// Target keystore file or directory path.
+        path: String,
+
+        /// Output format: text (default), json, or sarif.
         #[arg(short, long, default_value = "text")]
         format: String,
     },
@@ -1406,21 +1495,22 @@ async fn main() {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::Scan {
-            path,
-            output,
-            format,
-            severity,
-            baseline,
-            fail_on_new,
-            fail_on,
-            fail_on_findings,
-            ignore,
-            ignore_category,
-            config,
-            progress,
-            sync,
-        } => {
+        Commands::Scan(args) => {
+            let ScanArgs {
+                path,
+                output,
+                format,
+                severity,
+                baseline,
+                fail_on_new,
+                fail_on,
+                fail_on_findings,
+                ignore,
+                ignore_category,
+                config,
+                progress,
+                sync,
+            } = *args;
             print_banner();
 
             // 1. Configuration Resolution (Config File + CLI Flags)
@@ -2470,33 +2560,106 @@ async fn main() {
             }
         }
 
-        Commands::Probe { target, format } => {
+        Commands::Probe(args) => {
+            let ProbeArgs { target, port: port_override, starttls, concurrency, format } = *args;
             print_banner();
+            let starttls_proto = match starttls.as_deref() {
+                Some(raw) => match pqcanary_core::scanner::network_tls::StartTlsProtocol::parse(raw) {
+                    Ok(p) => Some(p),
+                    Err(e) => {
+                        eprintln!("FAIL: {}", e);
+                        process::exit(2);
+                    }
+                },
+                None => None,
+            };
+
+            let is_cidr = target
+                .trim()
+                .split_once('/')
+                .is_some_and(|(lhs, rhs)| lhs.parse::<std::net::Ipv4Addr>().is_ok() && rhs.parse::<u32>().is_ok());
+
+            if is_cidr {
+                let sweep_port = port_override
+                    .or_else(|| starttls_proto.map(|p| p.default_port()))
+                    .unwrap_or(443);
+                eprintln!(
+                    "Initiating bounded TLS 1.3 Post-Quantum CIDR sweep on {} (port {}, concurrency {})...",
+                    target.trim(),
+                    sweep_port,
+                    concurrency.clamp(1, 32)
+                );
+                match NetworkTlsProbe::sweep_cidr(target.trim(), sweep_port, starttls_proto, concurrency).await {
+                    Ok(report) => {
+                        if format.to_lowercase() == "json" {
+                            println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+                        } else {
+                            println!("PQCanary CIDR Subnet Post-Quantum TLS Sweep: {} (port {})", report.cidr, report.port);
+                            println!(
+                                "  Total Hosts: {} | Reachable TLS: {} | PQC-Ready: {} | Vulnerable: {}",
+                                report.total_hosts, report.reachable_tls_hosts, report.pqc_ready_hosts, report.vulnerable_hosts
+                            );
+                            for item in &report.results {
+                                if let Some(ref p) = item.probe {
+                                    println!(
+                                        "  [{}] {}:{} — {} | {} | {} ({} ms)",
+                                        if p.is_post_quantum_safe { "SAFE" } else { "VULN" },
+                                        p.host, p.port, p.tls_version, p.cipher_suite, p.selected_group, p.rtt_ms
+                                    );
+                                } else if let Some(ref err) = item.error {
+                                    println!("  [ERR ] {}:{} — {}", item.target, item.port, err);
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("FAIL: CIDR sweep failed: {}", e);
+                        process::exit(1);
+                    }
+                }
+                return;
+            }
+
             if let Err(e) = pqcanary_core::api::validate_network_target(&target) {
                 eprintln!("FAIL: Network probe rejected: {}", e);
                 process::exit(1);
             }
-            let (host, port) = NetworkTlsProbe::parse_target(&target);
-            eprintln!("Initiating live TLS 1.3 Post-Quantum probe to {}:{}...", host, port);
+            let (host, parsed_port) = NetworkTlsProbe::parse_target(&target);
+            let explicit_port_in_target = target.trim().rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok())
+                && target.trim().parse::<std::net::Ipv6Addr>().is_err();
+            let port = port_override.unwrap_or_else(|| {
+                if explicit_port_in_target {
+                    parsed_port
+                } else if let Some(proto) = starttls_proto {
+                    proto.default_port()
+                } else {
+                    parsed_port
+                }
+            });
 
-            match NetworkTlsProbe::probe_endpoint(&host, port).await {
+            if let Some(proto) = starttls_proto {
+                eprintln!("Initiating live STARTTLS ({}) + TLS 1.3 Post-Quantum probe to {}:{}...", proto.as_str(), host, port);
+            } else {
+                eprintln!("Initiating live TLS 1.3 Post-Quantum probe to {}:{}...", host, port);
+            }
+
+            let probe_result = match starttls_proto {
+                Some(proto) => NetworkTlsProbe::probe_starttls(&host, port, proto).await,
+                None => NetworkTlsProbe::probe_endpoint(&host, port).await,
+            };
+
+            match probe_result {
                 Ok(res) => {
                     if format.to_lowercase() == "json" {
-                        println!("{}", serde_json::to_string_pretty(&serde_json::json!({
-                            "host": res.host,
-                            "port": res.port,
-                            "tls_version": res.tls_version,
-                            "cipher_suite": res.cipher_suite,
-                            "selected_group": res.selected_group,
-                            "is_post_quantum_safe": res.is_post_quantum_safe,
-                            "is_hybrid": res.is_hybrid,
-                            "rtt_ms": res.rtt_ms,
-                        })).unwrap_or_default());
+                        println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
                     } else {
                         println!("\n╔══════════════════════════════════════════════════════════════════════╗");
                         println!("║             PQCanary TLS 1.3 Post-Quantum Handshake Probe            ║");
                         println!("╚══════════════════════════════════════════════════════════════════════╝");
                         println!("  Target:          {}:{}", res.host, res.port);
+                        if let Some(ref st) = res.starttls_protocol {
+                            println!("  STARTTLS Proto:  {}", st);
+                        }
                         println!("  TLS Version:     {}", res.tls_version);
                         println!("  Cipher Suite:    {}", res.cipher_suite);
                         println!("  Key Share Group: {}", if res.selected_group.is_empty() { "None (Classical Key Exchange)" } else { &res.selected_group });
@@ -2935,8 +3098,78 @@ async fn main() {
             }
         }
 
-        Commands::CloudKms { path, format } => {
-            let report = if path == "-" {
+        Commands::CloudKms(args) => {
+            let CloudKmsArgs {
+                path,
+                live_vault,
+                vault_mount,
+                live_aws,
+                live_gcp,
+                live_azure,
+                region,
+                vault_name,
+                location,
+                project,
+                format,
+            } = *args;
+            let report = if let Some(vault_url) = live_vault {
+                let token = std::env::var("VAULT_TOKEN").unwrap_or_default();
+                match pqcanary_core::scanner::cloud_kms::CloudKmsAuditor::audit_live_vault(
+                    &vault_url,
+                    &token,
+                    &vault_mount,
+                )
+                .await
+                {
+                    Ok(r) => r,
+                    Err(e) => {
+                        eprintln!("FAIL: Live HashiCorp Vault audit failed: {}", e);
+                        process::exit(1);
+                    }
+                }
+            } else if live_aws {
+                match pqcanary_core::scanner::cloud_kms::CloudKmsAuditor::audit_live_cli_provider(
+                    "aws",
+                    region.as_deref(),
+                    None,
+                    None,
+                    None,
+                ) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        eprintln!("FAIL: Live AWS KMS discovery failed: {}", e);
+                        process::exit(1);
+                    }
+                }
+            } else if live_gcp {
+                match pqcanary_core::scanner::cloud_kms::CloudKmsAuditor::audit_live_cli_provider(
+                    "gcp",
+                    None,
+                    vault_name.as_deref(),
+                    location.as_deref(),
+                    project.as_deref(),
+                ) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        eprintln!("FAIL: Live GCP Cloud KMS discovery failed: {}", e);
+                        process::exit(1);
+                    }
+                }
+            } else if live_azure {
+                match pqcanary_core::scanner::cloud_kms::CloudKmsAuditor::audit_live_cli_provider(
+                    "azure",
+                    None,
+                    vault_name.as_deref(),
+                    None,
+                    None,
+                ) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        eprintln!("FAIL: Live Azure Key Vault discovery failed: {}", e);
+                        process::exit(1);
+                    }
+                }
+            } else if path == "-" {
                 let mut buf = String::new();
                 if let Err(e) = std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf) {
                     eprintln!("FAIL: Failed to read Cloud KMS content from stdin: {}", e);
@@ -2952,34 +3185,7 @@ async fn main() {
                     for (_, content) in entries {
                         all_keys.extend(pqcanary_core::scanner::cloud_kms::CloudKmsAuditor::audit_content_matching(&content));
                     }
-                    if all_keys.is_empty() {
-                        pqcanary_core::scanner::cloud_kms::CloudKmsAuditor::audit_raw_content("")
-                    } else {
-                        let total = all_keys.len();
-                        let safe = all_keys.iter().filter(|k| k.quantum_risk == "SAFE" || k.quantum_risk == "HYBRID").count();
-                        let vulnerable = all_keys.iter().filter(|k| k.quantum_risk == "VULNERABLE").count();
-                        let cnsa_count = all_keys.iter().filter(|k| k.cnsa_2_compliant).count();
-                        let cnsa_percent = (cnsa_count as f64 / total as f64) * 100.0;
-                        let overall_posture = if vulnerable == 0 {
-                            "QUANTUM_RESILIENT".to_string()
-                        } else if safe > 0 {
-                            "TRANSITIONING".to_string()
-                        } else {
-                            "CRITICALLY_VULNERABLE".to_string()
-                        };
-                        pqcanary_core::scanner::cloud_kms::CloudKmsAuditReport {
-                            total_keys_inspected: total,
-                            quantum_safe_count: safe,
-                            vulnerable_count: vulnerable,
-                            cnsa_2_compliance_percent: (cnsa_percent * 10.0).round() / 10.0,
-                            overall_posture,
-                            keys: all_keys,
-                            summary: format!(
-                                "Inspected {} cloud KMS cryptographic key specifications. {} quantum-resilient / hybrid keys, {} classical quantum-vulnerable keys. CNSA 2.0 Compliance: {:.1}%.",
-                                total, safe, vulnerable, cnsa_percent
-                            ),
-                        }
-                    }
+                    pqcanary_core::scanner::cloud_kms::CloudKmsAuditor::build_report_from_keys(all_keys)
                 }
             };
             match format.to_lowercase().as_str() {
@@ -3266,7 +3472,8 @@ async fn main() {
             }
         }
 
-        Commands::Hsm { provider, label, firmware, keys, ml_kem, ml_dsa, format } => {
+        Commands::Hsm(args) => {
+            let HsmArgs { provider, label, firmware, keys, ml_kem, ml_dsa, format } = *args;
             let prov = match provider.to_lowercase().as_str() {
                 "thales" | "luna" => HsmProviderType::ThalesLuna7,
                 "entrust" | "nshield" => HsmProviderType::EntrustNshield,
@@ -3311,7 +3518,8 @@ async fn main() {
             }
         }
 
-        Commands::Bot { path, repo, branch, commit, author, format } => {
+        Commands::Bot(args) => {
+            let BotArgs { path, repo, branch, commit, author, format } = *args;
             let safe_target = match pqcanary_core::api::validate_existing_local_path(&path) {
                 Ok(p) => p,
                 Err(e) => {
@@ -3619,7 +3827,8 @@ async fn main() {
             }
         }
 
-        Commands::BinaryPatch { binary_path, output, target_symbol, replacement_symbol, shim_output } => {
+        Commands::BinaryPatch(args) => {
+            let BinaryPatchArgs { binary_path, output, target_symbol, replacement_symbol, shim_output } = *args;
             let data = read_validated_bytes(&binary_path, "target binary");
             let (res, patched_bytes) = BinaryPatcher::patch_binary(&binary_path, &data, Some((&target_symbol, &replacement_symbol)));
             if let Some(out_bin) = output {
@@ -3691,7 +3900,8 @@ async fn main() {
             }
         }
 
-        Commands::VerifyPatch { original_binary, patched_binary, format, smt_output, lean_output } => {
+        Commands::VerifyPatch(args) => {
+            let VerifyPatchArgs { original_binary, patched_binary, format, smt_output, lean_output } = *args;
             let orig_data = read_validated_bytes(&original_binary, "original binary");
             let patched_data = read_validated_bytes(&patched_binary, "patched binary");
 
@@ -3725,7 +3935,8 @@ async fn main() {
             }
         }
 
-        Commands::PqcAcme { domain, algo, directory, challenge, live_directory, real_csr, key_out, format, output } => {
+        Commands::PqcAcme(args) => {
+            let PqcAcmeArgs { domain, algo, directory, challenge, live_directory, real_csr, key_out, format, output } = *args;
             if live_directory {
                 match PqcAcmeEnrollmentEngine::probe_acme_directory_live(&directory).await {
                     Ok(live_rep) => {
@@ -3801,7 +4012,8 @@ async fn main() {
             }
         }
 
-        Commands::QrngEntropy { source, sample_file, live_os, device, bytes, format } => {
+        Commands::QrngEntropy(args) => {
+            let QrngEntropyArgs { source, sample_file, live_os, device, bytes, format } = *args;
             let rep = if let Some(ref fpath) = sample_file {
                 let data = read_validated_bytes(fpath, "QRNG sample");
                 if data.is_empty() {
@@ -3850,7 +4062,8 @@ async fn main() {
             }
         }
 
-        Commands::KmipWire { algo, length, endpoint, plaintext, format } => {
+        Commands::KmipWire(args) => {
+            let KmipWireArgs { algo, length, endpoint, plaintext, format } = *args;
             let wire = KmipWireProtocol::encode_create_key_pair_request(&algo, length);
             let rep = if let Some(ref ep) = endpoint {
                 match KmipWireProtocol::send_kmip_request(ep, &wire, !plaintext).await {
@@ -4132,6 +4345,88 @@ async fn main() {
                 }
             }
         }
+
+        Commands::KeystoreScan { path, format } => {
+            let safe_path = match pqcanary_core::api::validate_existing_local_path(&path) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("FAIL: Keystore path error: {}", e.description);
+                    process::exit(1);
+                }
+            };
+            let target_p = Path::new(&safe_path);
+            let mut reports: Vec<pqcanary_core::scanner::keystore_scanner::KeystoreAuditReport> = Vec::new();
+            let mut all_findings: Vec<pqcanary_core::scanner::orchestrator::ComprehensiveFinding> = Vec::new();
+
+            let inspect_ks = |fp: &Path, reports: &mut Vec<pqcanary_core::scanner::keystore_scanner::KeystoreAuditReport>, all_findings: &mut Vec<pqcanary_core::scanner::orchestrator::ComprehensiveFinding>| {
+                if let Ok(m) = fs::metadata(fp) {
+                    if m.len() > 20 * 1024 * 1024 {
+                        return;
+                    }
+                }
+                let ext = fp.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+                let fname = fp.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
+                let is_bin_ks = matches!(ext.as_str(), "jks" | "jceks" | "p12" | "pfx" | "p7b" | "p7c" | "spc");
+                let is_text_ks = ext == "pub"
+                    || fname == "authorized_keys"
+                    || fname == "authorized_keys2"
+                    || fname.starts_with("id_rsa")
+                    || fname.starts_with("id_dsa")
+                    || fname.starts_with("id_ecdsa")
+                    || fname.starts_with("id_ed25519")
+                    || matches!(ext.as_str(), "yaml" | "yml" | "pem");
+                if is_bin_ks {
+                    if let Ok(bytes) = fs::read(fp) {
+                        let rep = pqcanary_core::scanner::keystore_scanner::KeystoreScanner::scan_binary_keystore(&fp.to_string_lossy(), &bytes);
+                        all_findings.extend(rep.findings.clone());
+                        reports.push(rep);
+                    }
+                } else if is_text_ks {
+                    if let Ok(text) = fs::read_to_string(fp) {
+                        let rep = pqcanary_core::scanner::keystore_scanner::KeystoreScanner::scan_text_keystore(fp, &text);
+                        if rep.entries_inspected > 0 || !rep.findings.is_empty() {
+                            all_findings.extend(rep.findings.clone());
+                            reports.push(rep);
+                        }
+                    }
+                }
+            };
+
+            if target_p.is_file() {
+                if let Ok(bytes) = fs::read(target_p) {
+                    let rep = pqcanary_core::scanner::keystore_scanner::KeystoreScanner::scan_binary_keystore(&safe_path, &bytes);
+                    all_findings.extend(rep.findings.clone());
+                    reports.push(rep);
+                }
+            } else {
+                let walker = pqcanary_core::scanner::walker::MonorepoWalker::new(&safe_path);
+                for fp in walker.collect_files() {
+                    inspect_ks(&fp, &mut reports, &mut all_findings);
+                }
+            }
+
+            match format.to_lowercase().as_str() {
+                "json" => println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                    "containers_inspected": reports.len(),
+                    "reports": reports,
+                    "findings": all_findings,
+                })).unwrap_or_default()),
+                "sarif" => {
+                    let sarif = SarifGenerator::generate_sarif(&all_findings, Some(&safe_path));
+                    println!("{}", SarifGenerator::to_json(&sarif));
+                }
+                _ => {
+                    println!("PQCanary Enterprise Keystore & Credential Container Audit");
+                    println!("  Containers Inspected: {} | Findings: {}", reports.len(), all_findings.len());
+                    for r in &reports {
+                        println!("  [{}] {} ({} entries, {} findings)", r.container_format, r.path, r.entries_inspected, r.findings.len());
+                    }
+                    for f in &all_findings {
+                        println!("  [{}] {}:{} — {}", f.severity, f.file_path, f.line_number, f.description);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -4148,9 +4443,9 @@ mod tests {
 
         let parsed_scan = Cli::try_parse_from(["pqcanary", "scan", ".", "--fail-on", "new"]).unwrap();
         match parsed_scan.command {
-            Commands::Scan { fail_on, baseline, .. } => {
-                assert_eq!(fail_on.as_deref(), Some("new"));
-                assert!(baseline.is_none());
+            Commands::Scan(args) => {
+                assert_eq!(args.fail_on.as_deref(), Some("new"));
+                assert!(args.baseline.is_none());
             }
             other => panic!("unexpected command parsed: {:?}", other),
         }
@@ -4186,6 +4481,11 @@ mod tests {
         assert!(Cli::try_parse_from(["pqcanary", "mtc-verify", "proof.json", "--consistency"]).is_ok());
         assert!(Cli::try_parse_from(["pqcanary", "acme-enroll", "example.com", "--live-directory"]).is_ok());
         assert!(Cli::try_parse_from(["pqcanary", "acme-enroll", "example.com", "--real-csr"]).is_ok());
+        assert!(Cli::try_parse_from(["pqcanary", "keystore-scan", "truststore.jks", "--format", "json"]).is_ok());
+        assert!(Cli::try_parse_from(["pqcanary", "probe", "mail.example.com", "--starttls", "smtp"]).is_ok());
+        assert!(Cli::try_parse_from(["pqcanary", "probe", "203.0.113.0/28", "--concurrency", "4"]).is_ok());
+        assert!(Cli::try_parse_from(["pqcanary", "cloud-kms", "--live-vault", "https://vault.example.com:8200", "--vault-mount", "transit"]).is_ok());
+        assert!(Cli::try_parse_from(["pqcanary", "cloud-kms", "--live-aws", "--region", "us-east-1"]).is_ok());
     }
 }
 

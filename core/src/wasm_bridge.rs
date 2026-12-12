@@ -752,6 +752,17 @@ impl WasmScanner {
             Err(e) => serde_json::json!({ "error": e }).to_string(),
         }
     }
+
+    /// Audit binary enterprise keystores (JKS, JCEKS, PKCS#12/PFX, PKCS#7) hex-encoded directly in WebAssembly
+    #[wasm_bindgen]
+    pub fn scan_keystore_hex(path: &str, keystore_hex: &str) -> String {
+        let bytes = match decode_hex_strict(keystore_hex) {
+            Ok(b) => b,
+            Err(e) => return serde_json::json!({ "error": e }).to_string(),
+        };
+        let rep = crate::scanner::keystore_scanner::KeystoreScanner::scan_binary_keystore(path, &bytes);
+        serde_json::to_string(&rep).unwrap_or_else(|_| "{}".to_string())
+    }
 }
 
 fn decode_hex_strict(input: &str) -> Result<Vec<u8>, String> {

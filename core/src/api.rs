@@ -1229,6 +1229,9 @@ async fn handle_scan_files(
 
             let cert_findings = crate::scanner::certificate_scanner::CertificateScanner::scan_certificate_file(p, &f.content, None);
             findings.extend(cert_findings);
+
+            let ks_report = crate::scanner::keystore_scanner::KeystoreScanner::scan_text_keystore(p, &f.content);
+            findings.extend(ks_report.findings);
         }
 
         // Cross-file 8-language interprocedural dataflow analysis (bounded to 2,000 files / 20 MiB total)
@@ -2064,6 +2067,10 @@ async fn handle_qpu_simulate(
 pub struct ProbeRequest {
     pub target: String,
     pub port: Option<u16>,
+    #[serde(default)]
+    pub starttls: Option<String>,
+    #[serde(default)]
+    pub concurrency: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2077,31 +2084,63 @@ fn default_html_format() -> String {
     "html".to_string()
 }
 
-/// POST /probe — Active live TLS 1.3 Post-Quantum Handshake Probe.
+/// POST /probe — Active live TLS 1.3 / STARTTLS / bounded CIDR Post-Quantum Handshake Probe.
 async fn handle_probe(
     State(state): State<Arc<AppState>>,
     Json(req): Json<ProbeRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     if let Ok(mut m) = state.metrics.lock() { m.inc_api_request(); }
+    let starttls_proto = match req.starttls.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => Some(
+            crate::scanner::network_tls::StartTlsProtocol::parse(raw)
+                .map_err(|e| (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))))?,
+        ),
+        None => None,
+    };
+
+    let is_cidr = req
+        .target
+        .trim()
+        .split_once('/')
+        .is_some_and(|(lhs, rhs)| lhs.parse::<std::net::Ipv4Addr>().is_ok() && rhs.parse::<u32>().is_ok());
+    if is_cidr {
+        let port = req
+            .port
+            .or_else(|| starttls_proto.map(|p| p.default_port()))
+            .unwrap_or(443);
+        let conc = req.concurrency.unwrap_or(8);
+        let report = crate::scanner::network_tls::NetworkTlsProbe::sweep_cidr(
+            req.target.trim(),
+            port,
+            starttls_proto,
+            conc,
+        )
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))))?;
+        return Ok(Json(serde_json::to_value(&report).unwrap_or_default()));
+    }
+
     if let Err(e) = validate_network_target_async(&req.target).await {
         return Err((StatusCode::FORBIDDEN, Json(serde_json::json!({ "error": e }))));
     }
     let (host, parsed_port) = crate::scanner::network_tls::NetworkTlsProbe::parse_target(&req.target);
-    let port = req.port.unwrap_or(parsed_port);
-    match crate::scanner::network_tls::NetworkTlsProbe::probe_endpoint(&host, port).await {
-        Ok(res) => Ok(Json(serde_json::json!({
-            "host": res.host,
-            "port": res.port,
-            "tls_version": res.tls_version,
-            "cipher_suite": res.cipher_suite,
-            "selected_group": res.selected_group,
-            "is_post_quantum_safe": res.is_post_quantum_safe,
-            "is_hybrid": res.is_hybrid,
-            "rtt_ms": res.rtt_ms,
-            "trust_anchors_offered": res.trust_anchors_offered,
-            "certificate_chain": res.certificate_chain,
-            "certificate_trust_verified": res.certificate_trust_verified,
-        }))),
+    let explicit_port = req.target.trim().rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok())
+        && req.target.trim().parse::<std::net::Ipv6Addr>().is_err();
+    let port = req.port.unwrap_or_else(|| {
+        if explicit_port {
+            parsed_port
+        } else if let Some(proto) = starttls_proto {
+            proto.default_port()
+        } else {
+            parsed_port
+        }
+    });
+    let res = match starttls_proto {
+        Some(proto) => crate::scanner::network_tls::NetworkTlsProbe::probe_starttls(&host, port, proto).await,
+        None => crate::scanner::network_tls::NetworkTlsProbe::probe_endpoint(&host, port).await,
+    };
+    match res {
+        Ok(res) => Ok(Json(serde_json::to_value(&res).unwrap_or_default())),
         Err(e) => Err((StatusCode::BAD_GATEWAY, Json(serde_json::json!({ "error": e })))),
     }
 }
@@ -2578,6 +2617,32 @@ async fn handle_cloud_kms_audit(
 }
 
 #[derive(Debug, Deserialize)]
+pub struct VaultLiveAuditRequest {
+    pub vault_addr: String,
+    #[serde(default)]
+    pub mount: Option<String>,
+}
+
+/// POST /cloud-kms/vault-live — SSRF-validated live HashiCorp Vault Transit Engine key audit
+/// (reads Vault token from `X-Vault-Token` request header; admin-only route).
+async fn handle_cloud_kms_vault_live(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<VaultLiveAuditRequest>,
+) -> Result<Json<crate::scanner::cloud_kms::CloudKmsAuditReport>, (StatusCode, Json<serde_json::Value>)> {
+    if let Ok(mut m) = state.metrics.lock() { m.inc_api_request(); }
+    let token = headers
+        .get("x-vault-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let mount = req.mount.as_deref().unwrap_or("transit");
+    let report = crate::scanner::cloud_kms::CloudKmsAuditor::audit_live_vault(&req.vault_addr, token, mount)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))))?;
+    Ok(Json(report))
+}
+
+#[derive(Debug, Deserialize)]
 pub struct DowngradeProbeRequest {
     pub target: String,
     #[serde(default)]
@@ -2819,6 +2884,60 @@ async fn handle_ir_scan(
     Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "Provide ir_source, base64_class, base64_jar, or path." }))))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct KeystoreScanRequest {
+    pub path: Option<String>,
+    pub file_name: Option<String>,
+    pub base64_content: Option<String>,
+    pub text_content: Option<String>,
+}
+
+/// POST /keystore/scan — Audit JKS/JCEKS/PKCS#12/PKCS#7/OpenSSH/K8s TLS Secret containers.
+async fn handle_keystore_scan(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<KeystoreScanRequest>,
+) -> Result<Json<crate::scanner::keystore_scanner::KeystoreAuditReport>, (StatusCode, Json<serde_json::Value>)> {
+    if let Ok(mut m) = state.metrics.lock() { m.inc_api_request(); }
+    if let Some(b64) = req.base64_content {
+        let fname = req.file_name.unwrap_or_else(|| "keystore.jks".to_string());
+        let bytes = decode_strict_base64(&b64)
+            .map_err(|e| (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))))?;
+        let rep = tokio::task::spawn_blocking(move || {
+            crate::scanner::keystore_scanner::KeystoreScanner::scan_binary_keystore(&fname, &bytes)
+        })
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))))?;
+        return Ok(Json(rep));
+    }
+    if let Some(text) = req.text_content {
+        let fname = req.file_name.unwrap_or_else(|| "authorized_keys".to_string());
+        let rep = tokio::task::spawn_blocking(move || {
+            crate::scanner::keystore_scanner::KeystoreScanner::scan_text_keystore(std::path::Path::new(&fname), &text)
+        })
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))))?;
+        return Ok(Json(rep));
+    }
+    if let Some(p) = req.path {
+        let safe = validate_existing_local_path(&p)
+            .map_err(|e| (StatusCode::FORBIDDEN, Json(serde_json::json!({ "error": e.description }))))?;
+        let rep = tokio::task::spawn_blocking(move || -> Result<crate::scanner::keystore_scanner::KeystoreAuditReport, (StatusCode, Json<serde_json::Value>)> {
+            let meta = std::fs::metadata(&safe)
+                .map_err(|e| (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e.to_string() }))))?;
+            if meta.len() > 50 * 1024 * 1024 {
+                return Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "Keystore file exceeds 50 MiB limit." }))));
+            }
+            let bytes = std::fs::read(&safe)
+                .map_err(|e| (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e.to_string() }))))?;
+            Ok(crate::scanner::keystore_scanner::KeystoreScanner::scan_binary_keystore(&safe, &bytes))
+        })
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))))??;
+        return Ok(Json(rep));
+    }
+    Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "Provide base64_content, text_content, or path." }))))
+}
+
 pub struct ApiDaemon;
 
 impl ApiDaemon {
@@ -2937,6 +3056,10 @@ impl ApiDaemon {
                 "/ir/scan",
                 post(handle_ir_scan).layer(axum::extract::DefaultBodyLimit::max(72 * 1024 * 1024)),
             )
+            .route(
+                "/keystore/scan",
+                post(handle_keystore_scan).layer(axum::extract::DefaultBodyLimit::max(72 * 1024 * 1024)),
+            )
             .route("/mtc/verify", post(handle_mtc_verify))
             .route("/acme/probe-live", post(handle_acme_probe_live))
             .route("/mesh/summary", get(handle_mesh_summary))
@@ -2947,6 +3070,7 @@ impl ApiDaemon {
             .route("/mesh/event", post(handle_mesh_event))
             .route("/mesh/sync", post(handle_mesh_sync))
             .route("/cloud-kms/audit", post(handle_cloud_kms_audit))
+            .route("/cloud-kms/vault-live", post(handle_cloud_kms_vault_live))
             .route("/baseline/compare", post(handle_baseline_compare))
             .route("/diff", post(handle_diff))
             .route("/cbom/diff", post(handle_cbom_diff))
@@ -3032,6 +3156,7 @@ impl ApiDaemon {
         println!("  POST /scan/files            — batch scan in-memory file entries");
         println!("  POST /dataflow              — 8-language cross-file interprocedural crypto dataflow");
         println!("  POST /ir/scan               — Compiler-IR (LLVM .ll SSA) & JVM (.class/.jar/.war) bytecode analysis");
+        println!("  POST /keystore/scan         — JKS/JCEKS/PKCS#12/PKCS#7/OpenSSH/K8s TLS Secret keystore audit");
         println!("  POST /runtime/ingest        — ingest live C LD_PRELOAD / JVM / eBPF JSONL telemetry");
         println!("  POST /mtc/verify            — verify IETF PLANTS Merkle Tree Certificate proofs");
         println!("  POST /acme/probe-live       — live HTTPS ACME RFC 8555 & RFC 9773 ARI directory probe");

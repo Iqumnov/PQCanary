@@ -104,7 +104,11 @@ impl CloudKmsAuditor {
     /// Audits raw JSON configuration exports from AWS, Azure, GCP, or Terraform
     pub fn audit_raw_content(content: &str) -> CloudKmsAuditReport {
         let keys = Self::audit_content_matching(content);
+        Self::build_report_from_keys(keys)
+    }
 
+    /// Aggregates a list of inspected `KmsKeyAudit` records into a normalized `CloudKmsAuditReport`.
+    pub fn build_report_from_keys(keys: Vec<KmsKeyAudit>) -> CloudKmsAuditReport {
         if keys.is_empty() {
             return CloudKmsAuditReport {
                 total_keys_inspected: 0,
@@ -895,53 +899,337 @@ impl CloudKmsAuditor {
         results
     }
 
-    pub fn sample_enterprise_cloud_keys() -> Vec<KmsKeyAudit> {
-        vec![
-            KmsKeyAudit {
-                key_id: "arn:aws:kms:us-east-1:012345678910:key/app-secrets-master".to_string(),
-                provider: CloudProvider::AwsKms,
-                key_spec: "SYMMETRIC_DEFAULT (AES-256-GCM)".to_string(),
-                key_usage: "ENCRYPT_DECRYPT".to_string(),
-                quantum_risk: "SAFE".to_string(),
-                cnsa_2_compliant: true,
-                description: "Primary database envelope encryption key. 256-bit symmetric entropy ensures 128-bit quantum security against Grover's algorithm.".to_string(),
-                recommendation: "Ensure annual automatic key rotation is active.".to_string(),
-                remediation_snippet: "aws kms enable-key-rotation --key-id app-secrets-master".to_string(),
-            },
-            KmsKeyAudit {
-                key_id: "arn:aws:kms:us-east-1:012345678910:key/jwt-signing-asymmetric".to_string(),
-                provider: CloudProvider::AwsKms,
-                key_spec: "RSA_2048".to_string(),
-                key_usage: "SIGN_VERIFY".to_string(),
-                quantum_risk: "VULNERABLE".to_string(),
-                cnsa_2_compliant: false,
-                description: "Classical RSA-2048 signing key used for authentication JWTs. Shor's algorithm completely breaks 2048-bit integer factorization.".to_string(),
-                recommendation: "Migrate JWT token verification to NIST FIPS 204 (ML-DSA-65 / Dilithium) or stateful LMS signatures.".to_string(),
-                remediation_snippet: "aws kms create-key --key-spec ECC_NIST_P384 --key-usage SIGN_VERIFY --description 'Transitionary interim key prior to ML-DSA'".to_string(),
-            },
-            KmsKeyAudit {
-                key_id: "https://enterprise-vault.vault.azure.net/keys/tls-cert-private".to_string(),
-                provider: CloudProvider::AzureKeyVault,
-                key_spec: "RSA-3072".to_string(),
-                key_usage: "WRAP_UNWRAP".to_string(),
-                quantum_risk: "VULNERABLE".to_string(),
-                cnsa_2_compliant: false,
-                description: "Azure Key Vault TLS key exchange certificate private key. Compromise horizon threatens recorded ciphertexts under Harvest Now, Decrypt Later (HNDL).".to_string(),
-                recommendation: "Deploy hybrid TLS certificates supporting ML-KEM-768 alongside classical RSA.".to_string(),
-                remediation_snippet: "az keyvault certificate create --vault-name enterprise-vault -n pq-hybrid-cert --policy @pqc-policy.json".to_string(),
-            },
-            KmsKeyAudit {
-                key_id: "projects/cloud-infra/locations/global/keyRings/k8s-secrets/cryptoKeys/etcd-envelope".to_string(),
-                provider: CloudProvider::GcpCloudKms,
-                key_spec: "GOOGLE_SYMMETRIC_ENCRYPTION (AES-256)".to_string(),
-                key_usage: "ENCRYPT_DECRYPT".to_string(),
-                quantum_risk: "SAFE".to_string(),
-                cnsa_2_compliant: true,
-                description: "Kubernetes cluster etcd envelope encryption key. Compliant with CNSA 2.0 and NIST FIPS quantum safety standards.".to_string(),
-                recommendation: "Current configuration complies with all post-quantum mandates.".to_string(),
-                remediation_snippet: "gcloud kms keys describe etcd-envelope --keyring=k8s-secrets --location=global".to_string(),
-            },
-        ]
+    /// Classifies a live HashiCorp Vault Transit Engine key type against NIST PQC & CNSA 2.0 criteria.
+    pub fn audit_vault_transit_key(mount: &str, key_name: &str, key_type: &str) -> KmsKeyAudit {
+        let kt_lower = key_type.trim().to_ascii_lowercase();
+        let is_pqc = kt_lower.contains("ml-dsa")
+            || kt_lower.contains("ml_dsa")
+            || kt_lower.contains("ml-kem")
+            || kt_lower.contains("ml_kem")
+            || kt_lower.contains("slh-dsa")
+            || kt_lower.contains("slh_dsa");
+        let is_classical = !is_pqc
+            && (kt_lower.contains("rsa")
+                || kt_lower.contains("ecdsa")
+                || kt_lower.contains("ed25519")
+                || kt_lower.contains("secp")
+                || kt_lower.contains("dsa"));
+        let is_weak_sym = kt_lower.contains("aes128") || kt_lower.contains("sha1");
+        let is_safe_sym = !is_classical
+            && !is_pqc
+            && !is_weak_sym
+            && (kt_lower.contains("aes256")
+                || kt_lower.contains("chacha20")
+                || kt_lower == "hmac");
+
+        let (risk, cnsa, desc, rec) = if is_classical {
+            (
+                "VULNERABLE".to_string(),
+                false,
+                format!(
+                    "Live HashiCorp Vault Transit key '{}/{}' uses classical asymmetric type '{}' vulnerable to Shor's algorithm.",
+                    mount, key_name, key_type
+                ),
+                "Migrate Vault Transit signing/wrapping workflows to 'aes256-gcm96' / 'chacha20-poly1305' or PQC Transit plugin (ML-DSA / SLH-DSA).".to_string(),
+            )
+        } else if is_pqc {
+            let is_cnsa = kt_lower.contains("87") || kt_lower.contains("1024") || kt_lower.contains("256");
+            (
+                "SAFE".to_string(),
+                is_cnsa,
+                format!("Live HashiCorp Vault Transit key '{}/{}' uses post-quantum key type '{}'.", mount, key_name, key_type),
+                if is_cnsa {
+                    "Compliant with NIST FIPS 203/204/205 and CNSA 2.0.".to_string()
+                } else {
+                    "Compliant with NIST PQC; consider Level 5 parameters for CNSA 2.0.".to_string()
+                },
+            )
+        } else if is_weak_sym {
+            (
+                "PARTIAL".to_string(),
+                false,
+                format!("Live HashiCorp Vault Transit key '{}/{}' uses '{}' (<256-bit symmetric security under Grover's algorithm).", mount, key_name, key_type),
+                "Create a replacement Transit key with type 'aes256-gcm96' or 'chacha20-poly1305' and re-wrap ciphertexts.".to_string(),
+            )
+        } else if is_safe_sym {
+            (
+                "SAFE".to_string(),
+                true,
+                format!("Live HashiCorp Vault Transit key '{}/{}' uses '{}' (>=128-bit post-quantum security against Grover's algorithm).", mount, key_name, key_type),
+                "Maintain regular Vault Transit key rotation and TLS 1.3 hybrid transport to Vault.".to_string(),
+            )
+        } else {
+            (
+                "UNKNOWN".to_string(),
+                false,
+                format!("Live HashiCorp Vault Transit key '{}/{}' uses unrecognized type '{}' — verify PQC readiness manually.", mount, key_name, key_type),
+                format!("Inspect key metadata via 'vault read {}/keys/{}'.", mount, key_name),
+            )
+        };
+
+        KmsKeyAudit {
+            key_id: format!("vault:{}/keys/{}", mount, key_name),
+            provider: CloudProvider::HashiCorpVault,
+            key_spec: key_type.to_string(),
+            key_usage: if is_classical || is_pqc { "SIGN_VERIFY".to_string() } else { "ENCRYPT_DECRYPT".to_string() },
+            quantum_risk: risk,
+            cnsa_2_compliant: cnsa,
+            description: desc,
+            recommendation: rec,
+            remediation_snippet: format!("vault write -f {}/keys/{}-pqc type=aes256-gcm96", mount, key_name),
+        }
+    }
+
+    /// Queries a live HashiCorp Vault Transit Secrets Engine over SSRF-validated HTTP/HTTPS
+    /// (`GET /v1/<mount>/keys?list=true` and `GET /v1/<mount>/keys/<name>` with `X-Vault-Token`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn audit_live_vault(
+        vault_addr: &str,
+        token: &str,
+        mount: &str,
+    ) -> Result<CloudKmsAuditReport, String> {
+        let base_addr = vault_addr.trim().trim_end_matches('/');
+        if base_addr.is_empty() {
+            return Err("Vault address cannot be empty.".to_string());
+        }
+        if token.trim().is_empty() {
+            return Err("Missing HashiCorp Vault token (set VAULT_TOKEN environment variable or X-Vault-Token header).".to_string());
+        }
+        let clean_mount = mount.trim().trim_matches('/');
+        if clean_mount.is_empty()
+            || clean_mount.contains("..")
+            || !clean_mount.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.'))
+        {
+            return Err(format!("Invalid Vault Transit mount path '{}'.", mount));
+        }
+
+        crate::api::validate_network_target_async(base_addr).await?;
+        let parsed = reqwest::Url::parse(base_addr)
+            .map_err(|e| format!("Invalid Vault URL '{}': {}", base_addr, e))?;
+        if parsed.scheme() != "https" && parsed.scheme() != "http" {
+            return Err(format!("Unsupported Vault URL scheme '{}'.", parsed.scheme()));
+        }
+        let host = parsed
+            .host_str()
+            .ok_or_else(|| "Vault URL missing hostname.".to_string())?
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_string();
+        let port = parsed
+            .port_or_known_default()
+            .unwrap_or(if parsed.scheme() == "https" { 8200 } else { 80 });
+        let addrs = crate::api::resolve_validated_addrs(&host, port).await?;
+
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(12))
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve_to_addrs(&host, &addrs)
+            .build()
+            .map_err(|e| format!("Failed to build Vault HTTP client: {}", e))?;
+
+        let list_url = format!("{}/v1/{}/keys?list=true", base_addr, clean_mount);
+        let list_resp = client
+            .get(&list_url)
+            .header("X-Vault-Token", token.trim())
+            .send()
+            .await
+            .map_err(|e| format!("Failed to query Vault Transit keys at '{}': {}", list_url, e))?;
+
+        if !list_resp.status().is_success() {
+            return Err(format!(
+                "Vault Transit LIST returned HTTP {} (verify token policies for list on '{}/keys').",
+                list_resp.status(),
+                clean_mount
+            ));
+        }
+        let list_json: serde_json::Value = list_resp
+            .json()
+            .await
+            .map_err(|e| format!("Invalid JSON from Vault Transit LIST: {}", e))?;
+
+        let key_names: Vec<String> = list_json
+            .pointer("/data/keys")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .take(500)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut audits = Vec::with_capacity(key_names.len());
+        for key_name in key_names {
+            if key_name.contains("..") || key_name.contains('/') || key_name.contains('?') || key_name.contains('#') {
+                continue;
+            }
+            let key_url = format!("{}/v1/{}/keys/{}", base_addr, clean_mount, key_name);
+            let resp = client
+                .get(&key_url)
+                .header("X-Vault-Token", token.trim())
+                .send()
+                .await
+                .map_err(|e| format!("Failed to read Vault Transit key '{}': {}", key_name, e))?;
+            if !resp.status().is_success() {
+                continue;
+            }
+            if let Ok(key_json) = resp.json::<serde_json::Value>().await {
+                let key_type = key_json
+                    .pointer("/data/type")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
+                audits.push(Self::audit_vault_transit_key(clean_mount, &key_name, key_type));
+            }
+        }
+
+        Ok(Self::build_report_from_keys(audits))
+    }
+
+    /// Queries live AWS KMS, GCP Cloud KMS, or Azure Key Vault inventory using the host's
+    /// authenticated official cloud CLI (`aws`, `gcloud`, or `az`) via fixed argument arrays
+    /// (zero shell interpolation) and audits the returned key metadata.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn audit_live_cli_provider(
+        provider: &str,
+        region: Option<&str>,
+        vault_or_keyring: Option<&str>,
+        location: Option<&str>,
+        project: Option<&str>,
+    ) -> Result<CloudKmsAuditReport, String> {
+        use std::process::Command;
+
+        match provider.trim().to_ascii_lowercase().as_str() {
+            "aws" => {
+                let mut list_cmd = Command::new("aws");
+                list_cmd.args(["kms", "list-keys", "--output", "json"]);
+                if let Some(r) = region.filter(|s| !s.trim().is_empty()) {
+                    list_cmd.args(["--region", r.trim()]);
+                }
+                let list_out = list_cmd
+                    .output()
+                    .map_err(|e| format!("Failed to execute 'aws' CLI (install AWS CLI v2 and configure credentials): {}", e))?;
+                if !list_out.status.success() {
+                    return Err(format!(
+                        "aws kms list-keys failed: {}",
+                        String::from_utf8_lossy(&list_out.stderr).trim()
+                    ));
+                }
+                let list_json: serde_json::Value = serde_json::from_slice(&list_out.stdout)
+                    .map_err(|e| format!("Invalid JSON from aws kms list-keys: {}", e))?;
+                let key_ids: Vec<String> = list_json
+                    .get("Keys")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|k| k.get("KeyId").and_then(|id| id.as_str()).map(str::to_string))
+                            .take(200)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                let mut audits = Vec::new();
+                for kid in key_ids {
+                    let mut desc_cmd = Command::new("aws");
+                    desc_cmd.args(["kms", "describe-key", "--key-id", &kid, "--output", "json"]);
+                    if let Some(r) = region.filter(|s| !s.trim().is_empty()) {
+                        desc_cmd.args(["--region", r.trim()]);
+                    }
+                    if let Ok(out) = desc_cmd.output() {
+                        if out.status.success() {
+                            let body = String::from_utf8_lossy(&out.stdout);
+                            audits.extend(Self::audit_content_matching(&body));
+                        }
+                    }
+                }
+                Ok(Self::build_report_from_keys(audits))
+            }
+            "gcp" => {
+                let loc = location.filter(|s| !s.trim().is_empty()).unwrap_or("global").trim();
+                let mut keyrings: Vec<String> = Vec::new();
+                if let Some(kr) = vault_or_keyring.filter(|s| !s.trim().is_empty()) {
+                    keyrings.push(kr.trim().to_string());
+                } else {
+                    let mut kr_cmd = Command::new("gcloud");
+                    kr_cmd.args(["kms", "keyrings", "list", "--location", loc, "--format", "json"]);
+                    if let Some(p) = project.filter(|s| !s.trim().is_empty()) {
+                        kr_cmd.args(["--project", p.trim()]);
+                    }
+                    let out = kr_cmd
+                        .output()
+                        .map_err(|e| format!("Failed to execute 'gcloud' CLI (install Google Cloud SDK & run gcloud auth login): {}", e))?;
+                    if !out.status.success() {
+                        return Err(format!(
+                            "gcloud kms keyrings list failed: {}",
+                            String::from_utf8_lossy(&out.stderr).trim()
+                        ));
+                    }
+                    if let Ok(arr) = serde_json::from_slice::<Vec<serde_json::Value>>(&out.stdout) {
+                        for item in arr.into_iter().take(50) {
+                            if let Some(name) = item.get("name").and_then(|v| v.as_str()) {
+                                if let Some(short) = name.rsplit('/').next() {
+                                    keyrings.push(short.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let mut audits = Vec::new();
+                for kr in keyrings {
+                    let mut keys_cmd = Command::new("gcloud");
+                    keys_cmd.args(["kms", "keys", "list", "--location", loc, "--keyring", &kr, "--format", "json"]);
+                    if let Some(p) = project.filter(|s| !s.trim().is_empty()) {
+                        keys_cmd.args(["--project", p.trim()]);
+                    }
+                    let out = keys_cmd
+                        .output()
+                        .map_err(|e| format!("Failed to execute 'gcloud kms keys list': {}", e))?;
+                    if out.status.success() {
+                        let body = String::from_utf8_lossy(&out.stdout);
+                        audits.extend(Self::audit_content_matching(&body));
+                    }
+                }
+                Ok(Self::build_report_from_keys(audits))
+            }
+            "azure" => {
+                let vault = vault_or_keyring
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| "Azure Key Vault live discovery requires --vault-name <VAULT_NAME>.".to_string())?
+                    .trim();
+                let list_out = Command::new("az")
+                    .args(["keyvault", "key", "list", "--vault-name", vault, "--output", "json"])
+                    .output()
+                    .map_err(|e| format!("Failed to execute 'az' CLI (install Azure CLI & run az login): {}", e))?;
+                if !list_out.status.success() {
+                    return Err(format!(
+                        "az keyvault key list failed: {}",
+                        String::from_utf8_lossy(&list_out.stderr).trim()
+                    ));
+                }
+                let list_arr: Vec<serde_json::Value> = serde_json::from_slice(&list_out.stdout)
+                    .map_err(|e| format!("Invalid JSON from az keyvault key list: {}", e))?;
+                let mut audits = Vec::new();
+                for item in list_arr.into_iter().take(200) {
+                    let name = item
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| item.get("kid").and_then(|v| v.as_str()).and_then(|k| k.rsplit('/').next()));
+                    if let Some(kname) = name {
+                        if let Ok(show_out) = Command::new("az")
+                            .args(["keyvault", "key", "show", "--vault-name", vault, "--name", kname, "--output", "json"])
+                            .output()
+                        {
+                            if show_out.status.success() {
+                                let body = String::from_utf8_lossy(&show_out.stdout);
+                                audits.extend(Self::audit_content_matching(&body));
+                            }
+                        }
+                    }
+                }
+                Ok(Self::build_report_from_keys(audits))
+            }
+            other => Err(format!("Unsupported live Cloud KMS provider '{}'. Supported: aws, gcp, azure.", other)),
+        }
     }
 }
 

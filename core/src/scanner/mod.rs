@@ -79,4 +79,5 @@ pub mod dataflow_engine;
 pub mod runtime_telemetry;
 pub mod llvm_ir_analyzer;
 pub mod jvm_bytecode_analyzer;
+pub mod keystore_scanner;
 

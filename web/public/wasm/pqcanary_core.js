@@ -1107,6 +1107,28 @@ export class WasmScanner {
         }
     }
     /**
+     * Audit binary enterprise keystores (JKS, JCEKS, PKCS#12/PFX, PKCS#7) hex-encoded directly in WebAssembly
+     * @param {string} path
+     * @param {string} keystore_hex
+     * @returns {string}
+     */
+    static scan_keystore_hex(path, keystore_hex) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            const ptr0 = passStringToWasm0(path, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ptr1 = passStringToWasm0(keystore_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len1 = WASM_VECTOR_LEN;
+            const ret = wasm.wasmscanner_scan_keystore_hex(ptr0, len0, ptr1, len1);
+            deferred3_0 = ret[0];
+            deferred3_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
      * Scan an in-memory source code string directly in the browser using the 199-rule pattern engine.
      * Honors inline suppressions (// pqcanary:ignore) and calculates cryptographic fingerprints.
      * @param {string} source_code

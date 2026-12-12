@@ -50,6 +50,79 @@ pub struct TlsProbeResult {
     pub certificate_chain: Vec<TlsCertificateSummary>,
     #[serde(default)]
     pub certificate_trust_verified: Option<bool>,
+    /// Optional STARTTLS protocol upgrade used prior to the TLS handshake (`smtp`, `imap`, `pop3`, `postgres`, `ldap`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starttls_protocol: Option<String>,
+}
+
+/// Supported plaintext application protocols that negotiate an in-band TLS upgrade (STARTTLS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StartTlsProtocol {
+    Smtp,
+    Imap,
+    Pop3,
+    Postgres,
+    Ldap,
+}
+
+impl StartTlsProtocol {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "smtp" => Ok(Self::Smtp),
+            "imap" => Ok(Self::Imap),
+            "pop3" => Ok(Self::Pop3),
+            "postgres" | "postgresql" | "pg" => Ok(Self::Postgres),
+            "ldap" => Ok(Self::Ldap),
+            other => Err(format!(
+                "Unsupported STARTTLS protocol '{}'. Supported: smtp, imap, pop3, postgres, ldap.",
+                other
+            )),
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Smtp => "smtp",
+            Self::Imap => "imap",
+            Self::Pop3 => "pop3",
+            Self::Postgres => "postgres",
+            Self::Ldap => "ldap",
+        }
+    }
+
+    pub fn default_port(&self) -> u16 {
+        match self {
+            Self::Smtp => 587,
+            Self::Imap => 143,
+            Self::Pop3 => 110,
+            Self::Postgres => 5432,
+            Self::Ldap => 389,
+        }
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct CidrSweepTargetResult {
+    pub target: String,
+    pub port: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub probe: Option<TlsProbeResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct CidrSweepReport {
+    pub cidr: String,
+    pub port: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub starttls_protocol: Option<String>,
+    pub total_hosts: usize,
+    pub reachable_tls_hosts: usize,
+    pub pqc_ready_hosts: usize,
+    pub vulnerable_hosts: usize,
+    pub results: Vec<CidrSweepTargetResult>,
 }
 
 /// Rate limiter providing IDS/IPS-safe pacing with randomized timing jitter.
@@ -219,17 +292,365 @@ impl NetworkTlsProbe {
 
         let mut result = Self::parse_server_hello(&buffer[..bytes_read], host, port, rtt_ms)?;
         if result.tls_version != "Handshake Rejected (Alert)" {
-            let (chain, trust_verified) = Self::inspect_tls_certificates(host, port, &validated_addrs).await;
+            let (chain, trust_verified) = Self::inspect_tls_certificates(host, port, &validated_addrs, None).await;
             result.certificate_chain = chain;
             result.certificate_trust_verified = trust_verified;
         }
         Ok(result)
     }
 
+    /// Reads CRLF-terminated protocol response lines from a TCP stream with bounded timeout and byte cap.
+    async fn read_line_response(stream: &mut TcpStream, timeout_secs: u64) -> Result<String, String> {
+        let mut out = Vec::with_capacity(256);
+        let mut byte = [0u8; 1];
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
+        loop {
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return Err("STARTTLS banner/response read timed out".to_string());
+            }
+            let n = tokio::time::timeout(deadline - now, stream.read(&mut byte))
+                .await
+                .map_err(|_| "STARTTLS banner/response read timed out".to_string())?
+                .map_err(|e| format!("STARTTLS read failed: {}", e))?;
+            if n == 0 {
+                break;
+            }
+            out.push(byte[0]);
+            if byte[0] == b'\n' || out.len() >= 4096 {
+                break;
+            }
+        }
+        Ok(String::from_utf8_lossy(&out).to_string())
+    }
+
+    /// Reads multi-line SMTP responses (`220-...` continuing until `220 `).
+    async fn read_smtp_response(stream: &mut TcpStream) -> Result<(String, String), String> {
+        let mut full = String::new();
+        for _ in 0..64 {
+            let line = Self::read_line_response(stream, 5).await?;
+            if line.is_empty() {
+                return Err("SMTP server closed connection unexpectedly".to_string());
+            }
+            let bytes = line.as_bytes();
+            let code = if bytes.len() >= 3 {
+                String::from_utf8_lossy(&bytes[..3]).to_string()
+            } else {
+                String::new()
+            };
+            full.push_str(&line);
+            if bytes.len() < 4 || bytes[3] != b'-' {
+                return Ok((code, full));
+            }
+        }
+        Err("SMTP server exceeded 64-line response cap".to_string())
+    }
+
+    /// Performs an in-band plaintext STARTTLS negotiation over an already-connected `TcpStream`.
+    pub async fn negotiate_starttls(
+        stream: &mut TcpStream,
+        proto: StartTlsProtocol,
+        _host: &str,
+    ) -> Result<(), String> {
+        match proto {
+            StartTlsProtocol::Smtp => {
+                let (code, banner) = Self::read_smtp_response(stream).await?;
+                if code != "220" {
+                    return Err(format!("SMTP server did not send 220 greeting: {}", banner.trim()));
+                }
+                tokio::time::timeout(Duration::from_secs(5), stream.write_all(b"EHLO pqcanary.local\r\n"))
+                    .await
+                    .map_err(|_| "SMTP EHLO write timed out".to_string())?
+                    .map_err(|e| format!("SMTP EHLO write failed: {}", e))?;
+                let (ehlo_code, ehlo_resp) = Self::read_smtp_response(stream).await?;
+                if ehlo_code != "250" {
+                    return Err(format!("SMTP EHLO rejected ({}): {}", ehlo_code, ehlo_resp.trim()));
+                }
+                tokio::time::timeout(Duration::from_secs(5), stream.write_all(b"STARTTLS\r\n"))
+                    .await
+                    .map_err(|_| "SMTP STARTTLS write timed out".to_string())?
+                    .map_err(|e| format!("SMTP STARTTLS write failed: {}", e))?;
+                let (st_code, st_resp) = Self::read_smtp_response(stream).await?;
+                if st_code != "220" {
+                    return Err(format!("SMTP server rejected STARTTLS ({}): {}", st_code, st_resp.trim()));
+                }
+                Ok(())
+            }
+            StartTlsProtocol::Imap => {
+                let banner = Self::read_line_response(stream, 5).await?;
+                if !banner.to_ascii_uppercase().contains("OK") && !banner.to_ascii_uppercase().contains("PREAUTH") {
+                    return Err(format!("IMAP server did not send OK greeting: {}", banner.trim()));
+                }
+                tokio::time::timeout(Duration::from_secs(5), stream.write_all(b"a001 STARTTLS\r\n"))
+                    .await
+                    .map_err(|_| "IMAP STARTTLS write timed out".to_string())?
+                    .map_err(|e| format!("IMAP STARTTLS write failed: {}", e))?;
+                for _ in 0..32 {
+                    let line = Self::read_line_response(stream, 5).await?;
+                    if line.is_empty() {
+                        return Err("IMAP server closed connection during STARTTLS".to_string());
+                    }
+                    let upper = line.to_ascii_uppercase();
+                    if upper.starts_with("A001 OK") {
+                        return Ok(());
+                    }
+                    if upper.starts_with("A001 NO") || upper.starts_with("A001 BAD") {
+                        return Err(format!("IMAP server rejected STARTTLS: {}", line.trim()));
+                    }
+                }
+                Err("IMAP STARTTLS did not receive tagged completion response".to_string())
+            }
+            StartTlsProtocol::Pop3 => {
+                let banner = Self::read_line_response(stream, 5).await?;
+                if !banner.starts_with("+OK") {
+                    return Err(format!("POP3 server did not send +OK greeting: {}", banner.trim()));
+                }
+                tokio::time::timeout(Duration::from_secs(5), stream.write_all(b"STLS\r\n"))
+                    .await
+                    .map_err(|_| "POP3 STLS write timed out".to_string())?
+                    .map_err(|e| format!("POP3 STLS write failed: {}", e))?;
+                let resp = Self::read_line_response(stream, 5).await?;
+                if !resp.starts_with("+OK") {
+                    return Err(format!("POP3 server rejected STLS: {}", resp.trim()));
+                }
+                Ok(())
+            }
+            StartTlsProtocol::Postgres => {
+                // PostgreSQL v3 SSLRequest: Int32(8) + Int32(80877103 = 0x04D2162F)
+                const PG_SSL_REQUEST: [u8; 8] = [0x00, 0x00, 0x00, 0x08, 0x04, 0xD2, 0x16, 0x2F];
+                tokio::time::timeout(Duration::from_secs(5), stream.write_all(&PG_SSL_REQUEST))
+                    .await
+                    .map_err(|_| "PostgreSQL SSLRequest write timed out".to_string())?
+                    .map_err(|e| format!("PostgreSQL SSLRequest write failed: {}", e))?;
+                let mut reply = [0u8; 1];
+                let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut reply))
+                    .await
+                    .map_err(|_| "PostgreSQL SSLRequest reply timed out".to_string())?
+                    .map_err(|e| format!("PostgreSQL SSLRequest read failed: {}", e))?;
+                if n != 1 || reply[0] != b'S' {
+                    return Err(format!(
+                        "PostgreSQL server declined TLS upgrade (received {:?}, expected 'S')",
+                        if n == 1 { reply[0] as char } else { '?' }
+                    ));
+                }
+                Ok(())
+            }
+            StartTlsProtocol::Ldap => {
+                // RFC 4511 / RFC 4513 LDAPv3 StartTLS ExtendedRequest (OID 1.3.6.1.4.1.1466.20037)
+                let oid = b"1.3.6.1.4.1.1466.20037";
+                let mut req = Vec::with_capacity(32);
+                req.push(0x30); // SEQUENCE
+                req.push((3 + 2 + 2 + oid.len()) as u8);
+                req.extend_from_slice(&[0x02, 0x01, 0x01]); // messageID = 1
+                req.push(0x77); // [APPLICATION 23] ExtendedRequest
+                req.push((2 + oid.len()) as u8);
+                req.push(0x80); // [CONTEXT 0] requestName
+                req.push(oid.len() as u8);
+                req.extend_from_slice(oid);
+                tokio::time::timeout(Duration::from_secs(5), stream.write_all(&req))
+                    .await
+                    .map_err(|_| "LDAP StartTLS write timed out".to_string())?
+                    .map_err(|e| format!("LDAP StartTLS write failed: {}", e))?;
+                let mut resp = [0u8; 512];
+                let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut resp))
+                    .await
+                    .map_err(|_| "LDAP StartTLS response timed out".to_string())?
+                    .map_err(|e| format!("LDAP StartTLS read failed: {}", e))?;
+                let slice = &resp[..n];
+                // Verify LDAPMessage SEQUENCE (0x30) + ExtendedResponse (0x78) + resultCode success (0x0A 0x01 0x00)
+                let has_ext_resp = slice.first() == Some(&0x30)
+                    && slice.contains(&0x78)
+                    && slice.windows(3).any(|w| w == [0x0A, 0x01, 0x00]);
+                if !has_ext_resp {
+                    return Err(format!(
+                        "LDAP server rejected StartTLS ExtendedRequest (received {} bytes without resultCode=success)",
+                        n
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Performs a live STARTTLS protocol upgrade (SMTP, IMAP, POP3, PostgreSQL, LDAP) followed
+    /// immediately by a binary TLS 1.3 Post-Quantum ClientHello probe and X.509 certificate audit.
+    pub async fn probe_starttls(
+        host: &str,
+        port: u16,
+        proto: StartTlsProtocol,
+    ) -> Result<TlsProbeResult, String> {
+        let validated_addrs = crate::api::resolve_validated_addrs(host, port)
+            .await
+            .map_err(|e| format!("SSRF protection blocked STARTTLS probe to '{}': {}", host, e))?;
+
+        let addr_display = if host.contains(':') && !host.starts_with('[') {
+            format!("[{}]:{}", host, port)
+        } else {
+            format!("{}:{}", host, port)
+        };
+        let start_time = std::time::Instant::now();
+
+        let mut stream = tokio::time::timeout(
+            Duration::from_secs(5),
+            TcpStream::connect(validated_addrs.as_slice()),
+        )
+        .await
+        .map_err(|_| format!("Connection timeout to {}", addr_display))?
+        .map_err(|e| format!("Failed to connect to {}: {}", addr_display, e))?;
+
+        Self::negotiate_starttls(&mut stream, proto, host).await?;
+
+        let client_hello = Self::build_pqc_client_hello(host);
+        stream
+            .write_all(&client_hello)
+            .await
+            .map_err(|e| format!("Failed to send ClientHello after STARTTLS to {}: {}", addr_display, e))?;
+
+        let mut buffer = vec![0u8; 20480];
+        let mut bytes_read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buffer))
+            .await
+            .map_err(|_| format!("TLS handshake read timeout after STARTTLS from {}", addr_display))?
+            .map_err(|e| format!("Failed to read ServerHello after STARTTLS from {}: {}", addr_display, e))?;
+
+        let rtt_ms = start_time.elapsed().as_millis();
+
+        if bytes_read < 5 || (buffer[0] != 0x16 && buffer[0] != 0x15) {
+            return Err(format!("Invalid TLS handshake response after STARTTLS from {}", addr_display));
+        }
+
+        let record_len = u16::from_be_bytes([buffer[3], buffer[4]]) as usize;
+        let expected_total = (5 + record_len).min(buffer.len());
+        while bytes_read < expected_total {
+            let n = match tokio::time::timeout(
+                Duration::from_secs(3),
+                stream.read(&mut buffer[bytes_read..expected_total]),
+            )
+            .await
+            {
+                Ok(Ok(n)) if n > 0 => n,
+                _ => break,
+            };
+            bytes_read += n;
+        }
+
+        let mut result = Self::parse_server_hello(&buffer[..bytes_read], host, port, rtt_ms)?;
+        result.starttls_protocol = Some(proto.as_str().to_string());
+        if result.tls_version != "Handshake Rejected (Alert)" {
+            let (chain, trust_verified) =
+                Self::inspect_tls_certificates(host, port, &validated_addrs, Some(proto)).await;
+            result.certificate_chain = chain;
+            result.certificate_trust_verified = trust_verified;
+        }
+        Ok(result)
+    }
+
+    /// Expands a bounded IPv4 CIDR block (`/24` through `/32`, max 254 host addresses) into target IPs.
+    pub fn expand_ipv4_cidr(cidr: &str) -> Result<Vec<std::net::Ipv4Addr>, String> {
+        let trimmed = cidr.trim();
+        let (ip_str, prefix_str) = trimmed
+            .split_once('/')
+            .ok_or_else(|| format!("Invalid CIDR '{}': expected IPv4/prefix (e.g. 203.0.113.0/28)", trimmed))?;
+        let base_ip: std::net::Ipv4Addr = ip_str
+            .trim()
+            .parse()
+            .map_err(|_| format!("Invalid IPv4 address '{}' in CIDR '{}'", ip_str, trimmed))?;
+        let prefix: u32 = prefix_str
+            .trim()
+            .parse()
+            .map_err(|_| format!("Invalid prefix length '{}' in CIDR '{}'", prefix_str, trimmed))?;
+        if !(24..=32).contains(&prefix) {
+            return Err(format!(
+                "CIDR prefix '/{}' is outside bounded range /24../32 (max 254 hosts per sweep).",
+                prefix
+            ));
+        }
+        let ip_u32 = u32::from(base_ip);
+        if prefix == 32 {
+            return Ok(vec![base_ip]);
+        }
+        let host_bits = 32 - prefix;
+        let mask = !((1u32 << host_bits) - 1);
+        let network = ip_u32 & mask;
+        let broadcast = network | ((1u32 << host_bits) - 1);
+        if prefix == 31 {
+            return Ok(vec![
+                std::net::Ipv4Addr::from(network),
+                std::net::Ipv4Addr::from(broadcast),
+            ]);
+        }
+        let mut addrs = Vec::with_capacity((broadcast - network - 1) as usize);
+        for host in (network + 1)..broadcast {
+            addrs.push(std::net::Ipv4Addr::from(host));
+        }
+        Ok(addrs)
+    }
+
+    /// Performs a bounded concurrent TLS 1.3 / STARTTLS post-quantum sweep across an IPv4 CIDR subnet (`/24..=/32`).
+    /// Every individual target IP still passes SSRF validation (`PQCANARY_STRICT_NETWORK=0` required for private RFC 1918 subnets).
+    pub async fn sweep_cidr(
+        cidr: &str,
+        port: u16,
+        starttls: Option<StartTlsProtocol>,
+        concurrency: usize,
+    ) -> Result<CidrSweepReport, String> {
+        let ips = Self::expand_ipv4_cidr(cidr)?;
+        let sem = Arc::new(tokio::sync::Semaphore::new(concurrency.clamp(1, 32)));
+        let mut handles = Vec::with_capacity(ips.len());
+        for ip in ips {
+            let permit_sem = Arc::clone(&sem);
+            let target = ip.to_string();
+            handles.push(tokio::spawn(async move {
+                let _permit = permit_sem.acquire_owned().await;
+                let probe_res = match starttls {
+                    Some(proto) => Self::probe_starttls(&target, port, proto).await,
+                    None => Self::probe_endpoint(&target, port).await,
+                };
+                match probe_res {
+                    Ok(p) => CidrSweepTargetResult {
+                        target,
+                        port,
+                        probe: Some(p),
+                        error: None,
+                    },
+                    Err(e) => CidrSweepTargetResult {
+                        target,
+                        port,
+                        probe: None,
+                        error: Some(e),
+                    },
+                }
+            }));
+        }
+
+        let mut results = Vec::with_capacity(handles.len());
+        for h in handles {
+            if let Ok(item) = h.await {
+                results.push(item);
+            }
+        }
+        let reachable_tls_hosts = results.iter().filter(|r| r.probe.is_some()).count();
+        let pqc_ready_hosts = results
+            .iter()
+            .filter(|r| r.probe.as_ref().is_some_and(|p| p.is_post_quantum_safe))
+            .count();
+        let vulnerable_hosts = reachable_tls_hosts.saturating_sub(pqc_ready_hosts);
+        Ok(CidrSweepReport {
+            cidr: cidr.trim().to_string(),
+            port,
+            starttls_protocol: starttls.map(|p| p.as_str().to_string()),
+            total_hosts: results.len(),
+            reachable_tls_hosts,
+            pqc_ready_hosts,
+            vulnerable_hosts,
+            results,
+        })
+    }
+
     async fn inspect_tls_certificates(
         host: &str,
         _port: u16,
         validated_addrs: &[std::net::SocketAddr],
+        starttls: Option<StartTlsProtocol>,
     ) -> (Vec<TlsCertificateSummary>, Option<bool>) {
         struct CapturingCertVerifier {
             inner: rustls::client::WebPkiVerifier,
@@ -293,10 +714,15 @@ impl NetworkTlsProbe {
             .with_no_client_auth();
         let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
 
-        let tcp = match tokio::time::timeout(Duration::from_secs(4), TcpStream::connect(validated_addrs)).await {
+        let mut tcp = match tokio::time::timeout(Duration::from_secs(4), TcpStream::connect(validated_addrs)).await {
             Ok(Ok(s)) => s,
             _ => return (Vec::new(), None),
         };
+        if let Some(proto) = starttls {
+            if Self::negotiate_starttls(&mut tcp, proto, host).await.is_err() {
+                return (Vec::new(), None);
+            }
+        }
 
         let _ = tokio::time::timeout(Duration::from_secs(4), connector.connect(server_name, tcp)).await;
 
@@ -683,6 +1109,7 @@ impl NetworkTlsProbe {
                 trust_anchors_offered: false,
                 certificate_chain: Vec::new(),
                 certificate_trust_verified: None,
+                starttls_protocol: None,
             });
         }
 
@@ -701,6 +1128,7 @@ impl NetworkTlsProbe {
                 trust_anchors_offered: false,
                 certificate_chain: Vec::new(),
                 certificate_trust_verified: None,
+                starttls_protocol: None,
             });
         }
 
@@ -900,6 +1328,7 @@ impl NetworkTlsProbe {
             trust_anchors_offered,
             certificate_chain: Vec::new(),
             certificate_trust_verified: None,
+            starttls_protocol: None,
         })
     }
 }

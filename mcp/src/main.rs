@@ -213,13 +213,21 @@ fn tool_list() -> Value {
             },
             {
                 "name": "probe_tls_endpoint",
-                "description": "Perform an active binary TLS 1.3 ClientHello handshake negotiation probe against a remote host to test for Post-Quantum hybrid key exchange (ML-KEM-768 0x11ec or Kyber 0x6399).",
+                "description": "Perform an active binary TLS 1.3 (or STARTTLS for smtp/imap/pop3/postgres/ldap, or bounded IPv4 CIDR /24..=/32 sweep) ClientHello handshake probe to verify Post-Quantum hybrid key exchange (ML-KEM-768 0x11ec).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "target": {
                             "type": "string",
-                            "description": "Target hostname, URL, or host:port (e.g. 'cloudflare.com', 'google.com:443')"
+                            "description": "Target hostname, URL, host:port, or IPv4 CIDR /24..=/32 (e.g. 'cloudflare.com', 'mail.example.com:587', '203.0.113.0/28')"
+                        },
+                        "starttls": {
+                            "type": "string",
+                            "description": "Optional STARTTLS protocol upgrade prior to TLS handshake: 'smtp', 'imap', 'pop3', 'postgres', or 'ldap'."
+                        },
+                        "port": {
+                            "type": "integer",
+                            "description": "Optional port override."
                         }
                     },
                     "required": ["target"]
@@ -1217,6 +1225,31 @@ fn tool_list() -> Value {
                         }
                     }
                 }
+            },
+            {
+                "name": "scan_keystore",
+                "description": "Unpacks and audits enterprise keystore and credential containers (Java JKS/JCEKS, PKCS#12/PFX, PKCS#7/CMS, OpenSSH public/private keys, and Kubernetes TLS Secret YAML).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Local filesystem path to a .jks, .jceks, .p12, .pfx, .p7b, OpenSSH key, or K8s TLS Secret YAML."
+                        },
+                        "hex_content": {
+                            "type": "string",
+                            "description": "Hex-encoded binary keystore payload."
+                        },
+                        "text_content": {
+                            "type": "string",
+                            "description": "Raw text content for OpenSSH keys, PEM PKCS#7, or K8s TLS Secret YAML."
+                        },
+                        "file_name": {
+                            "type": "string",
+                            "description": "Logical filename hint when providing hex_content or text_content."
+                        }
+                    }
+                }
             }
         ]
     });
@@ -1608,14 +1641,53 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
                 Ok(t) => t,
                 Err(e) => return e,
             };
+            let starttls_proto = match args.get("starttls").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                Some(raw) => match pqcanary_core::scanner::network_tls::StartTlsProtocol::parse(raw) {
+                    Ok(p) => Some(p),
+                    Err(e) => return json!({ "error": e }),
+                },
+                None => None,
+            };
+            let port_opt = opt_usize(args, "port").and_then(|p| u16::try_from(p).ok());
+
+            let is_cidr = target
+                .trim()
+                .split_once('/')
+                .is_some_and(|(lhs, rhs)| lhs.parse::<std::net::Ipv4Addr>().is_ok() && rhs.parse::<u32>().is_ok());
+            if is_cidr {
+                let sweep_port = port_opt
+                    .or_else(|| starttls_proto.map(|p| p.default_port()))
+                    .unwrap_or(443);
+                return match pqcanary_core::scanner::network_tls::NetworkTlsProbe::sweep_cidr(target.trim(), sweep_port, starttls_proto, 8).await {
+                    Ok(rep) => serde_json::to_value(&rep).unwrap_or_default(),
+                    Err(e) => json!({ "error": format!("CIDR sweep failed: {}", e) }),
+                };
+            }
+
             if let Err(e) = pqcanary_core::api::validate_network_target_async(target).await {
                 return json!({ "error": format!("Invalid network target: {}", e) });
             }
-            let (host, port) = pqcanary_core::scanner::network_tls::NetworkTlsProbe::parse_target(target);
-            match pqcanary_core::scanner::network_tls::NetworkTlsProbe::probe_endpoint(&host, port).await {
+            let (host, parsed_port) = pqcanary_core::scanner::network_tls::NetworkTlsProbe::parse_target(target);
+            let explicit_port = target.trim().rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok())
+                && target.trim().parse::<std::net::Ipv6Addr>().is_err();
+            let port = port_opt.unwrap_or_else(|| {
+                if explicit_port {
+                    parsed_port
+                } else if let Some(proto) = starttls_proto {
+                    proto.default_port()
+                } else {
+                    parsed_port
+                }
+            });
+            let probe_res = match starttls_proto {
+                Some(proto) => pqcanary_core::scanner::network_tls::NetworkTlsProbe::probe_starttls(&host, port, proto).await,
+                None => pqcanary_core::scanner::network_tls::NetworkTlsProbe::probe_endpoint(&host, port).await,
+            };
+            match probe_res {
                 Ok(res) => json!({
                     "host": res.host,
                     "port": res.port,
+                    "starttls_protocol": res.starttls_protocol,
                     "tls_version": res.tls_version,
                     "cipher_suite": res.cipher_suite,
                     "selected_group": res.selected_group,
@@ -2926,6 +2998,44 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
             }
         }
 
+        "scan_keystore" => {
+            if let Some(hex_str) = args.get("hex_content").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                let bytes = match decode_strict_hex_mcp(hex_str) {
+                    Ok(b) => b,
+                    Err(e) => return e,
+                };
+                let fname = args.get("file_name").and_then(Value::as_str).unwrap_or("keystore.jks").to_string();
+                match tokio::task::spawn_blocking(move || {
+                    pqcanary_core::scanner::keystore_scanner::KeystoreScanner::scan_binary_keystore(&fname, &bytes)
+                }).await {
+                    Ok(rep) => serde_json::to_value(&rep).unwrap_or_default(),
+                    Err(e) => json!({ "error": format!("Keystore scan worker failed: {}", e) }),
+                }
+            } else if let Some(text) = args.get("text_content").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                let owned = text.to_string();
+                let fname = args.get("file_name").and_then(Value::as_str).unwrap_or("authorized_keys").to_string();
+                match tokio::task::spawn_blocking(move || {
+                    pqcanary_core::scanner::keystore_scanner::KeystoreScanner::scan_text_keystore(std::path::Path::new(&fname), &owned)
+                }).await {
+                    Ok(rep) => serde_json::to_value(&rep).unwrap_or_default(),
+                    Err(e) => json!({ "error": format!("Keystore scan worker failed: {}", e) }),
+                }
+            } else if let Some(path_str) = args.get("path").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                let (safe_path, bytes) = match read_validated_bounded_bytes(path_str, 50 * 1024 * 1024) {
+                    Ok(res) => res,
+                    Err(e) => return e,
+                };
+                match tokio::task::spawn_blocking(move || {
+                    pqcanary_core::scanner::keystore_scanner::KeystoreScanner::scan_binary_keystore(&safe_path, &bytes)
+                }).await {
+                    Ok(rep) => serde_json::to_value(&rep).unwrap_or_default(),
+                    Err(e) => json!({ "error": format!("Keystore scan worker failed: {}", e) }),
+                }
+            } else {
+                json!({ "error": "Provide one of 'path', 'hex_content', or 'text_content'." })
+            }
+        }
+
         _ => json!({ "error": format!("Unknown tool: {}", name) }),
     }
 }
@@ -3373,13 +3483,13 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn mcp_tool_list_has_62_unique_tools_and_error_dispatch() {
+    fn mcp_tool_list_has_63_unique_tools_and_error_dispatch() {
         let list = tool_list();
         let tools = list
             .get("tools")
             .and_then(Value::as_array)
             .expect("tool_list must contain tools array");
-        let expected_tools = if cfg!(feature = "experimental-models") { 62 } else { 61 };
+        let expected_tools = if cfg!(feature = "experimental-models") { 63 } else { 62 };
         assert_eq!(tools.len(), expected_tools, "Expected exact {} MCP tools", expected_tools);
 
         let mut names = HashSet::new();
@@ -3458,6 +3568,13 @@ mod tests {
                 "inclusion_proof": proof
             })).await;
             assert_eq!(mtc_res.get("verified").and_then(Value::as_bool), Some(true));
+
+            let ks_res = dispatch_tool("scan_keystore", &json!({
+                "file_name": "authorized_keys",
+                "text_content": "ssh-dss AAAAB3NzaC1kc3MAAACBAJ legacy@corp\n"
+            })).await;
+            assert!(ks_res.get("error").is_none());
+            assert_eq!(ks_res.get("entries_inspected").and_then(Value::as_u64), Some(1));
         });
     }
 }

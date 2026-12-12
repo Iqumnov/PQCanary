@@ -32,16 +32,26 @@ java -javaagent:$(pwd)/agents/jvm-agent/pqcanary-agent.jar=/tmp/jvm_trace.jsonl 
 pqcanary telemetry-ingest /tmp/jvm_trace.jsonl
 ```
 
-## 3. Linux Kernel TC eBPF TLS 1.3 PQC Sensor (`agents/ebpf-tls/`)
+## 3. Linux Kernel TC eBPF TLS 1.3 PQC Sensor & Userspace Collector (`agents/ebpf-tls/`)
 
-Kernel-space TC classifier (`bpf_skb_load_bytes` + branchless bitmasks) inspecting live Ethernet (including stacked 802.1Q/802.1AD VLANs), IPv4, and IPv6 TCP TLS 1.3 `ClientHello` and `ServerHello` (including HelloRetryRequest) handshakes for IANA PQC/Hybrid NamedGroup wire IDs (`0x11EC` `X25519MLKEM768`, `0x11EB` `SecP256r1MLKEM768`, `0x11ED` `SecP384r1MLKEM1024`, `0x11EE` `curveSM2MLKEM768`, `0x6399`/`0x639A`, `0x0200..0x0202`), skipping GREASE and streaming events via lock-free `BPF_MAP_TYPE_RINGBUF` (verified single map relocation + BTF under `clang -target bpf`).
+Kernel-space TC classifier (`pqcanary_ebpf_tls.o`, `bpf_skb_load_bytes` + branchless bitmasks) inspecting live Ethernet (including stacked 802.1Q/802.1AD VLANs), IPv4, and IPv6 TCP TLS 1.3 `ClientHello` and `ServerHello` (including HelloRetryRequest) handshakes for IANA PQC/Hybrid NamedGroup wire IDs (`0x11EC` `X25519MLKEM768`, `0x11EB` `SecP256r1MLKEM768`, `0x11ED` `SecP384r1MLKEM1024`, `0x11EE` `curveSM2MLKEM768`, `0x6399`/`0x639A`, `0x0200..0x0202`), paired with the zero-dependency standalone C userspace ringbuf collector daemon (`pqcanary-ebpf-collector`, raw Linux `BPF_MAP_TYPE_RINGBUF` mmap + `epoll_wait`, no `libbpf-dev` required) streaming unified PQCanary JSONL telemetry.
 
 Requires Linux 5.8+, `clang` with BPF target, and `CAP_BPF` + `CAP_NET_ADMIN` to attach:
 
 ```bash
 make -C agents/ebpf-tls
-sudo tc qdisc add dev eth0 clsact
-sudo tc filter add dev eth0 egress bpf da obj agents/ebpf-tls/pqcanary_ebpf_tls.o sec classifier
+
+# Attach TC classifier and stream live TLS 1.3 PQC handshakes to JSONL:
+sudo ./agents/ebpf-tls/pqcanary-ebpf-collector \
+  --attach eth0 \
+  --obj agents/ebpf-tls/pqcanary_ebpf_tls.o \
+  --out /var/log/pqcanary_ebpf.jsonl
+
+# Offline ringbuf ABI & JSONL verification (no root required):
+./agents/ebpf-tls/pqcanary-ebpf-collector --self-test
+
+# Ingest into PQCanary CBOM / QRAMM:
+pqcanary telemetry-ingest /var/log/pqcanary_ebpf.jsonl --cbom ebpf.cbom.json
 ```
 
 ## 4. Native Windows CNG / CryptoAPI / Schannel DLL Agent (`agents/windows-agent/`)

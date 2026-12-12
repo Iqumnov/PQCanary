@@ -228,7 +228,7 @@ Liveness check for Kubernetes probes and metadata. Exempt from Bearer authentica
 
 ### 2.11. Complete Endpoint Inventory
 
-In addition to the examples above, `pqcanary serve` exposes **47 routes** (42 core empirical routes always active, plus 5 optional `experimental-models` routes omitted when compiled with `--no-default-features`):
+In addition to the examples above, `pqcanary serve` exposes **49 routes** (44 core empirical routes always active, plus 5 optional `experimental-models` routes omitted when compiled with `--no-default-features`):
 
 | Method | Path | Purpose |
 | :--- | :--- | :--- |
@@ -244,7 +244,7 @@ In addition to the examples above, `pqcanary serve` exposes **47 routes** (42 co
 | `POST` | `/concolic` | Concolic / Z3 symbolic verification on a snippet |
 | `POST` | `/hott/export` | Export standalone zero-Mathlib Lean 4 HoTT proof (KEM/Cipher, EUF-CMA Signature, or Non-Compliance) |
 | `POST` | `/patch` | Generate AST-preserving source remediation diff |
-| `POST` | `/probe` | Active TLS 1.3 ClientHello hybrid PQC probe |
+| `POST` | `/probe` | Active TLS 1.3 / STARTTLS (`smtp`/`imap`/`pop3`/`postgres`/`ldap`) / bounded IPv4 CIDR (`/24`–`/32`) hybrid PQC probe |
 | `POST` | `/probe/ssh` | Active SSH 2.0 KEX algorithm negotiation probe |
 | `POST` | `/downgrade` | Live TCP/TLS 1.3 post-quantum downgrade resistance probe (SSRF-validated) |
 | `POST` | `/pqc-latency` | Live empirical TLS 1.3 PQC handshake latency profiler across classical + ML-KEM-768/1024 suites |
@@ -257,6 +257,7 @@ In addition to the examples above, `pqcanary serve` exposes **47 routes** (42 co
 | `POST` | `/runtime/ingest` | Ingest live C `LD_PRELOAD`, JVM JFR, Windows CNG, or eBPF JSONL runtime telemetry (+ optional CBOM) |
 | `POST` | `/dataflow` | 8-language cross-file interprocedural CHA/template/macro cryptographic dataflow analysis |
 | `POST` | `/ir/scan` | Compiler-IR (LLVM `.ll` SSA) & compiled JVM (`.class`/`.jar`/`.war`) bytecode analysis |
+| `POST` | `/keystore/scan` | Unpack and audit JKS/JCEKS, PKCS#12/PFX, PKCS#7/CMS, OpenSSH keys, and K8s TLS Secret YAML |
 | `POST` | `/mtc/verify` | Verify IETF PLANTS Merkle Tree Certificate inclusion or consistency proofs |
 | `POST` | `/acme/probe-live` | Live SSRF-validated HTTPS ACME RFC 8555 & RFC 9773 ARI directory probe |
 | `GET` | `/mesh/summary` | PQMesh tenant-scoped aggregated fleet status and recent events |
@@ -267,6 +268,7 @@ In addition to the examples above, `pqcanary serve` exposes **47 routes** (42 co
 | `POST` | `/mesh/event` | Publish a `MeshEvent` to the head node bus |
 | `POST` | `/mesh/sync` | Synchronize findings into the deduplicated mesh state |
 | `POST` | `/cloud-kms/audit` | Audit IaC/KMS manifests for classical key policies |
+| `POST` | `/cloud-kms/vault-live` | SSRF-validated live HashiCorp Vault Transit Engine key audit (admin-only; reads `X-Vault-Token` header) |
 | `POST` | `/classify` | Classify cryptographic algorithm quantum readiness |
 | `POST` | `/cognitive` | Halstead and cyclomatic complexity analysis |
 | `GET` | `/sandbox` | WASM linear memory safety sandbox verification |

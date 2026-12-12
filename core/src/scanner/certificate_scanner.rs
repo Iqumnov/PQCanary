@@ -747,7 +747,7 @@ impl CertificateScanner {
         None
     }
 
-    fn cert_to_findings(file_path: &str, cert_idx: usize, cert: &ParsedCertificate) -> Vec<ComprehensiveFinding> {
+    pub fn cert_to_findings(file_path: &str, cert_idx: usize, cert: &ParsedCertificate) -> Vec<ComprehensiveFinding> {
         let mut findings = Vec::new();
 
         // 1. Problematic / Distrusted Certificate Authority check

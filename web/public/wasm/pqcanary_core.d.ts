@@ -212,6 +212,10 @@ export class WasmScanner {
      */
     static scan_dependency_manifest(filename: string, manifest_content: string): string;
     /**
+     * Audit binary enterprise keystores (JKS, JCEKS, PKCS#12/PFX, PKCS#7) hex-encoded directly in WebAssembly
+     */
+    static scan_keystore_hex(path: string, keystore_hex: string): string;
+    /**
      * Scan an in-memory source code string directly in the browser using the 199-rule pattern engine.
      * Honors inline suppressions (// pqcanary:ignore) and calculates cryptographic fingerprints.
      */
@@ -313,6 +317,7 @@ export interface InitOutput {
     readonly wasmscanner_scan_binary_buffer: (a: number, b: number, c: number, d: number) => [number, number];
     readonly wasmscanner_scan_certificate_pem: (a: number, b: number, c: number, d: number) => [number, number];
     readonly wasmscanner_scan_dependency_manifest: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly wasmscanner_scan_keystore_hex: (a: number, b: number, c: number, d: number) => [number, number];
     readonly wasmscanner_scan_source: (a: number, b: number, c: number, d: number) => [number, number];
     readonly wasmscanner_simulate_quantum: (a: number, b: number, c: number, d: number) => [number, number];
     readonly wasmscanner_simulate_quantum_downgrade: (a: number, b: number, c: number) => [number, number];

@@ -184,10 +184,10 @@ pqcanary serve [--host <HOST>] [-p <PORT>]
 ---
 
 ### 2.13. `probe` (alias `probe-tls`)
-Probes a live remote network endpoint over TLS 1.3 for post-quantum hybrid key exchange (ML-KEM / Kyber).
+Probes a live remote network endpoint, plaintext STARTTLS service (`smtp`, `imap`, `pop3`, `postgres`, `ldap`), or bounded IPv4 CIDR subnet (`/24`–`/32`) over TLS 1.3 for post-quantum hybrid key exchange (ML-KEM / Kyber).
 
 ```bash
-pqcanary probe <TARGET> [-f <FORMAT>]
+pqcanary probe <TARGET> [-p <PORT>] [--starttls <smtp|imap|pop3|postgres|ldap>] [--concurrency <1..32>] [-f <FORMAT>]
 ```
 
 ---
@@ -266,10 +266,10 @@ pqcanary mesh broadcast --title <TITLE> --details <DETAILS> [--severity <SEVERIT
 ---
 
 ### 2.22. `cloud-kms` (alias `kms`)
-Audits Cloud KMS configurations (AWS, Azure, GCP) and Terraform scripts.
+Audits Cloud KMS configurations (AWS, Azure, GCP, HashiCorp Vault) from files, Terraform HCL, stdin, live HashiCorp Vault Transit HTTP (`--live-vault`, reading `VAULT_TOKEN` from environment), or authenticated official cloud CLIs (`--live-aws`, `--live-gcp`, `--live-azure`).
 
 ```bash
-pqcanary cloud-kms [PATH] [-f <FORMAT>]
+pqcanary cloud-kms [PATH] [--live-vault <URL>] [--vault-mount <transit>] [--live-aws] [--live-gcp] [--live-azure] [--region <R>] [--vault-name <NAME>] [--location <LOC>] [--project <PROJ>] [-f <FORMAT>]
 ```
 
 ---
@@ -775,6 +775,15 @@ Analyzes compiler-resolved LLVM IR (`.ll` emitted by `clang -S -emit-llvm -g` or
 
 ```bash
 pqcanary ir-scan <PATH> [-f <text|json|sarif>]
+```
+
+---
+
+### 2.59. `keystore-scan` (alias `keystore`)
+Unpacks and audits enterprise keystore and credential containers in pure Rust: Java KeyStores (`.jks`/`.jceks`), PKCS#12/PFX (`.p12`/`.pfx`), PKCS#7/CMS (`.p7b`/`.p7c`/`.spc`), OpenSSH public/private keys (`*.pub`, `authorized_keys`, `id_*`), and Kubernetes TLS Secrets (`type: kubernetes.io/tls` YAML).
+
+```bash
+pqcanary keystore-scan <PATH> [-f <text|json|sarif>]
 ```
 
 ---

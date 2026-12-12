@@ -129,13 +129,18 @@ impl RuntimeTelemetryEngine {
         if low.contains("x25519mlkem")
             || low.contains("secp256r1mlkem")
             || low.contains("secp384r1mlkem")
+            || low.contains("curvesm2mlkem")
             || low.contains("x448mlkem")
             || low.contains("x25519kyber")
+            || low.contains("secp256r1kyber")
             || low.contains("p256_mlkem")
             || low.contains("p384_mlkem")
             || low.contains("0x11ec")
             || low.contains("0x11eb")
             || low.contains("0x11ed")
+            || low.contains("0x11ee")
+            || low.contains("0x6399")
+            || low.contains("0x639a")
         {
             return (
                 RuntimeClassification::HybridPqc,

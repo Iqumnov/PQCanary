@@ -7433,6 +7433,7 @@ def main():
             expiration_str: "2020-01-01T00:00:00Z".to_string(),
         }],
         certificate_trust_verified: Some(false),
+        starttls_protocol: None,
     };
     let exp_findings = NetworkTlsProbe::to_findings(&expired_probe);
     assert!(
@@ -7742,6 +7743,337 @@ public class LegacyCryptoApp {
     assert_eq!(rt_rep.broken_classical_count, 0, "Startup JCA inventory MD5 must NEVER trigger active BrokenClassical FP");
     assert_eq!(rt_rep.safe_pqc_count, 1);
     assert!((rt_rep.pqc_readiness_pct - 100.0).abs() < 0.01);
+}
+
+#[test]
+fn test_pass21_keystore_starttls_cidr_and_vault_regressions() {
+    use crate::scanner::keystore_scanner::KeystoreScanner;
+    use crate::scanner::cloud_kms::{CloudKmsAuditor, CloudProvider};
+    use crate::scanner::network_tls::{NetworkTlsProbe, StartTlsProtocol};
+    use crate::scanner::runtime_telemetry::{RuntimeTelemetryEngine, RuntimeClassification};
+
+    // Helper: minimal DER TLV builder to synthesize a valid RFC 5280 RSA-2048 X.509 certificate
+    fn der_tlv(tag: u8, value: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        let len = value.len();
+        if len < 0x80 {
+            out.push(len as u8);
+        } else if len <= 0xFF {
+            out.push(0x81);
+            out.push(len as u8);
+        } else {
+            out.push(0x82);
+            out.push(((len >> 8) & 0xFF) as u8);
+            out.push((len & 0xFF) as u8);
+        }
+        out.extend_from_slice(value);
+        out
+    }
+    // Build a valid X.509 DER certificate with RSA-2048 SPKI + sha256WithRSAEncryption
+    let rsa_oid = der_tlv(0x06, &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01]);
+    let sha256_rsa_oid = der_tlv(0x06, &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0B]);
+    let null_val = vec![0x05, 0x00];
+    let mut sig_alg_body = sha256_rsa_oid.clone();
+    sig_alg_body.extend_from_slice(&null_val);
+    let sig_alg = der_tlv(0x30, &sig_alg_body);
+
+    let cn_oid = der_tlv(0x06, &[0x55, 0x04, 0x03]);
+    let cn_val = der_tlv(0x0C, b"edge.example.com");
+    let mut atv = cn_oid;
+    atv.extend_from_slice(&cn_val);
+    let rdn = der_tlv(0x31, &der_tlv(0x30, &atv));
+    let name_seq = der_tlv(0x30, &rdn);
+
+    let mut val_body = der_tlv(0x17, b"260101000000Z");
+    val_body.extend_from_slice(&der_tlv(0x17, b"350101000000Z"));
+    let validity = der_tlv(0x30, &val_body);
+
+    // 2048-bit RSA modulus (256 bytes, MSB = 0x80 => leading 0x00 in ASN.1 INTEGER)
+    let mut mod_bytes = vec![0x00, 0x80];
+    mod_bytes.resize(257, 0x55);
+    let mut rsa_pk_seq_body = der_tlv(0x02, &mod_bytes);
+    rsa_pk_seq_body.extend_from_slice(&der_tlv(0x02, &[0x01, 0x00, 0x01]));
+    let rsa_pk_seq = der_tlv(0x30, &rsa_pk_seq_body);
+    let mut bitstr_body = vec![0x00];
+    bitstr_body.extend_from_slice(&rsa_pk_seq);
+    let mut spki_alg_body = rsa_oid;
+    spki_alg_body.extend_from_slice(&null_val);
+    let mut spki_body = der_tlv(0x30, &spki_alg_body);
+    spki_body.extend_from_slice(&der_tlv(0x03, &bitstr_body));
+    let spki = der_tlv(0x30, &spki_body);
+
+    let mut tbs_body = Vec::new();
+    tbs_body.extend_from_slice(&der_tlv(0xA0, &der_tlv(0x02, &[0x02]))); // v3
+    tbs_body.extend_from_slice(&der_tlv(0x02, &[0x01])); // serial
+    tbs_body.extend_from_slice(&sig_alg);
+    tbs_body.extend_from_slice(&name_seq);
+    tbs_body.extend_from_slice(&validity);
+    tbs_body.extend_from_slice(&name_seq);
+    tbs_body.extend_from_slice(&spki);
+    let tbs = der_tlv(0x30, &tbs_body);
+
+    let mut cert_body = tbs;
+    cert_body.extend_from_slice(&sig_alg);
+    cert_body.extend_from_slice(&der_tlv(0x03, &[0x00, 0xDE, 0xAD, 0xBE, 0xEF]));
+    let sample_cert_der = der_tlv(0x30, &cert_body);
+
+    // 1. Java KeyStore (JKS 0xFEEDFEED) binary container unpacking
+    let mut jks = Vec::new();
+    jks.extend_from_slice(&0xFEED_FEEDu32.to_be_bytes());
+    jks.extend_from_slice(&2u32.to_be_bytes()); // v2
+    jks.extend_from_slice(&1u32.to_be_bytes()); // 1 entry
+    jks.extend_from_slice(&2u32.to_be_bytes()); // TrustedCertEntry
+    let alias = b"corp-tls-root";
+    jks.extend_from_slice(&(alias.len() as u16).to_be_bytes());
+    jks.extend_from_slice(alias);
+    jks.extend_from_slice(&1_700_000_000_000u64.to_be_bytes());
+    let ctype = b"X.509";
+    jks.extend_from_slice(&(ctype.len() as u16).to_be_bytes());
+    jks.extend_from_slice(ctype);
+    jks.extend_from_slice(&(sample_cert_der.len() as u32).to_be_bytes());
+    jks.extend_from_slice(&sample_cert_der);
+    let jks_rep = KeystoreScanner::scan_binary_keystore("truststore.jks", &jks);
+    assert_eq!(jks_rep.container_format, "Java JKS KeyStore");
+    assert_eq!(jks_rep.entries_inspected, 1);
+    assert!(jks_rep.findings.iter().any(|f| f.rule_id.as_deref() == Some("PQC-KEYSTORE-JKS-LEGACY")));
+    assert!(jks_rep.entries[0].algorithm.contains("RSA") && jks_rep.entries[0].key_size_bits == 2048);
+
+    // 1b. Live OpenJDK `keytool` JKS interoperability test (when keytool is installed)
+    if let Ok(kt_ver) = std::process::Command::new("keytool").arg("-help").output() {
+        if kt_ver.status.success() {
+            let tmp_jks = std::env::temp_dir().join(format!("pqcanary_pass21_{}.jks", std::process::id()));
+            let _ = std::fs::remove_file(&tmp_jks);
+            let gen = std::process::Command::new("keytool")
+                .args([
+                    "-genkeypair", "-noprompt",
+                    "-alias", "edge-rsa",
+                    "-keyalg", "RSA", "-keysize", "2048",
+                    "-dname", "CN=edge.pqcanary.local",
+                    "-storetype", "JKS",
+                    "-keystore", &tmp_jks.to_string_lossy(),
+                    "-storepass", "changeit123",
+                    "-keypass", "changeit123",
+                ])
+                .output();
+            if let Ok(out) = gen {
+                if out.status.success() {
+                    let real_jks = std::fs::read(&tmp_jks).expect("read real JKS");
+                    let _ = std::fs::remove_file(&tmp_jks);
+                    let real_rep = KeystoreScanner::scan_binary_keystore("real_keytool.jks", &real_jks);
+                    assert_eq!(real_rep.entries_inspected, 1, "Must unpack real OpenJDK keytool JKS PrivateKeyEntry");
+                    assert_eq!(real_rep.entries[0].alias_or_label, "edge-rsa[chain:0]");
+                    assert_eq!(real_rep.entries[0].key_size_bits, 2048);
+                }
+            }
+        }
+    }
+
+    // 2. PKCS#12 weak PBES1/RC2-40 OID + embedded certBag extraction
+    let mut p12_bytes = Vec::new();
+    p12_bytes.extend_from_slice(&[0x30, 0x82, 0x02, 0x00, 0x02, 0x01, 0x03]); // PFX version 3
+    p12_bytes.extend_from_slice(&[0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x01]); // pkcs7-data
+    p12_bytes.extend_from_slice(&[0x06, 0x0A, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x0C, 0x01, 0x06]); // pbeWithSHA1And40BitRC2-CBC
+    p12_bytes.extend_from_slice(&[0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x16, 0x01]); // x509Certificate certBag OID
+    p12_bytes.extend_from_slice(&der_tlv(0x04, &sample_cert_der));
+    let p12_rep = KeystoreScanner::scan_binary_keystore("legacy.p12", &p12_bytes);
+    assert!(p12_rep.findings.iter().any(|f| f.rule_id.as_deref() == Some("PQC-KEYSTORE-PKCS12-WEAK-PBE")));
+    assert_eq!(p12_rep.entries_inspected, 1, "Must extract embedded unencrypted X.509 certBag");
+
+    // 3. PKCS#7 / CMS RFC 5652 ContentInfo -> [0] SignedData -> [0] certificates extraction
+    let mut sd_body = Vec::new();
+    sd_body.extend_from_slice(&der_tlv(0x02, &[0x01])); // version = 1
+    sd_body.extend_from_slice(&der_tlv(0x31, &[]));     // digestAlgorithms = SET {}
+    sd_body.extend_from_slice(&der_tlv(0x30, &[0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x01])); // encapContentInfo (data)
+    sd_body.extend_from_slice(&der_tlv(0xA0, &sample_cert_der)); // [0] IMPLICIT certificates
+    let sd_seq = der_tlv(0x30, &sd_body);
+    let mut p7_body = vec![0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x02]; // signedData OID
+    p7_body.extend_from_slice(&der_tlv(0xA0, &sd_seq));
+    let p7_der = der_tlv(0x30, &p7_body);
+    let p7_rep = KeystoreScanner::scan_binary_keystore("bundle.p7b", &p7_der);
+    assert_eq!(p7_rep.entries_inspected, 1, "Must extract X.509 cert from PKCS#7 SignedData");
+
+    // 4. OpenSSH ssh-rsa 1024-bit wire bit-size + ssh-dss + unencrypted openssh-key-v1 private key
+    fn b64_encode(bytes: &[u8]) -> String {
+        const ALPHA: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let b0 = chunk[0] as u32;
+            let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+            let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+            let triple = (b0 << 16) | (b1 << 8) | b2;
+            out.push(ALPHA[((triple >> 18) & 0x3F) as usize] as char);
+            out.push(ALPHA[((triple >> 12) & 0x3F) as usize] as char);
+            out.push(if chunk.len() > 1 { ALPHA[((triple >> 6) & 0x3F) as usize] as char } else { '=' });
+            out.push(if chunk.len() > 2 { ALPHA[(triple & 0x3F) as usize] as char } else { '=' });
+        }
+        out
+    }
+    let mut ssh_rsa_wire = Vec::new();
+    let kt = b"ssh-rsa";
+    ssh_rsa_wire.extend_from_slice(&(kt.len() as u32).to_be_bytes());
+    ssh_rsa_wire.extend_from_slice(kt);
+    ssh_rsa_wire.extend_from_slice(&3u32.to_be_bytes());
+    ssh_rsa_wire.extend_from_slice(&[0x01, 0x00, 0x01]);
+    let mut n1024 = vec![0x00, 0x80];
+    n1024.resize(129, 0x33); // 1024-bit modulus
+    ssh_rsa_wire.extend_from_slice(&(n1024.len() as u32).to_be_bytes());
+    ssh_rsa_wire.extend_from_slice(&n1024);
+    let auth_keys = format!(
+        "ssh-rsa {} legacy-1024@corp\nssh-dss AAAAB3NzaC1kc3MAAACBAJ broken-dsa@corp\n",
+        b64_encode(&ssh_rsa_wire)
+    );
+    let ssh_rep = KeystoreScanner::scan_text_keystore(std::path::Path::new("authorized_keys"), &auth_keys);
+    assert_eq!(ssh_rep.entries_inspected, 2);
+    assert_eq!(ssh_rep.entries[0].key_size_bits, 1024);
+    assert!(ssh_rep.findings.iter().any(|f| f.severity == "CRITICAL" && f.rule_id.as_deref() == Some("PQC-SSH-KEY-BROKEN-DSA")));
+    assert!(ssh_rep.findings.iter().any(|f| f.severity == "CRITICAL" && f.rule_id.as_deref() == Some("PQC-SSH-KEY-WEAK-RSA") && f.description.contains("1024-bit")));
+
+    let mut ossh_priv = Vec::new();
+    ossh_priv.extend_from_slice(b"openssh-key-v1\0");
+    for s in [b"none".as_slice(), b"none".as_slice(), b"".as_slice()] {
+        ossh_priv.extend_from_slice(&(s.len() as u32).to_be_bytes());
+        ossh_priv.extend_from_slice(s);
+    }
+    ossh_priv.extend_from_slice(&1u32.to_be_bytes()); // num_keys
+    ossh_priv.extend_from_slice(&(ssh_rsa_wire.len() as u32).to_be_bytes());
+    ossh_priv.extend_from_slice(&ssh_rsa_wire);
+    let priv_pem = format!(
+        "-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----\n",
+        b64_encode(&ossh_priv)
+    );
+    let priv_rep = KeystoreScanner::scan_text_keystore(std::path::Path::new("id_rsa"), &priv_pem);
+    assert!(priv_rep.findings.iter().any(|f| f.rule_id.as_deref() == Some("PQC-SSH-UNENCRYPTED-KEY")));
+
+    // 5. Kubernetes TLS Secret YAML Base64 cert decoding
+    let cert_pem = format!(
+        "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+        b64_encode(&sample_cert_der)
+    );
+    let k8s_yaml = format!(
+        "apiVersion: v1\nkind: Secret\nmetadata:\n  name: edge-tls\ntype: kubernetes.io/tls\ndata:\n  tls.crt: {}\n",
+        b64_encode(cert_pem.as_bytes())
+    );
+    let k8s_rep = KeystoreScanner::scan_text_keystore(std::path::Path::new("tls-secret.yaml"), &k8s_yaml);
+    assert_eq!(k8s_rep.entries_inspected, 1, "Must unpack K8s TLS Secret Base64 PEM certificate");
+
+    // 6. Bounded IPv4 CIDR expansion (/32, /31, /30, /24 valid; /23 and /16 rejected)
+    assert_eq!(NetworkTlsProbe::expand_ipv4_cidr("203.0.113.5/32").unwrap().len(), 1);
+    assert_eq!(NetworkTlsProbe::expand_ipv4_cidr("203.0.113.4/31").unwrap().len(), 2);
+    assert_eq!(NetworkTlsProbe::expand_ipv4_cidr("203.0.113.0/30").unwrap().len(), 2);
+    assert_eq!(NetworkTlsProbe::expand_ipv4_cidr("203.0.113.0/24").unwrap().len(), 254);
+    assert!(NetworkTlsProbe::expand_ipv4_cidr("203.0.113.0/23").is_err());
+    assert!(NetworkTlsProbe::expand_ipv4_cidr("10.0.0.0/8").is_err());
+
+    // 7. Live loopback STARTTLS protocol framing tests (SMTP, PostgreSQL, LDAP)
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::{TcpListener, TcpStream};
+
+        // 7a. SMTP STARTTLS + TLS 1.3 X25519MLKEM768 ServerHello
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            s.write_all(b"220 mail.pqcanary.local ESMTP\r\n").await.unwrap();
+            let mut buf = [0u8; 256];
+            let _ = s.read(&mut buf).await.unwrap();
+            s.write_all(b"250-mail.pqcanary.local\r\n250 STARTTLS\r\n").await.unwrap();
+            let _ = s.read(&mut buf).await.unwrap();
+            s.write_all(b"220 Ready to start TLS\r\n").await.unwrap();
+            let mut ch = [0u8; 4096];
+            let n = s.read(&mut ch).await.unwrap();
+            assert_eq!(ch[0], 0x16, "Client must immediately send TLS ClientHello after STARTTLS");
+            assert!(n > 40);
+            // Send minimal TLS 1.3 ServerHello with SupportedVersions=0x0304 + KeyShare=0x11EC
+            let mut sh_body = vec![0x03, 0x03]; // legacy_version
+            sh_body.extend_from_slice(&[0x11; 32]); // random
+            sh_body.push(0x00); // session_id len
+            sh_body.extend_from_slice(&[0x13, 0x02]); // TLS_AES_256_GCM_SHA384
+            sh_body.push(0x00); // compression
+            let exts: Vec<u8> = vec![
+                0x00, 0x2B, 0x00, 0x02, 0x03, 0x04, // supported_versions = TLS 1.3
+                0x00, 0x33, 0x00, 0x08, 0x11, 0xEC, 0x00, 0x04, 0xAA, 0xBB, 0xCC, 0xDD, // key_share = 0x11EC
+            ];
+            sh_body.extend_from_slice(&(exts.len() as u16).to_be_bytes());
+            sh_body.extend_from_slice(&exts);
+            let mut hs = vec![0x02, 0x00, ((sh_body.len() >> 8) & 0xFF) as u8, (sh_body.len() & 0xFF) as u8];
+            hs.extend_from_slice(&sh_body);
+            let mut rec = vec![0x16, 0x03, 0x03, ((hs.len() >> 8) & 0xFF) as u8, (hs.len() & 0xFF) as u8];
+            rec.extend_from_slice(&hs);
+            s.write_all(&rec).await.unwrap();
+        });
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        NetworkTlsProbe::negotiate_starttls(&mut client, StartTlsProtocol::Smtp, "mail.pqcanary.local")
+            .await
+            .expect("SMTP STARTTLS negotiation must succeed");
+        let ch = NetworkTlsProbe::build_pqc_client_hello("mail.pqcanary.local");
+        client.write_all(&ch).await.unwrap();
+        let mut resp = vec![0u8; 1024];
+        let n = client.read(&mut resp).await.unwrap();
+        let parsed = NetworkTlsProbe::parse_server_hello(&resp[..n], "mail.pqcanary.local", addr.port(), 1)
+            .expect("ServerHello after SMTP STARTTLS must parse");
+        assert!(parsed.is_post_quantum_safe);
+        assert!(parsed.selected_group.contains("X25519MLKEM768"));
+        server.await.unwrap();
+
+        // 7b. PostgreSQL SSLRequest ('S')
+        let pg_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let pg_addr = pg_listener.local_addr().unwrap();
+        let pg_srv = tokio::spawn(async move {
+            let (mut s, _) = pg_listener.accept().await.unwrap();
+            let mut req = [0u8; 8];
+            s.read_exact(&mut req).await.unwrap();
+            assert_eq!(req, [0x00, 0x00, 0x00, 0x08, 0x04, 0xD2, 0x16, 0x2F]);
+            s.write_all(b"S").await.unwrap();
+        });
+        let mut pg_cli = TcpStream::connect(pg_addr).await.unwrap();
+        NetworkTlsProbe::negotiate_starttls(&mut pg_cli, StartTlsProtocol::Postgres, "db.local")
+            .await
+            .expect("PostgreSQL SSLRequest must succeed");
+        pg_srv.await.unwrap();
+
+        // 7c. LDAP StartTLS BER ExtendedRequest (OID 1.3.6.1.4.1.1466.20037)
+        let ldap_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ldap_addr = ldap_listener.local_addr().unwrap();
+        let ldap_srv = tokio::spawn(async move {
+            let (mut s, _) = ldap_listener.accept().await.unwrap();
+            let mut req = [0u8; 64];
+            let n = s.read(&mut req).await.unwrap();
+            assert!(String::from_utf8_lossy(&req[..n]).contains("1.3.6.1.4.1.1466.20037"));
+            // LDAPMessage SEQUENCE { messageID=1, ExtendedResponse(0x78) { resultCode=0, matchedDN="", diagnosticMessage="" } }
+            s.write_all(&[0x30, 0x0C, 0x02, 0x01, 0x01, 0x78, 0x07, 0x0A, 0x01, 0x00, 0x04, 0x00, 0x04, 0x00])
+                .await
+                .unwrap();
+        });
+        let mut ldap_cli = TcpStream::connect(ldap_addr).await.unwrap();
+        NetworkTlsProbe::negotiate_starttls(&mut ldap_cli, StartTlsProtocol::Ldap, "ldap.local")
+            .await
+            .expect("LDAP StartTLS ExtendedRequest must succeed");
+        ldap_srv.await.unwrap();
+
+        // 8. Live Vault Transit classifier + SSRF guard check
+        let vault_ssrf = CloudKmsAuditor::audit_live_vault("http://169.254.169.254:8200", "tok", "transit").await;
+        assert!(vault_ssrf.is_err(), "Live Vault connector must enforce SSRF defense against IMDS");
+    });
+
+    let v_rsa = CloudKmsAuditor::audit_vault_transit_key("transit", "jwt-key", "rsa-2048");
+    assert_eq!(v_rsa.provider, CloudProvider::HashiCorpVault);
+    assert_eq!(v_rsa.quantum_risk, "VULNERABLE");
+    let v_aes = CloudKmsAuditor::audit_vault_transit_key("transit", "db-dek", "aes256-gcm96");
+    assert_eq!(v_aes.quantum_risk, "SAFE");
+    assert!(v_aes.cnsa_2_compliant);
+
+    // 9. eBPF Collector JSONL compatibility with RuntimeTelemetryEngine
+    let ebpf_jsonl = concat!(
+        r#"{"ts_unix_ms":1700000000100,"pid":0,"comm":"kernel-tc","agent":"ebpf-tls","api":"TLS.ServerHello","algorithm":"X25519MLKEM768","provider":"1.1.1.1:443->192.0.2.10:51432","mode":"observe","enforced_override":null}"#, "\n",
+        r#"{"ts_unix_ms":1700000000200,"pid":0,"comm":"kernel-tc","agent":"ebpf-tls","api":"TLS.ClientHello","algorithm":"X25519","provider":"[2001:db8::1]:52001->[2001:db8::2]:443","mode":"observe","enforced_override":null}"#, "\n"
+    );
+    let ebpf_rep = RuntimeTelemetryEngine::ingest_jsonl(ebpf_jsonl);
+    assert_eq!(ebpf_rep.malformed_lines_skipped, 0);
+    assert_eq!(ebpf_rep.hybrid_pqc_count, 1);
+    assert_eq!(ebpf_rep.classical_quantum_vulnerable_count, 1);
+    assert!(ebpf_rep.usages.iter().any(|u| u.algorithm == "X25519MLKEM768" && u.classification == RuntimeClassification::HybridPqc));
 }
 
 

@@ -127,7 +127,7 @@ jobs:
           make -C agents/jvm-agent
           make -C agents/ebpf-tls
           tar -czvf "linux-dist/pqcanary-${RELEASE_TAG}-agents-linux-x86_64.tar.gz" \
-            -C agents native-preload/libpqcanary_preload.so jvm-agent/pqcanary-agent.jar ebpf-tls/pqcanary_ebpf_tls.o README.md
+            -C agents native-preload/libpqcanary_preload.so jvm-agent/pqcanary-agent.jar ebpf-tls/pqcanary_ebpf_tls.o ebpf-tls/pqcanary-ebpf-collector README.md
 
       - name: Build Web UI
         working-directory: ./web
@@ -402,13 +402,7 @@ jobs:
             TARBALL="pqcanary-${REL_TAG}-${ARCH_TUPLE}.tar.gz"
             if [ -f "$TARBALL" ]; then
               HASH=$(sha256sum "$TARBALL" | awk '{print $1}')
-              python3 -c "
-import pathlib, re
-p = pathlib.Path('pqcanary.rb')
-txt = p.read_text()
-pattern = r'(url \"[^\"]*${TARBALL}\"\s*\n(?:\s*#.*\n)*\s*sha256 )(?::no_check|\"[^\"]*\")'
-p.write_text(re.sub(pattern, r'\g<1>\"${HASH}\"', txt))
-"
+              TARBALL="$TARBALL" HASH="$HASH" python3 -c 'import os, pathlib, re; p = pathlib.Path("pqcanary.rb"); tb = re.escape(os.environ["TARBALL"]); h = os.environ["HASH"]; pat = "(url \"[^\"]*" + tb + "\"\\s*\\n(?:\\s*#.*\\n)*\\s*sha256 )(?::no_check|\"[^\"]*\")"; p.write_text(re.sub(pat, "\\g<1>\"" + h + "\"", p.read_text()))'
             fi
           done
           echo "=== Generating Verified Arch Linux PKGBUILD ==="

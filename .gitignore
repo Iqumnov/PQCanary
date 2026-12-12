@@ -20,6 +20,7 @@ web/src-tauri/gen/apple/
 *.jar
 *.class
 agents/**/*.o
+agents/ebpf-tls/pqcanary-ebpf-collector
 *.msi
 *.apk
 *.aab
