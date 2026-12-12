@@ -56,7 +56,9 @@ jobs:
           mkdir -p windows-dist windows-installers
           cp target/release/pqcanary.exe windows-dist/
           cp target/release/pqcanary-mcp.exe windows-dist/
-          gcc -shared -O2 -Wall -Wextra -Werror agents/windows-agent/pqcanary_win_agent.c -o windows-dist/pqcanary_win_agent.dll
+          WIN_GCC="gcc"
+          if [ -x /c/msys64/mingw64/bin/gcc ]; then WIN_GCC="/c/msys64/mingw64/bin/gcc"; fi
+          "$WIN_GCC" -shared -O2 -D_WIN32_WINNT=0x0601 -Wall -Wextra -Werror agents/windows-agent/pqcanary_win_agent.c -o windows-dist/pqcanary_win_agent.dll
           7z a windows-dist/pqcanary-windows-x86_64.zip ./target/release/pqcanary.exe ./target/release/pqcanary-mcp.exe windows-dist/pqcanary_win_agent.dll
           find target/ -type f \( -name "*.msi" -o -name "*setup*.exe" -o -name "*Setup*.exe" \) -exec cp {} windows-installers/ \; 2>/dev/null || true
           find web/ -type f \( -name "*.msi" -o -name "*setup*.exe" -o -name "*Setup*.exe" \) -exec cp {} windows-installers/ \; 2>/dev/null || true
@@ -84,7 +86,7 @@ jobs:
       - name: Install System Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential clang openjdk-21-jdk-headless curl wget file libssl-dev libudev-dev libayatana-appindicator3-dev librsvg2-dev z3 libz3-dev musl-tools
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential clang linux-libc-dev openjdk-21-jdk-headless curl wget file libssl-dev libudev-dev libayatana-appindicator3-dev librsvg2-dev z3 libz3-dev musl-tools
 
       - name: Setup Rust Toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -395,7 +397,7 @@ jobs:
           REL_VER="${REL_TAG#v}"
           cp ../packaging/homebrew/pqcanary.rb ./pqcanary.rb
           sed -i "s/version \"[^\"]*\"/version \"${REL_VER}\"/g" ./pqcanary.rb
-          sed -i "s/v0\.1\.1/${REL_TAG}/g" ./pqcanary.rb
+          sed -i -E "s/v[0-9]+\.[0-9]+\.[0-9]+/${REL_TAG}/g" ./pqcanary.rb
           for ARCH_TUPLE in "aarch64-apple-darwin" "x86_64-apple-darwin" "aarch64-unknown-linux-musl" "x86_64-unknown-linux-musl"; do
             TARBALL="pqcanary-${REL_TAG}-${ARCH_TUPLE}.tar.gz"
             if [ -f "$TARBALL" ]; then

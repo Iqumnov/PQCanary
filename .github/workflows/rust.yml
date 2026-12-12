@@ -106,5 +106,6 @@ jobs:
         PQCANARY_TRACE_FILE=/tmp/ci_trace.jsonl LD_PRELOAD="$(pwd)/agents/native-preload/libpqcanary_preload.so" openssl dgst -md5 /dev/null
         java -javaagent:"$(pwd)/agents/jvm-agent/pqcanary-agent.jar=/tmp/ci_trace.jsonl" -version
         grep -q '"agent":"native-preload"' /tmp/ci_trace.jsonl
-        grep -q '"algorithm":"md5"' /tmp/ci_trace.jsonl
+        grep -qi '"algorithm":"md5"' /tmp/ci_trace.jsonl
         grep -q '"agent":"jvm-agent"' /tmp/ci_trace.jsonl
+        grep -q '"mode":"inventory"' /tmp/ci_trace.jsonl

@@ -28,8 +28,8 @@
  *   0x023A = Kyber768Draft
  *   0x0200 = MLKEM512, 0x0201 = MLKEM768, 0x0202 = MLKEM1024
  *
- * Build (requires clang + Linux 5.8+ UAPI headers):
- *   clang -O2 -g -target bpf -Wall -Wextra -Werror -c pqcanary_ebpf_tls.c -o pqcanary_ebpf_tls.o
+ * Build (requires clang + Linux 5.8+ UAPI headers; use `make -C agents/ebpf-tls` on multiarch Debian/Ubuntu):
+ *   clang -O2 -g -target bpf -Wall -Wextra -Werror -idirafter /usr/include/$(uname -m)-linux-gnu -c pqcanary_ebpf_tls.c -o pqcanary_ebpf_tls.o
  * Attach (both egress & ingress to observe ClientHello + ServerHello/HRR on one host):
  *   tc qdisc add dev eth0 clsact
  *   tc filter add dev eth0 egress bpf da obj pqcanary_ebpf_tls.o sec classifier

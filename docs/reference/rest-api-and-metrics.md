@@ -228,7 +228,7 @@ Liveness check for Kubernetes probes and metadata. Exempt from Bearer authentica
 
 ### 2.11. Complete Endpoint Inventory
 
-In addition to the examples above, `pqcanary serve` exposes **46 routes** (41 core empirical routes always active, plus 5 optional `experimental-models` routes omitted when compiled with `--no-default-features`):
+In addition to the examples above, `pqcanary serve` exposes **47 routes** (42 core empirical routes always active, plus 5 optional `experimental-models` routes omitted when compiled with `--no-default-features`):
 
 | Method | Path | Purpose |
 | :--- | :--- | :--- |
