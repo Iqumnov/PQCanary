@@ -755,10 +755,14 @@ impl NetworkTlsProbe {
     /// Converts a TLS probe result into standard PQCanary findings for reporting.
     pub fn to_findings(probe: &TlsProbeResult) -> Vec<ComprehensiveFinding> {
         let mut findings = Vec::new();
+        let scheme = match probe.starttls_protocol.as_deref() {
+            Some(proto) if !proto.is_empty() => format!("{}+starttls", proto),
+            _ => "https".to_string(),
+        };
         let target_str = if probe.host.contains(':') && !probe.host.starts_with('[') {
-            format!("https://[{}]:{}", probe.host, probe.port)
+            format!("{}://[{}]:{}", scheme, probe.host, probe.port)
         } else {
-            format!("https://{}:{}", probe.host, probe.port)
+            format!("{}://{}:{}", scheme, probe.host, probe.port)
         };
 
         let is_hrr_probe = probe.tls_version.contains("HelloRetryRequest");

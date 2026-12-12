@@ -129,8 +129,48 @@ export interface FileEntry {
 }
 
 export const BINARY_EXTENSIONS = [
-  '.exe', '.dll', '.so', '.dylib', '.wasm', '.bin', '.sys', '.elf', '.o', '.a', '.obj', '.pyc', '.class', '.node'
+  '.exe', '.dll', '.so', '.dylib', '.wasm', '.bin', '.sys', '.elf', '.o', '.a', '.obj', '.pyc', '.class', '.jar', '.war', '.node',
+  '.jks', '.jceks', '.p12', '.pfx', '.p7b', '.p7c', '.spc'
 ];
+
+const KEYSTORE_BINARY_EXTENSIONS = ['.jks', '.jceks', '.p12', '.pfx', '.p7b', '.p7c', '.spc'];
+
+function bytesToHex(bytes: Uint8Array): string {
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) {
+    hex += bytes[i].toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+function isKeystoreBinaryFile(name: string): boolean {
+  const lower = name.toLowerCase();
+  return KEYSTORE_BINARY_EXTENSIONS.some((ext) => lower.endsWith(ext));
+}
+
+function isKeystoreTextFile(name: string, content: string): boolean {
+  const base = (name.split(/[\\/]/).pop() || name).toLowerCase();
+  if (
+    base.endsWith('.pub') ||
+    base === 'authorized_keys' ||
+    base === 'authorized_keys2' ||
+    base.startsWith('id_rsa') ||
+    base.startsWith('id_dsa') ||
+    base.startsWith('id_ecdsa') ||
+    base.startsWith('id_ed25519')
+  ) {
+    return true;
+  }
+  if (content.includes('-----BEGIN OPENSSH PRIVATE KEY-----') || content.includes('-----BEGIN PKCS7-----')) {
+    return true;
+  }
+  return (
+    (base.endsWith('.yaml') || base.endsWith('.yml')) &&
+    content.includes('kind:') &&
+    content.includes('Secret') &&
+    (content.includes('kubernetes.io/tls') || content.includes('tls.crt:'))
+  );
+}
 
 export function isBinaryFileName(fileName: string): boolean {
   const lower = fileName.toLowerCase();
@@ -165,6 +205,17 @@ export async function executeNativeScan(targetDir: string): Promise<Comprehensiv
 
 export function isSupportedCodeFile(name: string): boolean {
   const lower = name.toLowerCase();
+  const base = lower.split(/[\\/]/).pop() || lower;
+  if (
+    base === 'authorized_keys' ||
+    base === 'authorized_keys2' ||
+    base.startsWith('id_rsa') ||
+    base.startsWith('id_dsa') ||
+    base.startsWith('id_ecdsa') ||
+    base.startsWith('id_ed25519')
+  ) {
+    return true;
+  }
   return (
     lower.endsWith('.js') || lower.endsWith('.ts') ||
     lower.endsWith('.jsx') || lower.endsWith('.tsx') ||
@@ -176,6 +227,8 @@ export function isSupportedCodeFile(name: string): boolean {
     lower.endsWith('.kt') || lower.endsWith('.sol') ||
     lower.endsWith('.php') || lower.endsWith('.rb') ||
     lower.endsWith('.zig') || lower.endsWith('.sh') ||
+    lower.endsWith('.ll') || lower.endsWith('.tf') ||
+    lower.endsWith('.tfvars') || lower.endsWith('.hcl') ||
     lower.endsWith('.json') || lower.endsWith('.toml') ||
     lower.endsWith('.yml') || lower.endsWith('.yaml') ||
     lower.endsWith('.env') || lower.endsWith('.properties') ||
@@ -372,13 +425,16 @@ export async function scanFileEntries(
     console.warn('Backend REST /scan/files unreachable, falling back to client-side pattern engine:', err);
   }
 
-  // Primary client-side execution: compiled Rust WebAssembly 199-rule engine (with inline suppressions & fingerprints)
+  // Primary client-side execution: compiled Rust WebAssembly engine (199 rules + 8-lang dataflow + LLVM IR + JVM .class + Keystores)
   const wasmScanner = await ensureWasmScannerLoaded();
   if (wasmScanner && typeof wasmScanner.scan_source === 'function') {
     const wasmFindings: ComprehensiveFinding[] = [];
+    const dataflowFiles: { path: string; content: string }[] = [];
+    const encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
     const maxFiles = Math.min(fileEntries.length, 5000);
     for (let i = 0; i < maxFiles; i++) {
       const file = fileEntries[i];
+      const lowerPath = file.path.toLowerCase();
       if (onProgress) {
         const fileName = file.path.split(/[\\/]/).pop() || file.path;
         onProgress({
@@ -390,10 +446,38 @@ export async function scanFileEntries(
         });
       }
       try {
-        const resJson = wasmScanner.scan_source(file.content || '', file.path);
-        const parsed = JSON.parse(resJson);
-        if (Array.isArray(parsed)) {
-          wasmFindings.push(...parsed);
+        if (file.isBinary && file.file) {
+          if (isKeystoreBinaryFile(file.path) && typeof wasmScanner.scan_keystore_hex === 'function' && file.file.size <= 16 * 1024 * 1024) {
+            const buf = new Uint8Array(await file.file.arrayBuffer());
+            const rep = JSON.parse(wasmScanner.scan_keystore_hex(file.path, bytesToHex(buf)));
+            if (Array.isArray(rep?.findings)) wasmFindings.push(...rep.findings);
+          } else if (lowerPath.endsWith('.class') && typeof wasmScanner.analyze_jvm_class_hex === 'function' && file.file.size <= 8 * 1024 * 1024) {
+            const buf = new Uint8Array(await file.file.arrayBuffer());
+            const rep = JSON.parse(wasmScanner.analyze_jvm_class_hex(file.path, bytesToHex(buf)));
+            if (Array.isArray(rep?.findings)) wasmFindings.push(...rep.findings);
+          } else if (typeof wasmScanner.scan_binary_buffer === 'function' && file.file.size <= 16 * 1024 * 1024) {
+            const buf = new Uint8Array(await file.file.arrayBuffer());
+            const rep = JSON.parse(wasmScanner.scan_binary_buffer(file.path, bytesToHex(buf)));
+            if (Array.isArray(rep?.findings)) wasmFindings.push(...rep.findings);
+          }
+        } else {
+          const text = file.content || '';
+          const resJson = wasmScanner.scan_source(text, file.path);
+          const parsed = JSON.parse(resJson);
+          if (Array.isArray(parsed)) {
+            wasmFindings.push(...parsed);
+          }
+          if (lowerPath.endsWith('.ll') && typeof wasmScanner.analyze_llvm_ir === 'function') {
+            const irRep = JSON.parse(wasmScanner.analyze_llvm_ir(file.path, text));
+            if (Array.isArray(irRep?.findings)) wasmFindings.push(...irRep.findings);
+          }
+          if (encoder && typeof wasmScanner.scan_keystore_hex === 'function' && isKeystoreTextFile(file.path, text)) {
+            const ksRep = JSON.parse(wasmScanner.scan_keystore_hex(file.path, bytesToHex(encoder.encode(text))));
+            if (Array.isArray(ksRep?.findings)) wasmFindings.push(...ksRep.findings);
+          }
+          if (dataflowFiles.length < 500 && text.length > 0 && text.length <= 512 * 1024) {
+            dataflowFiles.push({ path: file.path, content: text });
+          }
         }
       } catch {
         // Skip malformed file entry
@@ -402,7 +486,23 @@ export async function scanFileEntries(
         await yieldToMain();
       }
     }
-    return wasmFindings;
+    if (dataflowFiles.length > 0 && typeof wasmScanner.analyze_interprocedural_dataflow === 'function') {
+      try {
+        const dfRep = JSON.parse(wasmScanner.analyze_interprocedural_dataflow(JSON.stringify(dataflowFiles)));
+        if (Array.isArray(dfRep?.findings)) {
+          wasmFindings.push(...dfRep.findings);
+        }
+      } catch {
+        // Non-fatal in-browser dataflow error
+      }
+    }
+    const seen = new Set<string>();
+    return wasmFindings.filter((f) => {
+      const key = `${f.file_path}:${f.line_number}:${f.fingerprint || f.rule_id || f.vulnerability_class}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
   }
 
   // Fallback client-side scan using 199 built-in NIST rules when WASM is unavailable
@@ -1703,15 +1803,26 @@ function normalizeSshProbeResult(raw: any): SshProbeResult {
   };
 }
 
-/** Active live probe of network endpoint over TLS 1.3 for PQC key exchange */
-export async function probeTls(target: string, port?: number): Promise<TlsProbeResult> {
-  const parsed = parseHostPort(target, 443);
+/** Active live probe of network endpoint (TLS 1.3, STARTTLS smtp/imap/pop3/postgres/ldap, or bounded IPv4 CIDR) */
+export async function probeTls(
+  target: string,
+  port?: number,
+  starttls?: string,
+  concurrency?: number
+): Promise<TlsProbeResult> {
+  const isCidr = /^\d{1,3}(?:\.\d{1,3}){3}\/\d{1,2}$/.test(target.trim());
+  const parsed = isCidr ? { host: target.trim(), port: port ?? 443 } : parseHostPort(target, 443);
   const cleanHost = parsed.host;
-  const p = port ?? parsed.port;
+  const p = port ?? (starttls ? undefined : parsed.port);
 
   if (isTauri()) {
     try {
-      return await safeInvoke<TlsProbeResult>('probe_tls', { target: cleanHost, port: p });
+      return await safeInvoke<TlsProbeResult>('probe_tls', {
+        target: cleanHost,
+        port: p,
+        starttls,
+        concurrency,
+      });
     } catch {
       // Fall through to REST / client
     }
@@ -1720,7 +1831,7 @@ export async function probeTls(target: string, port?: number): Promise<TlsProbeR
     const resp = await fetch(`${getApiBase()}/probe`, {
       method: 'POST',
       headers: getAuthHeaders(),
-      body: JSON.stringify({ target: cleanHost, port: p }),
+      body: JSON.stringify({ target: cleanHost, port: p, starttls, concurrency }),
     });
     if (resp.ok) {
       return await resp.json();
@@ -1729,7 +1840,7 @@ export async function probeTls(target: string, port?: number): Promise<TlsProbeR
     // Daemon unreachable
   }
 
-  throw new Error(`Unable to probe ${cleanHost}:${p} - TLS 1.3 probe requires active connection to the PQCanary API daemon ('pqcanary serve').`);
+  throw new Error(`Unable to probe ${cleanHost}${p ? `:${p}` : ''} - TLS 1.3 / STARTTLS probe requires active connection to the PQCanary API daemon ('pqcanary serve') or Desktop app.`);
 }
 
 export interface SshProbeResult {
@@ -2023,6 +2134,70 @@ export async function scanBinaryFile(fileName: string, filePath?: string, base64
   }
 
   throw new Error(`Binary disassembly requires an uploaded binary payload (WASM) or the local PQCanary API daemon ('pqcanary serve').`);
+}
+
+export interface KeystoreAuditReport {
+  path: string;
+  container_format: string;
+  entries_inspected: number;
+  entries: Array<{
+    container_format: string;
+    alias_or_label: string;
+    algorithm: string;
+    key_size_bits: number;
+    is_quantum_safe: boolean;
+    detail: string;
+  }>;
+  findings: ComprehensiveFinding[];
+}
+
+/** Audit enterprise keystores (.jks, .jceks, .p12, .pfx, .p7b, OpenSSH, K8s TLS Secrets) via Tauri, REST, or in-browser WASM */
+export async function scanKeystore(
+  fileName: string,
+  filePath?: string,
+  base64Content?: string,
+  textContent?: string
+): Promise<KeystoreAuditReport> {
+  if (isTauri()) {
+    return await safeInvoke<KeystoreAuditReport>('scan_keystore', {
+      fileName,
+      filePath,
+      base64Content,
+      textContent,
+    });
+  }
+  try {
+    const resp = await fetch(`${getApiBase()}/keystore/scan`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({
+        file_name: fileName,
+        path: filePath,
+        base64_content: base64Content,
+        text_content: textContent,
+      }),
+    });
+    if (resp.ok) {
+      return await resp.json();
+    }
+  } catch {
+    // Daemon unreachable — execute in client-side WASM
+  }
+  const wasm = await ensureWasmScannerLoaded();
+  if (wasm?.scan_keystore_hex) {
+    if (base64Content) {
+      const raw = atob(base64Content.replace(/\s+/g, ''));
+      let hex = '';
+      for (let i = 0; i < raw.length; i++) {
+        hex += raw.charCodeAt(i).toString(16).padStart(2, '0');
+      }
+      return JSON.parse(wasm.scan_keystore_hex(fileName, hex));
+    }
+    if (textContent !== undefined && typeof TextEncoder !== 'undefined') {
+      return JSON.parse(wasm.scan_keystore_hex(fileName, bytesToHex(new TextEncoder().encode(textContent))));
+    }
+  }
+  throw new Error(`Keystore auditing requires uploaded keystore bytes (WASM), the Tauri Desktop app, or 'pqcanary serve'.`);
 }
 
 // ─── Mosca Theorem HNDL Risk Advisor & Playbooks (IBM Quantum Safe Parity) ───

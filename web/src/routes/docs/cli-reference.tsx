@@ -34,8 +34,11 @@ export default function CliReferenceDoc() {
 pqcanary scan [&lt;PATH&gt;] [--fail-on critical|high|medium|low|info|new|findings|none] [-f &lt;FORMAT&gt;] [-o &lt;FILE&gt;]
 pqcanary cbom &lt;PATH&gt; [-o &lt;FILE&gt;]
 pqcanary cbom-attest &lt;CBOM_PATH&gt; [--project &lt;NAME&gt;] [--signer &lt;EMAIL&gt;]
-pqcanary probe &lt;TARGET&gt;
+pqcanary probe &lt;TARGET|CIDR&gt; [--port &lt;PORT&gt;] [--starttls smtp|imap|pop3|postgres|ldap] [--concurrency &lt;N&gt;]
 pqcanary probe-ssh &lt;TARGET&gt;
+pqcanary keystore-scan &lt;PATH&gt; [-f text|json|sarif]
+pqcanary ir-scan &lt;PATH&gt; [-f text|json|sarif]
+pqcanary cloud-kms [&lt;PATH&gt;] [--live-vault &lt;URL&gt;] [--live-aws|--live-gcp|--live-azure]
 pqcanary acvp [&lt;LIBRARY&gt;] [--algo kem|dsa|slh|all] [--vector-file &lt;PATH&gt;]
 pqcanary downgrade &lt;TARGET&gt; [--offline] [--strict]
 pqcanary constant-time [&lt;ROUTINE&gt;] [--samples &lt;COUNT&gt;] [--samples-file &lt;FILE&gt;]

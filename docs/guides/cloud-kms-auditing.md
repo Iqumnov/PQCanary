@@ -13,6 +13,7 @@ Cloud Key Management Services underpin corporate database encryption (TDE), enve
 | **AWS KMS** | `RSA_2048`, `RSA_3072`, `RSA_4096`, `ECC_NIST_P256`, `ECC_NIST_P384`, `ECC_SECG_P256K1` | `SYMMETRIC_DEFAULT` (AES-256-GCM) or AWS KMS hybrid KEM |
 | **Azure Key Vault** | `RSA` (key sizes 2048, 3072, 4096), `EC` (`P-256`, `P-384`, `P-521`, `SECP256K1`) | `oct` (Symmetric AES-256 in Managed HSM) |
 | **Google Cloud KMS** | `RSA_SIGN_*`, `RSA_DECRYPT_*`, `EC_SIGN_*` | `GOOGLE_SYMMETRIC_ENCRYPTION` (AES-256) |
+| **HashiCorp Vault Transit** | `rsa-2048`, `rsa-3072`, `rsa-4096`, `ecdsa-p256/384/521`, `ed25519` | `aes256-gcm96`, `chacha20-poly1305`, PQC Transit plugin (`ml-dsa`/`slh-dsa`) |
 
 ---
 
@@ -89,7 +90,29 @@ gcloud kms keys describe "prod-signing-key" \
 
 ---
 
-## 6. CNSA 2.0 KMS Migration Timelines
+## 6. Direct Live Cloud KMS & HashiCorp Vault Discovery
+
+In addition to Terraform HCL and stdin JSON pipes, PQCanary directly queries live key inventories without shell interpolation:
+
+```bash
+# Live HashiCorp Vault Transit Engine (reads VAULT_TOKEN from environment; SSRF-validated)
+VAULT_TOKEN="hvs...." pqcanary cloud-kms --live-vault https://vault.corp.example:8200 --vault-mount transit
+
+# Live AWS KMS via authenticated AWS CLI (`list-keys` + `describe-key`)
+pqcanary cloud-kms --live-aws --region us-east-1
+
+# Live GCP Cloud KMS via authenticated gcloud CLI
+pqcanary cloud-kms --live-gcp --location global --vault-name app-keyring --project my-gcp-project
+
+# Live Azure Key Vault via authenticated az CLI
+pqcanary cloud-kms --live-azure --vault-name prod-corp-vault
+```
+
+The REST API daemon also exposes admin-only `POST /cloud-kms/vault-live` (reading `X-Vault-Token` from the request header), and the MCP `audit_cloud_kms` tool accepts `live_vault_addr` or `live_provider`.
+
+---
+
+## 7. CNSA 2.0 KMS Migration Timelines
 
 Under NSA CNSA 2.0 mandates, cloud key management systems must adhere to strict deprecation schedules:
 1. **2025**: Begin procurement and transition planning for post-quantum symmetric (AES-256) and lattice algorithms (ML-KEM-1024).

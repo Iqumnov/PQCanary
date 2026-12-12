@@ -11,12 +11,20 @@ Modern web servers and reverse proxies negotiate key exchange during the initial
 ### 1.1. CLI Usage
 
 ```bash
+# Direct TLS 1.3 Post-Quantum handshake probe
 pqcanary probe cloudflare.com:443
-```
 
-**JSON Output:**
-```bash
+# JSON output
 pqcanary probe google.com:443 --format json
+
+# In-band plaintext STARTTLS upgrades (smtp, imap, pop3, postgres, ldap)
+pqcanary probe mail.example.com --starttls smtp
+pqcanary probe imap.example.com --starttls imap
+pqcanary probe db.example.com --starttls postgres
+pqcanary probe ldap.example.com --starttls ldap
+
+# Bounded IPv4 CIDR subnet sweep (/24 through /32, max 254 hosts)
+pqcanary probe 203.0.113.0/28 --port 443 --concurrency 8 --format json
 ```
 
 ### 1.2. Binary Handshake Architecture

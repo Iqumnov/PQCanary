@@ -8,8 +8,8 @@ authors:
     affiliation: "Independent Researcher"
 title: "PQCanary: Post-Quantum Cryptographic Discovery, Formal Verification, and Automated Remediation Platform"
 version: 0.1.2
-doi: "10.5281/zenodo.24527917"
-date-released: 2026-12-02
+doi: "10.5281/zenodo.24527916"
+date-released: 2026-12-12
 url: "https://github.com/Iqumnov/PQCanary"
 license: Apache-2.0
 

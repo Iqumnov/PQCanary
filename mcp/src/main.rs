@@ -449,16 +449,43 @@ fn tool_list() -> Value {
             },
             {
                 "name": "audit_cloud_kms",
-                "description": "Audit cloud KMS key specifications (AWS KMS, Azure Key Vault, GCP Cloud KMS) and Terraform infrastructure for quantum vulnerabilities, CNSA 2.0 compliance, and NIST FIPS 203/204 migration paths.",
+                "description": "Audit cloud KMS key specifications (AWS KMS, Azure Key Vault, GCP Cloud KMS, HashiCorp Vault) from JSON/Terraform content, live HashiCorp Vault Transit HTTP (reads VAULT_TOKEN env var), or live authenticated cloud CLIs (aws/gcp/azure).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "content": {
                             "type": "string",
                             "description": "JSON export from AWS KMS describe-key, Azure Key Vault, GCP Cloud KMS, or Terraform HCL definition."
+                        },
+                        "live_vault_addr": {
+                            "type": "string",
+                            "description": "Optional live HashiCorp Vault URL (uses host VAULT_TOKEN env var; SSRF-validated)."
+                        },
+                        "vault_mount": {
+                            "type": "string",
+                            "description": "Optional Vault Transit Engine mount path (default: 'transit')."
+                        },
+                        "live_provider": {
+                            "type": "string",
+                            "description": "Optional live authenticated CLI provider: 'aws', 'gcp', or 'azure'."
+                        },
+                        "region": {
+                            "type": "string",
+                            "description": "Optional AWS region override when live_provider is 'aws'."
+                        },
+                        "vault_name": {
+                            "type": "string",
+                            "description": "Azure Key Vault name (for 'azure') or GCP KMS keyring name (for 'gcp')."
+                        },
+                        "location": {
+                            "type": "string",
+                            "description": "GCP KMS location (default: 'global')."
+                        },
+                        "project": {
+                            "type": "string",
+                            "description": "Optional GCP project ID."
                         }
-                    },
-                    "required": ["content"]
+                    }
                 }
             },
             {
@@ -1994,17 +2021,45 @@ async fn dispatch_tool(name: &str, args: &Value) -> Value {
         }
 
         "audit_cloud_kms" => {
-            let content = match require_str_present(args, "content") {
-                Ok(c) => c.to_string(),
-                Err(e) => return e,
-            };
-            let report = match tokio::task::spawn_blocking(move || {
-                pqcanary_core::scanner::cloud_kms::CloudKmsAuditor::audit_raw_content(&content)
-            }).await {
-                Ok(r) => r,
-                Err(e) => return json!({ "error": format!("Cloud KMS audit worker failed: {}", e) }),
-            };
-            serde_json::to_value(&report).unwrap_or_default()
+            if let Some(vault_addr) = args.get("live_vault_addr").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                let mount = args.get("vault_mount").and_then(Value::as_str).unwrap_or("transit");
+                let token = std::env::var("VAULT_TOKEN").unwrap_or_default();
+                match pqcanary_core::scanner::cloud_kms::CloudKmsAuditor::audit_live_vault(vault_addr, &token, mount).await {
+                    Ok(r) => serde_json::to_value(&r).unwrap_or_default(),
+                    Err(e) => json!({ "error": e }),
+                }
+            } else if let Some(provider) = args.get("live_provider").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                let prov = provider.to_string();
+                let region = args.get("region").and_then(Value::as_str).map(str::to_string);
+                let vault_name = args.get("vault_name").and_then(Value::as_str).map(str::to_string);
+                let location = args.get("location").and_then(Value::as_str).map(str::to_string);
+                let project = args.get("project").and_then(Value::as_str).map(str::to_string);
+                match tokio::task::spawn_blocking(move || {
+                    pqcanary_core::scanner::cloud_kms::CloudKmsAuditor::audit_live_cli_provider(
+                        &prov,
+                        region.as_deref(),
+                        vault_name.as_deref(),
+                        location.as_deref(),
+                        project.as_deref(),
+                    )
+                }).await {
+                    Ok(Ok(r)) => serde_json::to_value(&r).unwrap_or_default(),
+                    Ok(Err(e)) => json!({ "error": e }),
+                    Err(e) => json!({ "error": format!("Live Cloud KMS worker failed: {}", e) }),
+                }
+            } else {
+                let content = match require_str_present(args, "content") {
+                    Ok(c) => c.to_string(),
+                    Err(e) => return e,
+                };
+                let report = match tokio::task::spawn_blocking(move || {
+                    pqcanary_core::scanner::cloud_kms::CloudKmsAuditor::audit_raw_content(&content)
+                }).await {
+                    Ok(r) => r,
+                    Err(e) => return json!({ "error": format!("Cloud KMS audit worker failed: {}", e) }),
+                };
+                serde_json::to_value(&report).unwrap_or_default()
+            }
         }
 
         "diff_cbom" => {

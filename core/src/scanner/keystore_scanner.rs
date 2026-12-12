@@ -229,8 +229,19 @@ impl KeystoreScanner {
                         findings.extend(CertificateScanner::cert_to_findings(&label, cert_idx, &parsed));
                     }
                 }
+                3 if is_jceks => {
+                    // JCEKS SecretKeyEntry (tag 3) uses Java Object Serialization stream; record alias and stop safely
+                    entries.push(KeystoreEntrySummary {
+                        container_format: fmt.to_string(),
+                        alias_or_label: alias.clone(),
+                        algorithm: "JCEKS-SecretKeyEntry".to_string(),
+                        key_size_bits: 0,
+                        is_quantum_safe: false,
+                        detail: "Opaque JCEKS encrypted SecretKeyEntry (Java serialized SealedObject); audit symmetric key algorithm & migrate to PKCS#12/HSM.".to_string(),
+                    });
+                    break;
+                }
                 _ => {
-                    // JCEKS SecretKeyEntry (tag 3) uses Java Serialization stream; stop scanning safely
                     break;
                 }
             }
@@ -329,7 +340,8 @@ impl KeystoreScanner {
             }
         }
 
-        // Extract any unencrypted X.509 certBag (`1.2.840.113549.1.9.22.1` x509Certificate)
+        // Extract any unencrypted X.509 certBag (`1.2.840.113549.1.9.22.1` x509Certificate).
+        // Supports both DER definite-length and OpenSSL/Java BER indefinite-length (`0xA0 0x80 ... 0x00 0x00`).
         const X509_CERT_BAG_OID: [u8; 12] = [0x06, 0x0A, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x16, 0x01];
         let mut search = 0usize;
         let mut cert_idx = 0usize;
@@ -339,22 +351,29 @@ impl KeystoreScanner {
             };
             let pos = search + rel + X509_CERT_BAG_OID.len();
             search = pos;
-            // Expect [0] EXPLICIT (0xA0) -> OCTET STRING (0x04) containing DER X.509 Certificate
-            if let Some((0xA0, inner, _)) = Self::read_der_tlv(bytes, pos) {
-                if let Some((0x04, cert_der, _)) = Self::read_der_tlv(inner, 0) {
-                    if let Some(parsed) = CertificateScanner::parse_der_bytes(cert_der) {
-                        cert_idx += 1;
-                        entries.push(KeystoreEntrySummary {
-                            container_format: fmt.to_string(),
-                            alias_or_label: format!("certBag[{}]", cert_idx),
-                            algorithm: parsed.public_key_algorithm.clone(),
-                            key_size_bits: parsed.key_size_bits,
-                            is_quantum_safe: parsed.is_quantum_safe,
-                            detail: format!("Subject: {} | Sig: {}", parsed.subject, parsed.signature_algorithm),
-                        });
-                        let label = format!("{}#p12:cert[{}]", path, cert_idx);
-                        findings.extend(CertificateScanner::cert_to_findings(&label, cert_idx, &parsed));
-                    }
+            // Expect [0] EXPLICIT (0xA0, definite or BER indefinite) -> OCTET STRING (0x04) containing DER X.509 Certificate
+            let cert_der_opt = if let Some((0xA0, inner, _)) = Self::read_ber_tlv(bytes, pos, 0) {
+                Self::read_ber_tlv(inner, 0, 0)
+                    .filter(|(t, _, _)| *t == 0x04)
+                    .map(|(_, d, _)| d)
+            } else if let Some((0x04, d, _)) = Self::read_ber_tlv(bytes, pos, 0) {
+                Some(d)
+            } else {
+                None
+            };
+            if let Some(cert_der) = cert_der_opt {
+                if let Some(parsed) = CertificateScanner::parse_der_bytes(cert_der) {
+                    cert_idx += 1;
+                    entries.push(KeystoreEntrySummary {
+                        container_format: fmt.to_string(),
+                        alias_or_label: format!("certBag[{}]", cert_idx),
+                        algorithm: parsed.public_key_algorithm.clone(),
+                        key_size_bits: parsed.key_size_bits,
+                        is_quantum_safe: parsed.is_quantum_safe,
+                        detail: format!("Subject: {} | Sig: {}", parsed.subject, parsed.signature_algorithm),
+                    });
+                    let label = format!("{}#p12:cert[{}]", path, cert_idx);
+                    findings.extend(CertificateScanner::cert_to_findings(&label, cert_idx, &parsed));
                 }
             }
         }
@@ -404,20 +423,26 @@ impl KeystoreScanner {
         let mut entries = Vec::new();
         let mut findings = Vec::new();
 
-        // Walk ContentInfo -> [0] SignedData -> SEQUENCE -> skip version, digestAlgs, contentInfo -> [0] certificates
-        if let Some((0x30, ci_val, _)) = Self::read_der_tlv(der, 0) {
-            if let Some((_, _, after_oid)) = Self::read_der_tlv(ci_val, 0) {
-                if let Some((0xA0, wrapped_sd, _)) = Self::read_der_tlv(ci_val, after_oid) {
-                    if let Some((0x30, sd_val, _)) = Self::read_der_tlv(wrapped_sd, 0) {
+        // Walk ContentInfo -> [0] SignedData -> SEQUENCE -> [0] certificates (supports DER & BER indefinite length)
+        if let Some((0x30, ci_val, _)) = Self::read_ber_tlv(der, 0, 0) {
+            if let Some((_, _, after_oid)) = Self::read_ber_tlv(ci_val, 0, 0) {
+                if let Some((0xA0, wrapped_sd, _)) = Self::read_ber_tlv(ci_val, after_oid, 0) {
+                    if let Some((0x30, sd_val, _)) = Self::read_ber_tlv(wrapped_sd, 0, 0) {
                         let mut cur = 0usize;
                         let mut cert_idx = 0usize;
                         while cur < sd_val.len() {
-                            let Some((tag, val, next)) = Self::read_der_tlv(sd_val, cur) else { break };
+                            if cur + 2 <= sd_val.len() && sd_val[cur] == 0x00 && sd_val[cur + 1] == 0x00 {
+                                break;
+                            }
+                            let Some((tag, val, next)) = Self::read_ber_tlv(sd_val, cur, 0) else { break };
                             if tag == 0xA0 {
                                 // [0] IMPLICIT CertificateSet: sequence of DER X.509 certificates
                                 let mut cpos = 0usize;
                                 while cpos < val.len() && cert_idx < 64 {
-                                    let Some((ctag, _, cnext)) = Self::read_der_tlv(val, cpos) else { break };
+                                    if cpos + 2 <= val.len() && val[cpos] == 0x00 && val[cpos + 1] == 0x00 {
+                                        break;
+                                    }
+                                    let Some((ctag, _, cnext)) = Self::read_ber_tlv(val, cpos, 0) else { break };
                                     if ctag == 0x30 {
                                         let cert_der = &val[cpos..cnext];
                                         if let Some(parsed) = CertificateScanner::parse_der_bytes(cert_der) {
@@ -671,35 +696,80 @@ impl KeystoreScanner {
         let mut findings = Vec::new();
         let mut cert_idx = 0usize;
 
-        for (line_idx, raw_line) in content.lines().enumerate() {
+        let lines: Vec<&str> = content.lines().collect();
+        let mut i = 0usize;
+        while i < lines.len() {
+            let raw_line = lines[i];
             let trimmed = raw_line.trim();
-            let b64_val = trimmed
-                .strip_prefix("tls.crt:")
-                .or_else(|| trimmed.strip_prefix("\"tls.crt\":"))
-                .or_else(|| trimmed.strip_prefix("ca.crt:"))
-                .or_else(|| trimmed.strip_prefix("\"ca.crt\":"));
-            let Some(val) = b64_val else { continue };
-            let clean = val.trim().trim_matches('"').trim_matches('\'');
-            let Some(decoded_pem_bytes) = CertificateScanner::decode_base64(clean) else { continue };
+            let base_indent = raw_line.len() - raw_line.trim_start().len();
+            let key_and_val = trimmed
+                .strip_prefix("tls.crt:").map(|v| ("tls.crt", v))
+                .or_else(|| trimmed.strip_prefix("\"tls.crt\":").map(|v| ("tls.crt", v)))
+                .or_else(|| trimmed.strip_prefix("ca.crt:").map(|v| ("ca.crt", v)))
+                .or_else(|| trimmed.strip_prefix("\"ca.crt\":").map(|v| ("ca.crt", v)));
+            let Some((field_name, val)) = key_and_val else {
+                i += 1;
+                continue;
+            };
+            let line_no = i + 1;
+            let trimmed_val = val.trim();
+            let mut b64_combined = String::new();
+            if trimmed_val.starts_with('|') || trimmed_val.starts_with('>') || trimmed_val.is_empty() {
+                // Collect multiline YAML block/folded Base64 value
+                let mut j = i + 1;
+                while j < lines.len() {
+                    let next_line = lines[j];
+                    let next_trim = next_line.trim();
+                    if next_trim.is_empty() {
+                        j += 1;
+                        continue;
+                    }
+                    let next_indent = next_line.len() - next_line.trim_start().len();
+                    if next_indent <= base_indent || next_trim.starts_with("---") {
+                        break;
+                    }
+                    b64_combined.push_str(next_trim);
+                    j += 1;
+                }
+                i = j;
+            } else {
+                b64_combined.push_str(trimmed_val.trim_matches('"').trim_matches('\''));
+                i += 1;
+            }
+
+            let Some(decoded_pem_bytes) = CertificateScanner::decode_base64(&b64_combined) else { continue };
             let Ok(pem_str) = std::str::from_utf8(&decoded_pem_bytes) else { continue };
 
-            let secret_label = format!("{}#k8s-secret:L{}", path, line_idx + 1);
-            let sub_findings = CertificateScanner::scan_certificate_file(Path::new(&secret_label), pem_str, None);
-            if !sub_findings.is_empty() {
-                cert_idx += 1;
-                entries.push(KeystoreEntrySummary {
-                    container_format: fmt.to_string(),
-                    alias_or_label: format!("tls.crt@L{}", line_idx + 1),
-                    algorithm: "X.509-in-K8s-Secret".to_string(),
-                    key_size_bits: 0,
-                    is_quantum_safe: false,
-                    detail: format!("Extracted {} finding(s) from Base64 Kubernetes TLS Secret", sub_findings.len()),
-                });
-                findings.extend(sub_findings);
+            // Extract every PEM CERTIFICATE block inside the decoded Secret entry for exact X.509 metadata
+            let mut pem_pos = 0usize;
+            const BEGIN_CERT: &str = "-----BEGIN CERTIFICATE-----";
+            const END_CERT: &str = "-----END CERTIFICATE-----";
+            while let Some(rel_start) = pem_str[pem_pos..].find(BEGIN_CERT) {
+                let start = pem_pos + rel_start + BEGIN_CERT.len();
+                let Some(rel_end) = pem_str[start..].find(END_CERT) else { break };
+                let b64_cert: String = pem_str[start..start + rel_end]
+                    .chars()
+                    .filter(|c| !c.is_ascii_whitespace())
+                    .collect();
+                pem_pos = start + rel_end + END_CERT.len();
+                if let Some(der_bytes) = CertificateScanner::decode_base64(&b64_cert) {
+                    if let Some(parsed) = CertificateScanner::parse_der_bytes(&der_bytes) {
+                        cert_idx += 1;
+                        entries.push(KeystoreEntrySummary {
+                            container_format: fmt.to_string(),
+                            alias_or_label: format!("{}@L{}[{}]", field_name, line_no, cert_idx),
+                            algorithm: parsed.public_key_algorithm.clone(),
+                            key_size_bits: parsed.key_size_bits,
+                            is_quantum_safe: parsed.is_quantum_safe,
+                            detail: format!("Subject: {} | Sig: {}", parsed.subject, parsed.signature_algorithm),
+                        });
+                        let label = format!("{}#k8s-secret:{}:L{}", path, field_name, line_no);
+                        findings.extend(CertificateScanner::cert_to_findings(&label, cert_idx, &parsed));
+                    }
+                }
             }
         }
 
-        let _ = cert_idx;
         KeystoreAuditReport {
             path: path.to_string(),
             container_format: fmt.to_string(),
@@ -709,14 +779,32 @@ impl KeystoreScanner {
         }
     }
 
-    // ─── Minimal Safe ASN.1 DER TLV Helper ──────────────────────────────────
+    // ─── Minimal Safe ASN.1 DER / BER (Definite + Indefinite Length) TLV Helper ──
 
-    fn read_der_tlv(data: &[u8], pos: usize) -> Option<(u8, &[u8], usize)> {
-        if pos + 2 > data.len() {
+    fn read_ber_tlv(data: &[u8], pos: usize, depth: usize) -> Option<(u8, &[u8], usize)> {
+        if depth > 16 || pos + 2 > data.len() {
             return None;
         }
         let tag = data[pos];
         let first_len = data[pos + 1];
+        if first_len == 0x80 {
+            // ASN.1 BER indefinite-length constructed value terminated by EOC (0x00 0x00)
+            let val_start = pos + 2;
+            let mut cur = val_start;
+            let mut iters = 0usize;
+            while cur + 2 <= data.len() && iters < 4096 {
+                iters += 1;
+                if data[cur] == 0x00 && data[cur + 1] == 0x00 {
+                    return Some((tag, &data[val_start..cur], cur + 2));
+                }
+                let (_, _, next) = Self::read_ber_tlv(data, cur, depth + 1)?;
+                if next <= cur {
+                    return None;
+                }
+                cur = next;
+            }
+            return None;
+        }
         let (len, val_start) = if (first_len & 0x80) == 0 {
             (first_len as usize, pos + 2)
         } else {

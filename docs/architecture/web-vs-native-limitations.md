@@ -10,7 +10,7 @@ All 4 Rust crates (`pqcanary-core`, `pqcanary-cli`, `pqcanary-mcp`, `pqcanary-ap
 
 | Capability | Web Client (WASM / Cloudflare Pages) | Tauri Desktop (`pqcanary-app`) | Native CLI / REST Daemon (`pqcanary`) | MCP Server (`pqcanary-mcp`) | Native Agents (`agents/`) |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Execution Medium** | Client-side Browser (`wasm32-unknown-unknown`, 60 static WASM methods / 62 `wasm_bridge` fns) | Standalone native binary + WebView (35 IPC commands) | Native ELF/PE/Mach-O (`x86_64`, `aarch64`, musl, glibc; 49 HTTP routes) | Stdio JSON-RPC 2.0 (63 tools; 62 without `experimental-models`) | C `LD_PRELOAD`, Java 14–21+ JFR `-javaagent:`, Linux TC eBPF + collector daemon, Win64 PE IAT DLL |
+| **Execution Medium** | Client-side Browser (`wasm32-unknown-unknown`, 60 static WASM methods / 62 `wasm_bridge` fns) | Standalone native binary + WebView (38 IPC commands) | Native ELF/PE/Mach-O (`x86_64`, `aarch64`, musl, glibc; 49 HTTP routes) | Stdio JSON-RPC 2.0 (63 tools; 62 without `experimental-models`) | C `LD_PRELOAD`, Java 14–21+ JFR `-javaagent:`, Linux TC eBPF + multi-ringbuf collector daemon, Win64 PE IAT DLL |
 | **Static Pattern, Dataflow, Keystores & Compiler-IR** | 199 rules + 8-lang CHA/template/macro dataflow + LLVM `.ll` + JVM `.class` + JKS/PKCS#12/PKCS#7/SSH/K8s keystores in compiled WASM (no C Tree-sitter) | Full: 4 Tree-sitter CST grammars + 8-lang dataflow + LLVM `.ll` + JVM `.class`/`.jar`/`.war` + keystores + 199 rules | Full: 4 Tree-sitter CST grammars + 8-lang dataflow + LLVM `.ll` + JVM `.class`/`.jar`/`.war` + keystores + 199 rules | Full (all 8-lang dataflow + LLVM `.ll` + JVM `.class`/`.jar`/`.war` + keystores + CST + 199 rules) | Runtime observation only |
 | **Pure-Rust PQC Crypto & MTC** | Full in-browser FIPS 203/204/205 + RFC 6962 MTC + HoTT Lean 4 export | Full + live Lean 4 proof export | Full + `prove --verify` (invokes host `lean` compiler) | Full | Intercepts live OpenSSL / JCA / CNG / TLS handshakes |
 | **Standards & Compliance Export** | CycloneDX 1.7 CBOM, OASIS SARIF 2.1.0, OSCAL 1.1.2, OTel, QRAMM, DSSE | Full (all formats + native file save) | Full (SARIF, CBOM 1.7, OSCAL, CSV, Markdown, HTML, Prometheus) | Full structured JSON / Markdown | Unified PQCanary JSONL (`telemetry-ingest` / `POST /runtime/ingest`) |
@@ -52,7 +52,7 @@ The web application (`web/`) compiles with SolidStart (`vinxi build`) into stati
 
 1. **Zero Data Retention**: All WASM code analysis, CBOM generation, MTC verification, and dataflow checks execute strictly inside browser linear memory.
 2. **Isolation Headers**: Ships `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: credentialless`, and `Cross-Origin-Resource-Policy: same-origin` headers.
-3. **Desktop Upgrade Path**: The exact same SolidJS frontend compiles inside `web/src-tauri/` (`pqcanary-app`) with 35 native Rust IPC commands, unlocking full local TLS/SSH/downgrade/latency probing, constant-time benchmarking, Z3 concolic solving, and host audits without needing a separate daemon.
+3. **Desktop Upgrade Path**: The exact same SolidJS frontend compiles inside `web/src-tauri/` (`pqcanary-app`) with 38 native Rust IPC commands, unlocking full local TLS/STARTTLS/CIDR/SSH/downgrade/latency probing, keystore & Compiler-IR inspection, live Vault Transit auditing, constant-time benchmarking, Z3 concolic solving, and host audits without needing a separate daemon.
 
 ---
 

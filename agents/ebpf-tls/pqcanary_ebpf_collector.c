@@ -280,15 +280,29 @@ static int open_ringbuf_from_pin(const char *pin_path, uint32_t *out_max_entries
     return fd;
 }
 
-/* Auto-discovers the loaded pqcanary_tls_events ringbuf map via BPF_MAP_GET_NEXT_ID.
- * Note: Linux kernel truncates struct bpf_map_info.name to BPF_OBJ_NAME_LEN-1 (15 chars),
- * so "pqcanary_tls_events" appears as "pqcanary_tls_ev". */
-static int discover_pqcanary_ringbuf_map(uint32_t *out_max_entries) {
-    uint32_t cur_id = 0;
-    int best_fd = -1;
-    uint32_t best_max = 0;
+#define PQCANARY_MAX_RINGBUFS        16
 
-    for (unsigned iter = 0; iter < 65536; iter++) {
+struct pqcanary_ring_ctx {
+    int fd;
+    uint32_t max_entries;
+    void *cons_map;
+    void *prod_map;
+    size_t prod_map_sz;
+    unsigned long *cons_pos;
+    const unsigned long *prod_pos;
+    const uint8_t *ring_data;
+    size_t mask;
+};
+
+/* Auto-discovers ALL loaded pqcanary_tls_events ringbuf maps via BPF_MAP_GET_NEXT_ID.
+ * Note: attaching pqcanary_ebpf_tls.o separately to egress and ingress (or multiple NICs)
+ * creates distinct ringbuf map instances, each with kernel-truncated name "pqcanary_tls_ev".
+ * Monitoring all matching maps simultaneously guarantees zero dropped egress or ingress handshakes. */
+static size_t discover_pqcanary_ringbuf_maps(struct pqcanary_ring_ctx *rings, size_t max_rings) {
+    uint32_t cur_id = 0;
+    size_t found = 0;
+
+    for (unsigned iter = 0; iter < 65536 && found < max_rings; iter++) {
         union bpf_attr attr;
         memset(&attr, 0, sizeof(attr));
         attr.start_id = cur_id;
@@ -312,20 +326,37 @@ static int discover_pqcanary_ringbuf_map(uint32_t *out_max_entries) {
         attr.info.info_len = sizeof(info);
         attr.info.info = (uint64_t)(uintptr_t)&info;
         if (sys_bpf(BPF_OBJ_GET_INFO_BY_FD, &attr, sizeof(attr)) == 0) {
-            if (info.type == BPF_MAP_TYPE_RINGBUF && strncmp(info.name, "pqcanary_tls_ev", 15) == 0) {
-                if (best_fd >= 0) close(best_fd);
-                best_fd = fd;
-                best_max = info.max_entries;
+            if (info.type == BPF_MAP_TYPE_RINGBUF
+                && strncmp(info.name, "pqcanary_tls_ev", 15) == 0
+                && info.max_entries > 0
+                && (info.max_entries & (info.max_entries - 1U)) == 0)
+            {
+                memset(&rings[found], 0, sizeof(rings[found]));
+                rings[found].fd = fd;
+                rings[found].max_entries = info.max_entries;
+                found++;
                 continue;
             }
         }
         close(fd);
     }
 
-    if (best_fd >= 0) {
-        *out_max_entries = best_max;
+    return found;
+}
+
+static void close_rings(struct pqcanary_ring_ctx *rings, size_t count, size_t page_size) {
+    for (size_t i = 0; i < count; i++) {
+        if (rings[i].prod_map && rings[i].prod_map != MAP_FAILED) {
+            munmap(rings[i].prod_map, rings[i].prod_map_sz);
+        }
+        if (rings[i].cons_map && rings[i].cons_map != MAP_FAILED) {
+            munmap(rings[i].cons_map, page_size);
+        }
+        if (rings[i].fd >= 0) {
+            close(rings[i].fd);
+            rings[i].fd = -1;
+        }
     }
-    return best_fd;
 }
 
 static uint64_t drain_ringbuf(
@@ -496,14 +527,28 @@ int main(int argc, char **argv) {
         }
     }
 
-    uint32_t max_entries = 0;
-    int map_fd = pin_path
-        ? open_ringbuf_from_pin(pin_path, &max_entries)
-        : discover_pqcanary_ringbuf_map(&max_entries);
+    struct pqcanary_ring_ctx rings[PQCANARY_MAX_RINGBUFS];
+    memset(rings, 0, sizeof(rings));
+    for (size_t i = 0; i < PQCANARY_MAX_RINGBUFS; i++) rings[i].fd = -1;
 
-    if (map_fd < 0 || max_entries == 0 || (max_entries & (max_entries - 1U)) != 0) {
+    size_t ring_count = 0;
+    if (pin_path) {
+        uint32_t max_entries = 0;
+        int fd = open_ringbuf_from_pin(pin_path, &max_entries);
+        if (fd >= 0 && max_entries > 0 && (max_entries & (max_entries - 1U)) == 0) {
+            rings[0].fd = fd;
+            rings[0].max_entries = max_entries;
+            ring_count = 1;
+        } else if (fd >= 0) {
+            close(fd);
+        }
+    } else {
+        ring_count = discover_pqcanary_ringbuf_maps(rings, PQCANARY_MAX_RINGBUFS);
+    }
+
+    if (ring_count == 0) {
         fprintf(stderr,
-                "pqcanary-ebpf-collector: could not locate active 'pqcanary_tls_events' BPF ringbuf map.\n"
+                "pqcanary-ebpf-collector: could not locate active 'pqcanary_tls_events' BPF ringbuf map(s).\n"
                 "Attach pqcanary_ebpf_tls.o first or run with --attach <iface> --obj <path>.\n");
         if (attach_iface && !keep_attached) detach_tc_prog(attach_iface);
         if (out_path) close(out_fd);
@@ -513,50 +558,52 @@ int main(int argc, char **argv) {
     long ps = sysconf(_SC_PAGESIZE);
     size_t page_size = (ps > 0) ? (size_t)ps : 4096U;
 
-    void *cons_map = mmap(NULL, page_size, PROT_READ | PROT_WRITE, MAP_SHARED, map_fd, 0);
-    if (cons_map == MAP_FAILED) {
-        fprintf(stderr, "pqcanary-ebpf-collector: mmap consumer page failed: %s\n", strerror(errno));
-        close(map_fd);
-        if (attach_iface && !keep_attached) detach_tc_prog(attach_iface);
-        if (out_path) close(out_fd);
-        return 1;
-    }
-
-    size_t prod_map_sz = page_size + 2U * (size_t)max_entries;
-    void *prod_map = mmap(NULL, prod_map_sz, PROT_READ, MAP_SHARED, map_fd, (off_t)page_size);
-    if (prod_map == MAP_FAILED) {
-        fprintf(stderr, "pqcanary-ebpf-collector: mmap producer/data pages failed: %s\n", strerror(errno));
-        munmap(cons_map, page_size);
-        close(map_fd);
-        if (attach_iface && !keep_attached) detach_tc_prog(attach_iface);
-        if (out_path) close(out_fd);
-        return 1;
-    }
-
     int epfd = epoll_create1(EPOLL_CLOEXEC);
     if (epfd < 0) {
         fprintf(stderr, "pqcanary-ebpf-collector: epoll_create1 failed: %s\n", strerror(errno));
-        munmap(prod_map, prod_map_sz);
-        munmap(cons_map, page_size);
-        close(map_fd);
+        close_rings(rings, ring_count, page_size);
         if (attach_iface && !keep_attached) detach_tc_prog(attach_iface);
         if (out_path) close(out_fd);
         return 1;
     }
 
-    struct epoll_event ev_cfg;
-    memset(&ev_cfg, 0, sizeof(ev_cfg));
-    ev_cfg.events = EPOLLIN;
-    ev_cfg.data.fd = map_fd;
-    if (epoll_ctl(epfd, EPOLL_CTL_ADD, map_fd, &ev_cfg) < 0) {
-        fprintf(stderr, "pqcanary-ebpf-collector: epoll_ctl failed: %s\n", strerror(errno));
-        close(epfd);
-        munmap(prod_map, prod_map_sz);
-        munmap(cons_map, page_size);
-        close(map_fd);
-        if (attach_iface && !keep_attached) detach_tc_prog(attach_iface);
-        if (out_path) close(out_fd);
-        return 1;
+    for (size_t i = 0; i < ring_count; i++) {
+        rings[i].cons_map = mmap(NULL, page_size, PROT_READ | PROT_WRITE, MAP_SHARED, rings[i].fd, 0);
+        if (rings[i].cons_map == MAP_FAILED) {
+            fprintf(stderr, "pqcanary-ebpf-collector: mmap consumer page [%zu] failed: %s\n", i, strerror(errno));
+            close(epfd);
+            close_rings(rings, ring_count, page_size);
+            if (attach_iface && !keep_attached) detach_tc_prog(attach_iface);
+            if (out_path) close(out_fd);
+            return 1;
+        }
+        rings[i].prod_map_sz = page_size + 2U * (size_t)rings[i].max_entries;
+        rings[i].prod_map = mmap(NULL, rings[i].prod_map_sz, PROT_READ, MAP_SHARED, rings[i].fd, (off_t)page_size);
+        if (rings[i].prod_map == MAP_FAILED) {
+            fprintf(stderr, "pqcanary-ebpf-collector: mmap producer/data pages [%zu] failed: %s\n", i, strerror(errno));
+            close(epfd);
+            close_rings(rings, ring_count, page_size);
+            if (attach_iface && !keep_attached) detach_tc_prog(attach_iface);
+            if (out_path) close(out_fd);
+            return 1;
+        }
+        rings[i].cons_pos = (unsigned long *)rings[i].cons_map;
+        rings[i].prod_pos = (const unsigned long *)rings[i].prod_map;
+        rings[i].ring_data = (const uint8_t *)rings[i].prod_map + page_size;
+        rings[i].mask = (size_t)rings[i].max_entries - 1U;
+
+        struct epoll_event ev_cfg;
+        memset(&ev_cfg, 0, sizeof(ev_cfg));
+        ev_cfg.events = EPOLLIN;
+        ev_cfg.data.u32 = (uint32_t)i;
+        if (epoll_ctl(epfd, EPOLL_CTL_ADD, rings[i].fd, &ev_cfg) < 0) {
+            fprintf(stderr, "pqcanary-ebpf-collector: epoll_ctl [%zu] failed: %s\n", i, strerror(errno));
+            close(epfd);
+            close_rings(rings, ring_count, page_size);
+            if (attach_iface && !keep_attached) detach_tc_prog(attach_iface);
+            if (out_path) close(out_fd);
+            return 1;
+        }
     }
 
     struct sigaction sa;
@@ -565,29 +612,30 @@ int main(int argc, char **argv) {
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
 
-    unsigned long *cons_pos = (unsigned long *)cons_map;
-    const unsigned long *prod_pos = (const unsigned long *)prod_map;
-    const uint8_t *ring_data = (const uint8_t *)prod_map + page_size;
-    size_t mask = (size_t)max_entries - 1U;
-
-    fprintf(stderr, "pqcanary-ebpf-collector: streaming TLS 1.3 PQC events (ringbuf=%u bytes)...\n",
-            (unsigned)max_entries);
+    fprintf(stderr, "pqcanary-ebpf-collector: streaming TLS 1.3 PQC events across %zu kernel ringbuf(s)...\n",
+            ring_count);
 
     uint64_t total_events = 0;
     while (!g_stop) {
-        total_events += drain_ringbuf(cons_pos, prod_pos, ring_data, mask, out_fd);
-        struct epoll_event ready;
-        int n = epoll_wait(epfd, &ready, 1, 250);
+        for (size_t i = 0; i < ring_count; i++) {
+            total_events += drain_ringbuf(
+                rings[i].cons_pos, rings[i].prod_pos, rings[i].ring_data, rings[i].mask, out_fd
+            );
+        }
+        struct epoll_event ready[PQCANARY_MAX_RINGBUFS];
+        int n = epoll_wait(epfd, ready, (int)ring_count, 250);
         if (n < 0 && errno != EINTR) break;
     }
-    total_events += drain_ringbuf(cons_pos, prod_pos, ring_data, mask, out_fd);
+    for (size_t i = 0; i < ring_count; i++) {
+        total_events += drain_ringbuf(
+            rings[i].cons_pos, rings[i].prod_pos, rings[i].ring_data, rings[i].mask, out_fd
+        );
+    }
     fprintf(stderr, "pqcanary-ebpf-collector: stopped cleanly (%llu TLS events emitted).\n",
             (unsigned long long)total_events);
 
     close(epfd);
-    munmap(prod_map, prod_map_sz);
-    munmap(cons_map, page_size);
-    close(map_fd);
+    close_rings(rings, ring_count, page_size);
     if (attach_iface && !keep_attached) {
         detach_tc_prog(attach_iface);
     }

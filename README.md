@@ -4,7 +4,7 @@ Enterprise Post-Quantum Cryptographic Security, Formal Verification, and Audit P
 
 [![Rust](https://img.shields.io/badge/Rust-1.88%2B-orange.svg)](https://www.rust-lang.org/)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24527917.svg)](https://doi.org/10.5281/zenodo.24527917)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24527916.svg)](https://doi.org/10.5281/zenodo.24527916)
 [![CycloneDX](https://img.shields.io/badge/CycloneDX-1.7%20CBOM-green.svg)](https://cyclonedx.org/)
 [![OASIS SARIF](https://img.shields.io/badge/OASIS%20SARIF-2.1.0-darkgreen.svg)](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html)
 [![Model Context Protocol](https://img.shields.io/badge/MCP-Native%20Server-purple.svg)](https://modelcontextprotocol.io/)
@@ -167,11 +167,16 @@ pqcanary scan . --baseline baseline.json --fail-on-new
 ### 4. Active Network Probe
 
 ```bash
-# Probe a remote endpoint for Post-Quantum TLS 1.3 (ML-KEM-768)
+# Probe a remote endpoint for Post-Quantum TLS 1.3 (ML-KEM-768), STARTTLS, or bounded CIDR
 pqcanary probe cloudflare.com:443
+pqcanary probe mail.example.com --starttls smtp
+pqcanary probe 203.0.113.0/28 --concurrency 8
 
 # Probe a remote server for Post-Quantum SSH key exchange
 pqcanary probe-ssh github.com:22
+
+# Audit enterprise keystores (.jks/.jceks/.p12/.pfx/.p7b/OpenSSH/K8s TLS Secrets)
+pqcanary keystore-scan ./certs/
 ```
 
 ### 5. Automated Code Patching
@@ -292,7 +297,7 @@ limitations under the License.
 
 [![Rust](https://img.shields.io/badge/Rust-1.88%2B-orange.svg)](https://www.rust-lang.org/)
 [![Лицензия: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24527917.svg)](https://doi.org/10.5281/zenodo.24527917)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24527916.svg)](https://doi.org/10.5281/zenodo.24527916)
 [![CycloneDX](https://img.shields.io/badge/CycloneDX-1.7%20CBOM-green.svg)](https://cyclonedx.org/)
 [![OASIS SARIF](https://img.shields.io/badge/OASIS%20SARIF-2.1.0-darkgreen.svg)](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html)
 [![Model Context Protocol](https://img.shields.io/badge/MCP-Native%20Server-purple.svg)](https://modelcontextprotocol.io/)
@@ -313,10 +318,11 @@ PQCanary — комплексная корпоративная система д
 - **Синтаксический анализ CST, межпроцедурный анализ потоков данных (8 языков) и 199 паттернов**: Скомпилированные парсеры Tree-sitter (Rust, TypeScript, JavaScript, Python), межфайловый межпроцедурный taint-анализ по графу вызовов для 8 языков (`Rust`, `TypeScript`, `JavaScript`, `Python`, `Go`, `Java`, `C`, `C++`) с учётом защитных проверок и база из 199 правил в 22+ областях безопасности.
 - **Символьное и конколическое исполнение**: Преобразование криптографических операций в форму SSA (Static Single Assignment) и решение ограничений достижимости ветвей с помощью Microsoft Z3 SMT Solver.
 - **Алгоритмически-точная формальная верификация (HoTT / Lean 4)**: Генерация автономных модулей Lean 4 без Mathlib, `sorry` и аксиом (`pqcanary prove <ALG> --verify`): `BijectiveSpec` + IND-CPA для KEM/шифров, `SignatureSpec` + EUF-CMA для постквантовых подписей (`ML-DSA`, `SLH-DSA`, `FN-DSA`) и конструктивные доказательства несоответствия CNSA 2.0 для уязвимых алгоритмов (`RSA`, `ECDSA`, `MD5`, `SHA-1`).
-- **Живые агенты runtime-телеметрии (`agents/`) и верификация FIPS 203/204/205 + IETF MTC**: Четыре компилируемых агента вне `#![forbid(unsafe_code)]` Rust-крейтов — Linux `LD_PRELOAD` (OpenSSL 3.x/1.1), Java `-javaagent:` с живым JDK Flight Recorder, Linux TC eBPF TLS 1.3 и Windows CNG/CryptoAPI/Schannel PE64 DLL — плюс чистые реализации FIPS 203 (ML-KEM-512/768/1024), FIPS 204 (ML-DSA-44/65/87), FIPS 205 (все 12 наборов SLH-DSA) и IETF PLANTS MTC (RFC 6962).
+- **Живые агенты runtime-телеметрии (`agents/`) и верификация FIPS 203/204/205 + IETF MTC**: Четыре компилируемых агента вне `#![forbid(unsafe_code)]` Rust-крейтов — Linux `LD_PRELOAD` (OpenSSL 3.x/1.1), Java `-javaagent:` с живым JDK Flight Recorder, Linux TC eBPF TLS 1.3 с автономным userspace-коллектором (`pqcanary-ebpf-collector`, multi-ringbuf `epoll`) и Windows CNG/CryptoAPI/Schannel PE64 DLL — плюс чистые реализации FIPS 203 (ML-KEM-512/768/1024), FIPS 204 (ML-DSA-44/65/87), FIPS 205 (все 12 наборов SLH-DSA) и IETF PLANTS MTC (RFC 6962).
 - **Термодинамическая диагностика побочных каналов (аналитическая модель)**: Расчет предела диссипации Ландауэра ($k_B T \ln 2$) и сравнение с порогами переключения КМОП.
 - **Релятивистский световой конус и эфемериды пульсаров (аналитическая модель)**: Проверка задержек сети (RTT) относительно геодезического предела распространения света Винсенти (WGS-84) и сверка со статическим каталогом 6 миллисекундных пульсаров ATNF.
-- **Активное зондирование квантово-устойчивых протоколов**: Бинарное тестирование рукопожатий TLS 1.3 (X25519MLKEM768 / SecP256r1MLKEM768 / SecP384r1MLKEM1024) и SSH 2.0 (RFC 10042 ML-KEM / sntrup761 + Strict KEX) без внедрения инвазивных агентов.
+- **Активное зондирование квантово-устойчивых протоколов (TLS 1.3, STARTTLS, CIDR, SSH 2.0)**: Бинарное тестирование рукопожатий TLS 1.3 (`X25519MLKEM768` / `SecP256r1MLKEM768` / `SecP384r1MLKEM1024`), STARTTLS (`SMTP`, `IMAP`, `POP3`, `PostgreSQL`, `LDAP`), ограниченных подсетей IPv4 CIDR (`/24`–`/32`) и SSH 2.0 (RFC 10042 ML-KEM / `sntrup761` + Strict KEX) без внедрения инвазивных агентов.
+- **Аудит корпоративных хранилищ ключей и живых Cloud KMS / HashiCorp Vault**: Распаковка и проверка `.jks`/`.jceks`, `.p12`/`.pfx` (включая BER indefinite-length), `.p7b`/`.p7c`, ключей OpenSSH и Kubernetes TLS Secret YAML (`keystore-scan` / `POST /keystore/scan`), а также живой опрос HashiCorp Vault Transit (`--live-vault`) и AWS/GCP/Azure KMS (`--live-aws`/`--live-gcp`/`--live-azure`).
 - **Контроль дрейфа CBOM и защита от квантового отката**: Семантическое дифференцирование спецификаций CycloneDX 1.7 в CI/CD для блокировки понижения стойкости шифрования.
 - **Анализ фрагментации MTU и потерь пакетов**: Расчет накладных расходов на сетевом уровне, сегментации MSS и вероятности сброса пакетов межсетевыми экранами для ML-KEM, ML-DSA, SLH-DSA, FN-DSA и HQC.
 - **Индекс криптографической гибкости (CAS, NIST CSWP 39)**: Оценка модульности криптографических фабрик и возможности смены алгоритмов без перекомпиляции (шкала 0–100).
@@ -325,7 +331,7 @@ PQCanary — комплексная корпоративная система д
 - **Быстрый Git Pre-Commit Hook**: Локальный инкрементальный аудит подготовленных файлов (`git diff --cached`) со временем отклика менее 15 мс.
 - **Генератор eBPF C-сниффера и разбор TLS в пространстве пользователя**: Генерация шаблонов Linux TC eBPF C и безопасный разбор захваченных пакетов TLS 1.3 ClientHello/ServerHello в Rust для проверки X25519MLKEM768.
 - **Аудит HSM по протоколам PKCS#11 v3.2 и KMIP**: Проверка модулей HSM (Thales Luna, Entrust nShield, AWS CloudHSM, YubiKey 5) на поддержку механизмов FIPS 203/204/205.
-- **Интеграция с Model Context Protocol (MCP)**: Встроенный сервер stdio JSON-RPC 2.0 с 62 инструментами (включая межпроцедурный анализ 8 языков и анализаторы LLVM IR `.ll` / JVM `.class`/`.jar`) для автономных ИИ-агентов (Claude, Cursor, Gemini).
+- **Интеграция с Model Context Protocol (MCP)**: Встроенный сервер stdio JSON-RPC 2.0 с 63 инструментами (62 без `experimental-models`, включая межпроцедурный анализ 8 языков, LLVM IR `.ll` / JVM `.class`/`.jar`, распаковку хранилищ ключей, STARTTLS/CIDR и живой аудит Cloud KMS / Vault) для автономных ИИ-агентов (Claude, Cursor, Gemini).
 
 ---
 

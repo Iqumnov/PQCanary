@@ -1060,7 +1060,12 @@ impl CloudKmsAuditor {
 
         let mut audits = Vec::with_capacity(key_names.len());
         for key_name in key_names {
-            if key_name.contains("..") || key_name.contains('/') || key_name.contains('?') || key_name.contains('#') {
+            let safe_key_name = !key_name.is_empty()
+                && !key_name.contains("..")
+                && key_name
+                    .chars()
+                    .all(|c| c.is_ascii_graphic() && !matches!(c, '/' | '\\' | '?' | '#' | '%'));
+            if !safe_key_name {
                 continue;
             }
             let key_url = format!("{}/v1/{}/keys/{}", base_addr, clean_mount, key_name);
@@ -1101,7 +1106,7 @@ impl CloudKmsAuditor {
         match provider.trim().to_ascii_lowercase().as_str() {
             "aws" => {
                 let mut list_cmd = Command::new("aws");
-                list_cmd.args(["kms", "list-keys", "--output", "json"]);
+                list_cmd.args(["kms", "list-keys", "--max-items", "200", "--output", "json"]);
                 if let Some(r) = region.filter(|s| !s.trim().is_empty()) {
                     list_cmd.args(["--region", r.trim()]);
                 }

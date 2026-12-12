@@ -7868,16 +7868,81 @@ fn test_pass21_keystore_starttls_cidr_and_vault_regressions() {
         }
     }
 
-    // 2. PKCS#12 weak PBES1/RC2-40 OID + embedded certBag extraction
+    // 2. PKCS#12 weak PBES1/RC2-40 OID + BER indefinite-length (`0xA0 0x80 ... 0x00 0x00`) embedded certBag extraction
     let mut p12_bytes = Vec::new();
-    p12_bytes.extend_from_slice(&[0x30, 0x82, 0x02, 0x00, 0x02, 0x01, 0x03]); // PFX version 3
+    p12_bytes.extend_from_slice(&[0x30, 0x80, 0x02, 0x01, 0x03]); // BER indefinite-length PFX version 3
     p12_bytes.extend_from_slice(&[0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x01]); // pkcs7-data
     p12_bytes.extend_from_slice(&[0x06, 0x0A, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x0C, 0x01, 0x06]); // pbeWithSHA1And40BitRC2-CBC
-    p12_bytes.extend_from_slice(&[0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x16, 0x01]); // x509Certificate certBag OID
+    p12_bytes.extend_from_slice(&[0x06, 0x0A, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x16, 0x01]); // x509Certificate certBag OID
+    p12_bytes.extend_from_slice(&[0xA0, 0x80]); // [0] EXPLICIT indefinite length (standard OpenSSL PKCS#12 BER)
     p12_bytes.extend_from_slice(&der_tlv(0x04, &sample_cert_der));
+    p12_bytes.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]); // EOC terminators
     let p12_rep = KeystoreScanner::scan_binary_keystore("legacy.p12", &p12_bytes);
     assert!(p12_rep.findings.iter().any(|f| f.rule_id.as_deref() == Some("PQC-KEYSTORE-PKCS12-WEAK-PBE")));
-    assert_eq!(p12_rep.entries_inspected, 1, "Must extract embedded unencrypted X.509 certBag");
+    assert!(
+        p12_rep.entries.iter().any(|e| e.alias_or_label == "certBag[1]" && e.key_size_bits == 2048),
+        "Must extract embedded BER-indefinite X.509 certBag (got: {:?})",
+        p12_rep.entries
+    );
+
+    // 2b. Live OpenSSL real-world PKCS#12 + PKCS#7 interoperability test (when openssl is on PATH)
+    if let Ok(ossl_ver) = std::process::Command::new("openssl").arg("version").output() {
+        if ossl_ver.status.success() {
+            let tmp_dir = std::env::temp_dir().join(format!("pqcanary_pass21_ossl_{}", std::process::id()));
+            let _ = std::fs::create_dir_all(&tmp_dir);
+            let key_p = tmp_dir.join("k.pem");
+            let crt_p = tmp_dir.join("c.pem");
+            let p12_p = tmp_dir.join("real.p12");
+            let p7b_p = tmp_dir.join("real.p7b");
+            let req = std::process::Command::new("openssl")
+                .args([
+                    "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                    "-keyout", &key_p.to_string_lossy(),
+                    "-out", &crt_p.to_string_lossy(),
+                    "-days", "1", "-subj", "/CN=real-ossl.pqcanary.local",
+                ])
+                .output();
+            if req.is_ok_and(|o| o.status.success()) {
+                let p12_gen = std::process::Command::new("openssl")
+                    .args([
+                        "pkcs12", "-export",
+                        "-in", &crt_p.to_string_lossy(),
+                        "-inkey", &key_p.to_string_lossy(),
+                        "-certpbe", "NONE",
+                        "-passout", "pass:testpass",
+                        "-out", &p12_p.to_string_lossy(),
+                    ])
+                    .output();
+                if p12_gen.is_ok_and(|o| o.status.success()) {
+                    let bytes = std::fs::read(&p12_p).expect("read openssl .p12");
+                    let rep = KeystoreScanner::scan_binary_keystore("real.p12", &bytes);
+                    assert!(
+                        rep.entries.iter().any(|e| e.alias_or_label == "certBag[1]" && e.key_size_bits == 2048),
+                        "Must unpack real OpenSSL PKCS#12 BER certBag (got: {:?})",
+                        rep.entries
+                    );
+                }
+                let p7_gen = std::process::Command::new("openssl")
+                    .args([
+                        "crl2pkcs7", "-nocrl",
+                        "-certfile", &crt_p.to_string_lossy(),
+                        "-outform", "DER",
+                        "-out", &p7b_p.to_string_lossy(),
+                    ])
+                    .output();
+                if p7_gen.is_ok_and(|o| o.status.success()) {
+                    let bytes = std::fs::read(&p7b_p).expect("read openssl .p7b");
+                    let rep = KeystoreScanner::scan_binary_keystore("real.p7b", &bytes);
+                    assert!(
+                        rep.entries.iter().any(|e| e.alias_or_label == "pkcs7-cert[1]" && e.key_size_bits == 2048),
+                        "Must unpack real OpenSSL PKCS#7 DER bundle (got: {:?})",
+                        rep.entries
+                    );
+                }
+            }
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+    }
 
     // 3. PKCS#7 / CMS RFC 5652 ContentInfo -> [0] SignedData -> [0] certificates extraction
     let mut sd_body = Vec::new();
@@ -7944,17 +8009,21 @@ fn test_pass21_keystore_starttls_cidr_and_vault_regressions() {
     let priv_rep = KeystoreScanner::scan_text_keystore(std::path::Path::new("id_rsa"), &priv_pem);
     assert!(priv_rep.findings.iter().any(|f| f.rule_id.as_deref() == Some("PQC-SSH-UNENCRYPTED-KEY")));
 
-    // 5. Kubernetes TLS Secret YAML Base64 cert decoding
+    // 5. Kubernetes TLS Secret YAML Base64 cert decoding (multiline YAML block + exact RSA 2048 metadata)
     let cert_pem = format!(
         "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
         b64_encode(&sample_cert_der)
     );
+    let cert_b64 = b64_encode(cert_pem.as_bytes());
+    let (part1, part2) = cert_b64.split_at(cert_b64.len() / 2);
     let k8s_yaml = format!(
-        "apiVersion: v1\nkind: Secret\nmetadata:\n  name: edge-tls\ntype: kubernetes.io/tls\ndata:\n  tls.crt: {}\n",
-        b64_encode(cert_pem.as_bytes())
+        "apiVersion: v1\nkind: Secret\nmetadata:\n  name: edge-tls\ntype: kubernetes.io/tls\ndata:\n  tls.crt: |\n    {}\n    {}\n",
+        part1, part2
     );
     let k8s_rep = KeystoreScanner::scan_text_keystore(std::path::Path::new("tls-secret.yaml"), &k8s_yaml);
-    assert_eq!(k8s_rep.entries_inspected, 1, "Must unpack K8s TLS Secret Base64 PEM certificate");
+    assert_eq!(k8s_rep.entries_inspected, 1, "Must unpack multiline K8s TLS Secret Base64 PEM certificate");
+    assert_eq!(k8s_rep.entries[0].key_size_bits, 2048);
+    assert!(k8s_rep.entries[0].algorithm.contains("RSA"));
 
     // 6. Bounded IPv4 CIDR expansion (/32, /31, /30, /24 valid; /23 and /16 rejected)
     assert_eq!(NetworkTlsProbe::expand_ipv4_cidr("203.0.113.5/32").unwrap().len(), 1);
@@ -8011,10 +8080,13 @@ fn test_pass21_keystore_starttls_cidr_and_vault_regressions() {
         client.write_all(&ch).await.unwrap();
         let mut resp = vec![0u8; 1024];
         let n = client.read(&mut resp).await.unwrap();
-        let parsed = NetworkTlsProbe::parse_server_hello(&resp[..n], "mail.pqcanary.local", addr.port(), 1)
+        let mut parsed = NetworkTlsProbe::parse_server_hello(&resp[..n], "mail.pqcanary.local", addr.port(), 1)
             .expect("ServerHello after SMTP STARTTLS must parse");
+        parsed.starttls_protocol = Some("smtp".to_string());
         assert!(parsed.is_post_quantum_safe);
         assert!(parsed.selected_group.contains("X25519MLKEM768"));
+        let st_findings = NetworkTlsProbe::to_findings(&parsed);
+        assert!(st_findings[0].file_path.starts_with("smtp+starttls://mail.pqcanary.local:"));
         server.await.unwrap();
 
         // 7b. PostgreSQL SSLRequest ('S')

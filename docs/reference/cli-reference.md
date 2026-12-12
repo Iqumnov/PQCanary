@@ -808,3 +808,4 @@ pqcanary keystore-scan <PATH> [-f <text|json|sarif>]
 | `PQCANARY_TRACE_FILE` | Path | Unset | JSONL telemetry log path for `agents/native-preload`, `agents/jvm-agent`, and `agents/windows-agent`. |
 | `PQCANARY_ENFORCE_GROUPS` | String | Unset | Optional OpenSSL TLS 1.3 group list override (e.g. `X25519MLKEM768:X25519`) for `libpqcanary_preload.so`. |
 | `PQCANARY_JVM_ENFORCE_GROUPS` | String | Unset | Optional `jdk.tls.namedGroups` override for `pqcanary-agent.jar`. |
+| `VAULT_TOKEN` | String | Unset | HashiCorp Vault authentication token read from the environment by `pqcanary cloud-kms --live-vault`, Tauri `audit_live_vault`, and MCP `audit_cloud_kms`. |

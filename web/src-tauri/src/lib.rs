@@ -276,28 +276,49 @@ async fn generate_patch(file_path: String, source: String) -> Result<String, Str
     .map_err(|e| format!("Patch generation task panicked: {}", e))
 }
 
-/// Probe a live network endpoint over TCP/TLS 1.3 for Post-Quantum key exchange and X.509 certificates.
+/// Probe a live network endpoint (TLS 1.3, STARTTLS smtp/imap/pop3/postgres/ldap, or bounded IPv4 CIDR /24..=/32).
 #[tauri::command]
-async fn probe_tls(target: String, port: Option<u16>) -> Result<serde_json::Value, String> {
+async fn probe_tls(
+    target: String,
+    port: Option<u16>,
+    starttls: Option<String>,
+    concurrency: Option<usize>,
+) -> Result<serde_json::Value, String> {
+    use pqcanary_core::scanner::network_tls::{NetworkTlsProbe, StartTlsProtocol};
+    let starttls_proto = match starttls.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => Some(StartTlsProtocol::parse(raw)?),
+        None => None,
+    };
+    let is_cidr = target
+        .trim()
+        .split_once('/')
+        .is_some_and(|(lhs, rhs)| lhs.parse::<std::net::Ipv4Addr>().is_ok() && rhs.parse::<u32>().is_ok());
+    if is_cidr {
+        let p = port
+            .or_else(|| starttls_proto.map(|pr| pr.default_port()))
+            .unwrap_or(443);
+        let rep = NetworkTlsProbe::sweep_cidr(target.trim(), p, starttls_proto, concurrency.unwrap_or(8)).await?;
+        return serde_json::to_value(&rep).map_err(|e| e.to_string());
+    }
     pqcanary_core::api::validate_network_target_async(&target).await?;
-    use pqcanary_core::scanner::network_tls::NetworkTlsProbe;
     let (host, parsed_port) = NetworkTlsProbe::parse_target(&target);
-    let p = port.unwrap_or(parsed_port);
-    let res = NetworkTlsProbe::probe_endpoint(&host, p).await
-        .map_err(|e| format!("TLS probe failed: {}", e))?;
-    Ok(serde_json::json!({
-        "host": res.host,
-        "port": res.port,
-        "tls_version": res.tls_version,
-        "cipher_suite": res.cipher_suite,
-        "selected_group": res.selected_group,
-        "is_post_quantum_safe": res.is_post_quantum_safe,
-        "is_hybrid": res.is_hybrid,
-        "trust_anchors_offered": res.trust_anchors_offered,
-        "certificate_chain": res.certificate_chain,
-        "certificate_trust_verified": res.certificate_trust_verified,
-        "rtt_ms": res.rtt_ms,
-    }))
+    let explicit_port = target.trim().rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok())
+        && target.trim().parse::<std::net::Ipv6Addr>().is_err();
+    let p = port.unwrap_or_else(|| {
+        if explicit_port {
+            parsed_port
+        } else if let Some(proto) = starttls_proto {
+            proto.default_port()
+        } else {
+            parsed_port
+        }
+    });
+    let res = match starttls_proto {
+        Some(proto) => NetworkTlsProbe::probe_starttls(&host, p, proto).await,
+        None => NetworkTlsProbe::probe_endpoint(&host, p).await,
+    }
+    .map_err(|e| format!("TLS probe failed: {}", e))?;
+    serde_json::to_value(&res).map_err(|e| e.to_string())
 }
 
 /// Probe a live SSH server over TCP for Post-Quantum hybrid key exchange (sntrup761 / mlkem768).
@@ -574,6 +595,116 @@ async fn verify_mtc_inclusion(
     pqcanary_core::scanner::mtc_verifier::MtcVerifier::verify_inclusion_proof(&proof)
 }
 
+/// Unpack and audit enterprise keystores (.jks, .jceks, .p12, .pfx, .p7b, OpenSSH, K8s TLS Secrets)
+#[tauri::command]
+async fn scan_keystore(
+    file_name: Option<String>,
+    file_path: Option<String>,
+    base64_content: Option<String>,
+    text_content: Option<String>,
+) -> Result<pqcanary_core::scanner::keystore_scanner::KeystoreAuditReport, String> {
+    if let Some(b64) = base64_content {
+        let fname = file_name.unwrap_or_else(|| "keystore.jks".to_string());
+        let bytes = pqcanary_core::api::decode_strict_base64(&b64)?;
+        return tauri::async_runtime::spawn_blocking(move || {
+            pqcanary_core::scanner::keystore_scanner::KeystoreScanner::scan_binary_keystore(&fname, &bytes)
+        })
+        .await
+        .map_err(|e| format!("Keystore scan task panicked: {}", e));
+    }
+    if let Some(txt) = text_content {
+        let fname = file_name.unwrap_or_else(|| "authorized_keys".to_string());
+        return tauri::async_runtime::spawn_blocking(move || {
+            pqcanary_core::scanner::keystore_scanner::KeystoreScanner::scan_text_keystore(std::path::Path::new(&fname), &txt)
+        })
+        .await
+        .map_err(|e| format!("Keystore scan task panicked: {}", e));
+    }
+    if let Some(p) = file_path {
+        let safe = pqcanary_core::api::validate_existing_local_path(&p).map_err(|e| e.description)?;
+        return tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
+            let meta = std::fs::metadata(&safe).map_err(|e| e.to_string())?;
+            if meta.len() > 50 * 1024 * 1024 {
+                return Err("Keystore file exceeds 50 MiB limit.".to_string());
+            }
+            let bytes = std::fs::read(&safe).map_err(|e| e.to_string())?;
+            Ok(pqcanary_core::scanner::keystore_scanner::KeystoreScanner::scan_binary_keystore(&safe, &bytes))
+        })
+        .await
+        .map_err(|e| format!("Keystore scan task panicked: {}", e))?;
+    }
+    Err("Provide base64_content, text_content, or file_path.".to_string())
+}
+
+/// Analyze compiler-emitted LLVM IR (.ll SSA) or compiled JVM bytecode (.class / .jar / .war)
+#[tauri::command]
+async fn analyze_compiler_ir(
+    file_name: Option<String>,
+    ir_source: Option<String>,
+    file_path: Option<String>,
+) -> Result<serde_json::Value, String> {
+    if let Some(src) = ir_source {
+        let fname = file_name.unwrap_or_else(|| "module.ll".to_string());
+        return tauri::async_runtime::spawn_blocking(move || {
+            let rep = pqcanary_core::scanner::llvm_ir_analyzer::LlvmIrAnalyzer::analyze_ir(&fname, &src);
+            let findings = pqcanary_core::scanner::llvm_ir_analyzer::LlvmIrAnalyzer::to_comprehensive_findings(&rep);
+            serde_json::json!({ "kind": "llvm_ir", "report": rep, "findings": findings })
+        })
+        .await
+        .map_err(|e| format!("LLVM IR analysis task panicked: {}", e));
+    }
+    if let Some(p) = file_path {
+        let safe = pqcanary_core::api::validate_existing_local_path(&p).map_err(|e| e.description)?;
+        return tauri::async_runtime::spawn_blocking(move || -> Result<serde_json::Value, String> {
+            let meta = std::fs::metadata(&safe).map_err(|e| e.to_string())?;
+            if meta.len() > 50 * 1024 * 1024 {
+                return Err("Artifact exceeds 50 MiB limit.".to_string());
+            }
+            let ext = std::path::Path::new(&safe)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if ext == "ll" {
+                let src = std::fs::read_to_string(&safe).map_err(|e| e.to_string())?;
+                let rep = pqcanary_core::scanner::llvm_ir_analyzer::LlvmIrAnalyzer::analyze_ir(&safe, &src);
+                let findings = pqcanary_core::scanner::llvm_ir_analyzer::LlvmIrAnalyzer::to_comprehensive_findings(&rep);
+                Ok(serde_json::json!({ "kind": "llvm_ir", "report": rep, "findings": findings }))
+            } else if ext == "class" {
+                let bytes = std::fs::read(&safe).map_err(|e| e.to_string())?;
+                let rep = pqcanary_core::scanner::jvm_bytecode_analyzer::JvmBytecodeAnalyzer::analyze_class_bytes(&safe, &bytes)?;
+                let findings = pqcanary_core::scanner::jvm_bytecode_analyzer::JvmBytecodeAnalyzer::to_comprehensive_findings(&rep);
+                Ok(serde_json::json!({ "kind": "jvm_class", "report": rep, "findings": findings }))
+            } else if ext == "jar" || ext == "war" {
+                let bytes = std::fs::read(&safe).map_err(|e| e.to_string())?;
+                let rep = pqcanary_core::scanner::jvm_bytecode_analyzer::JvmBytecodeAnalyzer::analyze_jar_bytes(&safe, &bytes)?;
+                let findings = pqcanary_core::scanner::jvm_bytecode_analyzer::JvmBytecodeAnalyzer::to_comprehensive_findings(&rep);
+                Ok(serde_json::json!({ "kind": "jvm_jar", "report": rep, "findings": findings }))
+            } else {
+                Err("Unsupported artifact extension; expected .ll, .class, .jar, or .war.".to_string())
+            }
+        })
+        .await
+        .map_err(|e| format!("Compiler-IR task panicked: {}", e))?;
+    }
+    Err("Provide ir_source or file_path.".to_string())
+}
+
+/// SSRF-validated live HashiCorp Vault Transit Engine key audit (reads VAULT_TOKEN from host env if token omitted)
+#[tauri::command]
+async fn audit_live_vault(
+    vault_addr: String,
+    mount: Option<String>,
+    token: Option<String>,
+) -> Result<pqcanary_core::scanner::cloud_kms::CloudKmsAuditReport, String> {
+    let tok = token
+        .filter(|t| !t.trim().is_empty())
+        .or_else(|| std::env::var("VAULT_TOKEN").ok())
+        .unwrap_or_default();
+    let m = mount.as_deref().unwrap_or("transit");
+    pqcanary_core::scanner::cloud_kms::CloudKmsAuditor::audit_live_vault(&vault_addr, &tok, m).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if let Err(e) = tauri::Builder::default()
@@ -600,6 +731,9 @@ pub fn run() {
             analyze_dataflow,
             ingest_runtime_telemetry,
             verify_mtc_inclusion,
+            scan_keystore,
+            analyze_compiler_ir,
+            audit_live_vault,
             export_html_report,
             export_markdown_report,
             export_csv_report,
