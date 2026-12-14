@@ -119,7 +119,7 @@ jobs:
           mkdir -p linux-dist
           tar -czvf linux-dist/pqcanary-linux-x86_64.tar.gz -C target/x86_64-unknown-linux-gnu/release pqcanary pqcanary-mcp
           tar -czvf linux-dist/pqcanary-linux-x86_64-musl.tar.gz -C target/x86_64-unknown-linux-musl/release pqcanary pqcanary-mcp
-          RELEASE_TAG="v0.1.2"
+          RELEASE_TAG="v$(awk -F'"' '/^version = / { print $2; exit }' core/Cargo.toml)"
           case "${GITHUB_REF_NAME:-}" in v*) RELEASE_TAG="${GITHUB_REF_NAME}" ;; esac
           cp linux-dist/pqcanary-linux-x86_64-musl.tar.gz "linux-dist/pqcanary-${RELEASE_TAG}-x86_64-unknown-linux-musl.tar.gz"
           cp target/x86_64-unknown-linux-gnu/release/pqcanary linux-dist/pqcanary-linux-x64-cli
@@ -177,7 +177,7 @@ jobs:
           cargo build --release --target aarch64-unknown-linux-musl --bin pqcanary --bin pqcanary-mcp
           mkdir -p linux-arm64-dist
           tar -czvf linux-arm64-dist/pqcanary-linux-aarch64.tar.gz -C target/aarch64-unknown-linux-musl/release pqcanary pqcanary-mcp
-          RELEASE_TAG="v0.1.2"
+          RELEASE_TAG="v$(awk -F'"' '/^version = / { print $2; exit }' core/Cargo.toml)"
           case "${GITHUB_REF_NAME:-}" in v*) RELEASE_TAG="${GITHUB_REF_NAME}" ;; esac
           cp linux-arm64-dist/pqcanary-linux-aarch64.tar.gz "linux-arm64-dist/pqcanary-${RELEASE_TAG}-aarch64-unknown-linux-musl.tar.gz"
 
@@ -206,7 +206,7 @@ jobs:
           mkdir -p macos-dist
           tar -czvf macos-dist/pqcanary-darwin-arm64.tar.gz -C target/aarch64-apple-darwin/release pqcanary pqcanary-mcp
           tar -czvf macos-dist/pqcanary-darwin-x86_64.tar.gz -C target/x86_64-apple-darwin/release pqcanary pqcanary-mcp
-          RELEASE_TAG="v0.1.2"
+          RELEASE_TAG="v$(awk -F'"' '/^version = / { print $2; exit }' core/Cargo.toml)"
           case "${GITHUB_REF_NAME:-}" in v*) RELEASE_TAG="${GITHUB_REF_NAME}" ;; esac
           cp macos-dist/pqcanary-darwin-arm64.tar.gz "macos-dist/pqcanary-${RELEASE_TAG}-aarch64-apple-darwin.tar.gz"
           cp macos-dist/pqcanary-darwin-x86_64.tar.gz "macos-dist/pqcanary-${RELEASE_TAG}-x86_64-apple-darwin.tar.gz"
@@ -393,7 +393,8 @@ jobs:
           cd dist
           sha256sum * > SHA256SUMS.txt
           echo "=== Generating Verified Homebrew Formula (pqcanary.rb) ==="
-          REL_TAG="${GITHUB_REF_NAME:-v0.1.2}"
+          REL_TAG="v$(awk -F'"' '/^version = / { print $2; exit }' ../core/Cargo.toml)"
+          case "${GITHUB_REF_NAME:-}" in v*) REL_TAG="${GITHUB_REF_NAME}" ;; esac
           REL_VER="${REL_TAG#v}"
           cp ../packaging/homebrew/pqcanary.rb ./pqcanary.rb
           sed -i "s/version \"[^\"]*\"/version \"${REL_VER}\"/g" ./pqcanary.rb

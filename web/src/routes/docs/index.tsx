@@ -5,13 +5,19 @@ export default function DocsIndex() {
     <div style={{ "min-height": "100dvh", width: "100%", "overflow-x": "hidden", background: "#0C0A09" }}>
     <main style={{ "max-width": "900px", margin: "0 auto", padding: "max(2.5rem, calc(env(safe-area-inset-top, 0px) + 1.5rem)) max(1.25rem, env(safe-area-inset-right, 0px)) max(3rem, calc(env(safe-area-inset-bottom, 0px) + 2rem)) max(1.25rem, env(safe-area-inset-left, 0px))", "font-family": "system-ui, -apple-system, sans-serif", color: "#F5F5F4", "line-height": "1.7" }}>
       <Title>PQCanary Documentation & Architectural Manual | Post-Quantum Security</Title>
-      <Meta name="description" content="Official documentation for PQCanary: NIST FIPS 203/204 cryptographic scanning, universal binary installation, CBOM generation, and concolic SMT verification." />
+      <Meta name="description" content="Official documentation for PQCanary: NIST FIPS 203/204/205 cryptographic scanning, universal binary installation, CBOM generation, and concolic SMT verification." />
+      <Meta property="og:type" content="website" />
+      <Meta property="og:site_name" content="PQCanary" />
+      <Meta property="og:url" content="https://pqcanary.iqumnov.com/docs" />
       <Meta property="og:title" content="PQCanary Documentation & Architectural Manual" />
-      <Meta property="og:description" content="Official documentation for PQCanary: NIST FIPS 203/204 cryptographic scanning, universal binary installation, CBOM generation, and concolic SMT verification." />
+      <Meta property="og:description" content="Official documentation for PQCanary: NIST FIPS 203/204/205 cryptographic scanning, universal binary installation, CBOM generation, and concolic SMT verification." />
       <Meta property="og:image" content="https://pqcanary.iqumnov.com/og-banner.png" />
       <Meta name="twitter:card" content="summary_large_image" />
+      <Meta name="twitter:title" content="PQCanary Documentation & Architectural Manual" />
+      <Meta name="twitter:description" content="Official documentation for PQCanary: NIST FIPS 203/204/205 cryptographic scanning, universal binary installation, CBOM generation, and concolic SMT verification." />
       <Meta name="twitter:image" content="https://pqcanary.iqumnov.com/og-banner.png" />
       <Link rel="canonical" href="https://pqcanary.iqumnov.com/docs" />
+      <Link rel="icon" type="image/svg+xml" href="/PQCanary.svg" />
 
       <nav style={{ "margin-bottom": "2rem" }}>
         <a href="/" style={{ color: "#F59E0B", "text-decoration": "none", "font-size": "0.95rem", "font-weight": "500" }}>

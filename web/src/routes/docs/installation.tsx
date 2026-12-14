@@ -7,12 +7,18 @@ export default function InstallationDoc() {
     <main style={{ "max-width": "860px", margin: "0 auto", padding: "max(2.5rem, calc(env(safe-area-inset-top, 0px) + 1.5rem)) max(1.25rem, env(safe-area-inset-right, 0px)) max(3rem, calc(env(safe-area-inset-bottom, 0px) + 2rem)) max(1.25rem, env(safe-area-inset-left, 0px))", "font-family": "system-ui, -apple-system, sans-serif", color: "#F5F5F4", "line-height": "1.7" }}>
       <Title>Installation &amp; Standalone Binaries | PQCanary Documentation</Title>
       <Meta name="description" content="Install PQCanary across Linux (glibc & Void/Alpine musl), macOS, Windows, Cargo, and Docker. Zero external dependencies required." />
+      <Meta property="og:type" content="article" />
+      <Meta property="og:site_name" content="PQCanary" />
+      <Meta property="og:url" content="https://pqcanary.iqumnov.com/docs/installation" />
       <Meta property="og:title" content="Installation &amp; Standalone Binaries | PQCanary Documentation" />
       <Meta property="og:description" content="Install PQCanary across Linux (glibc & Void/Alpine musl), macOS, Windows, Cargo, and Docker. Zero external dependencies required." />
       <Meta property="og:image" content="https://pqcanary.iqumnov.com/og-banner.png" />
       <Meta name="twitter:card" content="summary_large_image" />
+      <Meta name="twitter:title" content="Installation &amp; Standalone Binaries | PQCanary Documentation" />
+      <Meta name="twitter:description" content="Install PQCanary across Linux (glibc & Void/Alpine musl), macOS, Windows, Cargo, and Docker. Zero external dependencies required." />
       <Meta name="twitter:image" content="https://pqcanary.iqumnov.com/og-banner.png" />
       <Link rel="canonical" href="https://pqcanary.iqumnov.com/docs/installation" />
+      <Link rel="icon" type="image/svg+xml" href="/PQCanary.svg" />
 
       <nav style={{ "margin-bottom": "2rem" }}>
         <a href="/docs" style={{ color: "#F59E0B", "text-decoration": "none", "font-size": "0.95rem", "font-weight": "500" }}>

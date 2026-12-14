@@ -4,7 +4,8 @@ import {
   type RuntimeProcessAuditReport,
   type QrammScore,
   type HndlEvaluationReport,
-  type DecoherenceReport
+  type DecoherenceReport,
+  type HsmAuditReport
 } from './tauri';
 
 export interface FullAuditReportBundle {
@@ -17,6 +18,7 @@ export interface FullAuditReportBundle {
   qrammScore?: QrammScore | null;
   hndlReport?: HndlEvaluationReport | null;
   decoherenceReport?: DecoherenceReport | null;
+  hsmAuditReport?: HsmAuditReport | null;
   cbomJson?: string | null;
 }
 
@@ -56,6 +58,7 @@ export function generateFullAuditJson(bundle: FullAuditReportBundle): string {
     qramm: bundle.qrammScore || null,
     hndl: bundle.hndlReport || null,
     decoherence: bundle.decoherenceReport || null,
+    hsm_audit: bundle.hsmAuditReport || null,
     cbom: bundle.cbomJson ? (typeof bundle.cbomJson === 'string' ? safeJsonParse(bundle.cbomJson) : bundle.cbomJson) : null
   };
   return JSON.stringify(report, null, 2);
@@ -481,7 +484,7 @@ ${embeddedJson}
     <h2 class="section-title">Diagnostic Findings (${findings.length})</h2>
     <div id="findings-list">
       ${findings.length === 0 ? '<div class="finding-card" style="color: #10b981; text-align: center; padding: 2rem;">Zero post-quantum security deficits or classical cryptographic vulnerabilities detected in code input.</div>' : ''}
-      ${findings.map((f, i) => `
+      ${findings.map((f) => `
         <div class="finding-card">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
             <span class="badge badge-${safeBadgeClass(f.severity)}">${escapeHtml(f.severity)}</span>

@@ -30,6 +30,7 @@ import {
   compareBaseline,
   simulateDecoherence,
   scanBinaryFile,
+  scanKeystore,
   evaluateHndlRisk,
   auditRuntimeProcesses,
   fetchFleetMeshSummary,
@@ -43,6 +44,7 @@ import {
   generateMigrationRoadmap,
   generateReencryptPlaybookClient,
   generateK8sMeshRemediationClient,
+  auditHsmDeviceClient,
   exportOscalComplianceClient,
   analyzeEbpfHandshakeClient,
   generateEbpfProbeClient,
@@ -1805,7 +1807,7 @@ export default function Home() {
     if (isReportContent(target)) {
       try {
         const bundle = parseReportFile(target, "Universal Input");
-        if (bundle && (bundle.findings.length > 0 || bundle.hostAuditReport || bundle.runtimeProcessReport || bundle.qrammScore)) {
+        if (bundle && (bundle.findings.length > 0 || bundle.hostAuditReport || bundle.runtimeProcessReport || bundle.qrammScore || bundle.hsmAuditReport)) {
           applyImportedReportBundle(bundle, "Imported Audit Report");
           return;
         }
@@ -2000,8 +2002,28 @@ export default function Home() {
       finishAudit();
       return;
     }
+    const parseDeclaredHsmProfile = (rawText: string) => {
+      const providerMatch = /\b(thales|luna|entrust|nshield|cloudhsm|yubikey|yubihsm|kmip|pkcs#?11|cryptoki)\b/i.exec(rawText);
+      const firmwareMatch = /\b(?:firmware(?:[_\s-]*version)?|fw[_\s-]*version)\s*[:=]\s*["']?v?([0-9]+\.[0-9]+(?:\.[0-9A-Za-z._-]+)?)["']?/i.exec(rawText);
+      if (!providerMatch || !firmwareMatch) return null;
+      const rawProv = providerMatch[1].toLowerCase();
+      const provider = rawProv.includes("yubi") ? "yubikey" : rawProv.replace("#", "");
+      const labelMatch = /\b(?:token[_\s-]*label|slot[_\s-]*label|label)\s*[:=]\s*["']?([A-Za-z0-9._ -]{2,48})["']?/i.exec(rawText);
+      const keysMatch = /\b(?:keys[_\s-]*stored|total[_\s-]*keys|key[_\s-]*count)\s*[:=]\s*([0-9]{1,7})\b/i.exec(rawText);
+      const hasMlKem = /\b(?:CKM_ML_KEM(?:_KEY_PAIR_GEN)?|ml[_-]?kem\s*[:=]\s*true)\b/i.test(rawText);
+      const hasMlDsa = /\b(?:CKM_ML_DSA(?:_KEY_PAIR_GEN)?|ml[_-]?dsa\s*[:=]\s*true)\b/i.test(rawText);
+      return {
+        provider,
+        label: (labelMatch?.[1] || "Declared-HSM-Token").trim(),
+        firmware: firmwareMatch[1],
+        keys: keysMatch ? parseInt(keysMatch[1], 10) : 0,
+        mlKem: hasMlKem,
+        mlDsa: hasMlDsa,
+      };
+    };
+
     // Branch B: Code Snippet Mode (uses compiled Rust WASM engine when available, with JS fallback)
-    else if (inputKind === "Source Code Snippet") {
+    if (inputKind === "Source Code Snippet") {
       clearAllEngineReports();
       let snippetFindings: ComprehensiveFinding[];
       if (wasm?.scan_source) {
@@ -2012,6 +2034,42 @@ export default function Home() {
         }
       } else {
         snippetFindings = scanFilesClientSide([{ path: "snippet.js", content: target }]);
+      }
+      if (
+        /-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY|CERTIFICATE|PKCS7)-----|\bssh-(?:rsa|dss|ed25519)\s+AAAA|\becdsa-sha2-nistp\d+\s+AAAA|\bkubernetes\.io\/tls\b/.test(target)
+      ) {
+        try {
+          const ksReport = await scanKeystore("snippet.pem", undefined, undefined, target);
+          if (Array.isArray(ksReport?.findings) && ksReport.findings.length > 0) {
+            const existingKeys = new Set(snippetFindings.map((f) => `${f.line_number}:${f.rule_id || f.vulnerability_class}`));
+            for (const kf of ksReport.findings) {
+              const key = `${kf.line_number}:${kf.rule_id || kf.vulnerability_class}`;
+              if (!existingKeys.has(key)) {
+                existingKeys.add(key);
+                snippetFindings.push(kf);
+              }
+            }
+          }
+        } catch {
+          // Non-fatal if keystore parser backend is unavailable
+        }
+      }
+      const declaredHsmInSnippet = parseDeclaredHsmProfile(target);
+      if (declaredHsmInSnippet) {
+        tasks.push(
+          Promise.resolve(
+            auditHsmDeviceClient(
+              declaredHsmInSnippet.provider,
+              declaredHsmInSnippet.label,
+              declaredHsmInSnippet.firmware,
+              declaredHsmInSnippet.keys,
+              declaredHsmInSnippet.mlKem,
+              declaredHsmInSnippet.mlDsa
+            )
+          )
+            .then((res) => setHsmAuditReport(res))
+            .catch(() => { })
+        );
       }
       const filteredSnippetFindings = filterBySeverityAndIgnore(snippetFindings);
       setScanResults(filteredSnippetFindings);
@@ -2446,8 +2504,24 @@ export default function Home() {
       );
     }
 
-    // HSM profile audits require explicit user-provided firmware and PKCS#11 capability parameters (HSM tab);
-    // do not synthesize speculative firmware versions solely from target keywords.
+    // HSM profile audits only run when explicit firmware and provider parameters are declared in input
+    const declaredHsm = parseDeclaredHsmProfile(target);
+    if (declaredHsm) {
+      tasks.push(
+        Promise.resolve(
+          auditHsmDeviceClient(
+            declaredHsm.provider,
+            declaredHsm.label,
+            declaredHsm.firmware,
+            declaredHsm.keys,
+            declaredHsm.mlKem,
+            declaredHsm.mlDsa
+          )
+        )
+          .then((res) => setHsmAuditReport(res))
+          .catch(() => { })
+      );
+    }
 
     tasks.push(
       Promise.resolve(exportOscalComplianceClient(target.slice(0, 40) || "Production Target", actionableFilteredFindings))
@@ -2847,6 +2921,7 @@ export default function Home() {
     setQrammScore(bundle.qrammScore ?? null);
     setHndlReport(bundle.hndlReport ?? null);
     setDecoherenceReport(bundle.decoherenceReport ?? null);
+    setHsmAuditReport(bundle.hsmAuditReport ?? null);
     setCbomJson(bundle.cbomJson ?? null);
     if (bundle.timestamp) setAuditTimestamp(bundle.timestamp);
     if (bundle.target && bundle.target !== "Imported Findings" && bundle.target !== "CBOM Manifest") {
@@ -3140,6 +3215,7 @@ export default function Home() {
     qrammScore: qrammScore(),
     hndlReport: hndlReport(),
     decoherenceReport: decoherenceReport(),
+    hsmAuditReport: hsmAuditReport(),
     cbomJson: cbomJson(),
   });
 

@@ -16,12 +16,9 @@ export function ScannerSeoAndBackdrops(props: ScannerSeoAndBackdropsProps) {
       <Title>PQCanary | Enterprise Post-Quantum Cryptographic Security Platform</Title>
       <Meta name="description" content="Universal enterprise post-quantum cryptographic security scanner, NIST FIPS 203/204/205 audit engine, Z3 concolic solver, and CycloneDX 1.7 CBOM generator." />
       <Meta name="keywords" content="post-quantum cryptography, PQC, quantum security, NIST FIPS 203, ML-KEM, ML-DSA, CBOM, CycloneDX, cryptographic bill of materials, AST scanner, quantum safe, cybersecurity, Z3 concolic" />
-      <Meta name="author" content="Matvei Igumnov" />
-      <Meta name="robots" content="index, follow" />
 
       {/* Canonical Link & Favicons */}
       <Link rel="canonical" href="https://pqcanary.iqumnov.com/" />
-      <Link rel="manifest" href="/manifest.webmanifest" />
       <Link rel="icon" type="image/svg+xml" href={props.isDarkMode() ? "/PQCanary-dark.svg" : "/PQCanary.svg"} />
       <Link rel="alternate icon" type="image/png" href="/favicon.png" />
 

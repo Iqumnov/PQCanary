@@ -340,32 +340,6 @@ export interface CloudKmsReport {
   keys: KmsKeyAudit[];
 }
 
-export interface CbomDriftReport {
-  base_version: number;
-  target_version: number;
-  base_total_assets: number;
-  target_total_assets: number;
-  added_count: number;
-  removed_count: number;
-  modified_count: number;
-  downgraded_count: number;
-  drift_score_percent: number;
-  status: string;
-  diffs: Array<{
-    component_name: string;
-    asset_type: string;
-    change_type: string;
-    old_algorithm?: string;
-    new_algorithm?: string;
-    old_quantum_refinement?: string;
-    new_quantum_refinement?: string;
-    old_key_size?: number;
-    new_key_size?: number;
-    details: string;
-  }>;
-  recommendations: string[];
-}
-
 export interface MtuAnalysisResult {
   algorithm: string;
   mtu_bytes: number;
@@ -435,17 +409,6 @@ export interface ReencryptPlaybook {
   phase2_batch_worker_script: string;
   phase3_cutover_terraform: string;
   execution_instructions: string[];
-}
-
-export interface EbpfHandshakeAnalysis {
-  direction: string;
-  sni_host?: string;
-  offered_groups: Array<{ group_id: number; name: string; is_post_quantum: boolean; is_hybrid: boolean }>;
-  has_post_quantum_capability: boolean;
-  is_quantum_safe: boolean;
-  risk_summary: string;
-  source_address: string;
-  destination_address: string;
 }
 
 export interface K8sMeshRemediation {

@@ -24,12 +24,18 @@ export default function CliReferenceDoc() {
     <main style={{ "max-width": "860px", margin: "0 auto", padding: "max(2.5rem, calc(env(safe-area-inset-top, 0px) + 1.5rem)) max(1.25rem, env(safe-area-inset-right, 0px)) max(3rem, calc(env(safe-area-inset-bottom, 0px) + 2rem)) max(1.25rem, env(safe-area-inset-left, 0px))", "font-family": "system-ui, -apple-system, sans-serif", color: "#F5F5F4", "line-height": "1.7" }}>
       <Title>CLI Command Reference Manual | PQCanary Documentation</Title>
       <Meta name="description" content="Complete command-line interface (CLI) manual for PQCanary: subcommands, flags, options, exit codes, and environment variables." />
+      <Meta property="og:type" content="article" />
+      <Meta property="og:site_name" content="PQCanary" />
+      <Meta property="og:url" content="https://pqcanary.iqumnov.com/docs/cli-reference" />
       <Meta property="og:title" content="CLI Command Reference Manual | PQCanary Documentation" />
       <Meta property="og:description" content="Complete command-line interface (CLI) manual for PQCanary: subcommands, flags, options, exit codes, and environment variables." />
       <Meta property="og:image" content="https://pqcanary.iqumnov.com/og-banner.png" />
       <Meta name="twitter:card" content="summary_large_image" />
+      <Meta name="twitter:title" content="CLI Command Reference Manual | PQCanary Documentation" />
+      <Meta name="twitter:description" content="Complete command-line interface (CLI) manual for PQCanary: subcommands, flags, options, exit codes, and environment variables." />
       <Meta name="twitter:image" content="https://pqcanary.iqumnov.com/og-banner.png" />
       <Link rel="canonical" href="https://pqcanary.iqumnov.com/docs/cli-reference" />
+      <Link rel="icon" type="image/svg+xml" href="/PQCanary.svg" />
 
       <nav style={{ "margin-bottom": "2rem" }}>
         <a href="/docs" style={{ color: "#F59E0B", "text-decoration": "none", "font-size": "0.95rem", "font-weight": "500" }}>

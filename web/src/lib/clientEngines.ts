@@ -1,7 +1,7 @@
 // PQCanary Client-Side WASM & Offline Cryptographic Synthesis and Evaluation Engines
 
 import { wasmModule } from './wasmRuntime';
-import type { AcvpKatReport, AgilityReport, AutonomousPullRequest, BinaryPatchResult, CbomAttestationEnvelope, CbomDatalakePlan, CmvpCertificateRecord, CompositeCertDetails, CompositeCertReport, ComprehensiveFinding, ConstantTimeReport, DbEnvelopeMigrationPlan, DowngradeSimulationReport, DynamicSymbolAuditReport, DynamicSymbolOccurrence, FirmwareAttestationReport, HbsStateAuditReport, HsmAuditReport, K8sMeshRemediation, KatVectorResult, KerberosAuditReport, KmipBatchOperationResult, LatencyDistribution, MigrationRoadmap, MtuAnalysisResult, OscalComplianceReport, OtelBatchPayload, Pkcs11InterrogationReport, Pkcs11MechanismAudit, PqcAcmeEnrollmentPlan, PqcLatencyProfileReport, QrngEntropyReport, ReencryptPlaybook, RuntimeShimPayload, TlsHandshakeAnalysis, TranslationValidationReport, VpnAuditReport, WatchCycleDeltaReport } from './types';
+import type { AcvpKatReport, AgilityReport, AutonomousPullRequest, BinaryPatchResult, CbomAttestationEnvelope, CbomDatalakePlan, CmvpCertificateRecord, CompositeCertDetails, CompositeCertReport, ComprehensiveFinding, ConstantTimeReport, DbEnvelopeMigrationPlan, DynamicSymbolAuditReport, DynamicSymbolOccurrence, FirmwareAttestationReport, HbsStateAuditReport, HsmAuditReport, K8sMeshRemediation, KatVectorResult, KerberosAuditReport, KmipBatchOperationResult, MigrationRoadmap, MtuAnalysisResult, OscalComplianceReport, OtelBatchPayload, Pkcs11InterrogationReport, Pkcs11MechanismAudit, PqcAcmeEnrollmentPlan, QrngEntropyReport, ReencryptPlaybook, RuntimeShimPayload, TlsHandshakeAnalysis, TranslationValidationReport, VpnAuditReport, WatchCycleDeltaReport } from './types';
 
 /** Analyze network MTU and TCP packet fragmentation risk */
 export async function analyzePqcMtu(algorithm: string, mtu: number = 1500, isIpv6: boolean = false): Promise<MtuAnalysisResult> {
@@ -389,27 +389,6 @@ export function generateAutonomousPrClient(repoName: string, branch: string, com
       base: baseBranch,
       affected_files: affectedFiles
     }, null, 2)
-  };
-}
-
-/** Client helper: Offline policy-matrix model via WASM (only when explicitly invoked offline) */
-export function simulateQuantumDowngradeClient(target: string, strict: boolean = false): DowngradeSimulationReport {
-  const fn = wasmModule.WasmScanner?.simulate_quantum_downgrade;
-  if (fn) {
-    try {
-      const res = fn(target, strict);
-      return JSON.parse(res);
-    } catch {
-      // WASM call failed
-    }
-  }
-  return {
-    target,
-    overall_quantum_downgrade_resilience: 'UNPROBED_WASM_OR_DAEMON_REQUIRED',
-    total_vectors_tested: 0,
-    resilient_count: 0,
-    vulnerable_count: 0,
-    results: []
   };
 }
 
@@ -1051,40 +1030,6 @@ export function planCbomDatalakeClient(
     regression_downgrade_tracker_sql: `SELECT repository_id, algorithm_name, scan_timestamp FROM fleet_cbom_assets WHERE is_post_quantum = false ORDER BY scan_timestamp DESC;`,
     cnsa20_compliance_status_sql: `SELECT repository_id, SUM(CASE WHEN algorithm_name LIKE 'ML%' THEN 1 ELSE 0 END) AS cnsa2_compliant_count FROM fleet_cbom_assets GROUP BY repository_id;`,
     total_assets_batched: parsedRows.length
-  };
-}
-
-// ─── Engine 26: Full In-Flight PQC TLS 1.3 / SSH Latency & Jitter Profiler ───
-
-
-
-
-export function profilePqcHandshakeClient(
-  target: string = '',
-  samples: number = 10,
-  baseRttMs: number = 0
-): PqcLatencyProfileReport {
-  if (wasmModule && wasmModule.WasmScanner && wasmModule.WasmScanner.profile_pqc_handshake) {
-    try {
-      const res = wasmModule.WasmScanner.profile_pqc_handshake(target, samples, baseRttMs);
-      return JSON.parse(res);
-    } catch {
-      // WASM call failed
-    }
-  }
-  const emptyDist: LatencyDistribution = { min_ms: 0, mean_ms: 0, median_p50_ms: 0, p95_ms: 0, p99_ms: 0, jitter_ms: 0, sample_probes_count: 0 };
-  return {
-    target_endpoint: target,
-    base_network_rtt_ms: 0,
-    classical_x25519_profile: emptyDist,
-    hybrid_x25519_mlkem768_profile: emptyDist,
-    pure_mlkem1024_profile: emptyDist,
-    benchmarks: [],
-    latency_inflation_percent: 0,
-    sla_breach_detected: false,
-    recommendations: [
-      'Live empirical PQC handshake profiling requires the PQCanary API daemon (`pqcanary serve`) or CLI (`pqcanary profile-pqc <host:port>`).'
-    ]
   };
 }
 

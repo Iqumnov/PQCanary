@@ -61,9 +61,6 @@ button:focus:not(:focus-visible) {
   outline: none !important;
 }
 
-html {
-  font-size: 16px;
-}
 @media (max-width: 640px) {
   html {
     font-size: 15px;
@@ -225,13 +222,7 @@ button {
 #btn-toggle-menu,
 #btn-folder-picker,
 #btn-file-picker,
-#btn-binary-picker,
 #btn-audit-system,
-#btn-audit-host,
-#btn-runtime-processes,
-#btn-hndl-advisor,
-#btn-fleet-mesh,
-#btn-compare-baseline,
 .pq-nav-arrow-btn {
   transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1),
               opacity 0.35s cubic-bezier(0.16, 1, 0.3, 1),
@@ -246,13 +237,7 @@ button {
 #btn-toggle-menu:not(.pq-btn-hidden):hover,
 #btn-folder-picker:not(:disabled):hover,
 #btn-file-picker:not(:disabled):hover,
-#btn-binary-picker:not(:disabled):hover,
 #btn-audit-system:not(:disabled):hover,
-#btn-audit-host:not(:disabled):hover,
-#btn-runtime-processes:not(:disabled):hover,
-#btn-hndl-advisor:not(:disabled):hover,
-#btn-fleet-mesh:not(:disabled):hover,
-#btn-compare-baseline:not(:disabled):hover,
 .pq-nav-arrow-btn:not(.pq-arrow-hidden):hover {
   transform: scale(1.06) !important;
 }
@@ -265,13 +250,7 @@ button {
 #btn-toggle-menu:not(.pq-btn-hidden):active,
 #btn-folder-picker:not(:disabled):active,
 #btn-file-picker:not(:disabled):active,
-#btn-binary-picker:not(:disabled):active,
 #btn-audit-system:not(:disabled):active,
-#btn-audit-host:not(:disabled):active,
-#btn-runtime-processes:not(:disabled):active,
-#btn-hndl-advisor:not(:disabled):active,
-#btn-fleet-mesh:not(:disabled):active,
-#btn-compare-baseline:not(:disabled):active,
 .pq-nav-arrow-btn:not(.pq-arrow-hidden):active {
   transform: scale(0.94) !important;
   transition: transform 0.08s ease-out !important;
@@ -335,41 +314,11 @@ button {
 #btn-file-picker:active,
 #btn-file-picker:focus,
 #btn-file-picker:focus-visible,
-#btn-binary-picker,
-#btn-binary-picker:hover,
-#btn-binary-picker:active,
-#btn-binary-picker:focus,
-#btn-binary-picker:focus-visible,
 #btn-audit-system,
 #btn-audit-system:hover,
 #btn-audit-system:active,
 #btn-audit-system:focus,
-#btn-audit-system:focus-visible,
-#btn-audit-host,
-#btn-audit-host:hover,
-#btn-audit-host:active,
-#btn-audit-host:focus,
-#btn-audit-host:focus-visible,
-#btn-runtime-processes,
-#btn-runtime-processes:hover,
-#btn-runtime-processes:active,
-#btn-runtime-processes:focus,
-#btn-runtime-processes:focus-visible,
-#btn-hndl-advisor,
-#btn-hndl-advisor:hover,
-#btn-hndl-advisor:active,
-#btn-hndl-advisor:focus,
-#btn-hndl-advisor:focus-visible,
-#btn-fleet-mesh,
-#btn-fleet-mesh:hover,
-#btn-fleet-mesh:active,
-#btn-fleet-mesh:focus,
-#btn-fleet-mesh:focus-visible,
-#btn-compare-baseline,
-#btn-compare-baseline:hover,
-#btn-compare-baseline:active,
-#btn-compare-baseline:focus,
-#btn-compare-baseline:focus-visible {
+#btn-audit-system:focus-visible {
   background: transparent !important;
 }
 
@@ -382,83 +331,6 @@ button {
 .pq-scroll-fade-mask {
   mask-image: linear-gradient(to bottom, transparent 0px, black 36px, black calc(100% - 36px), transparent 100%);
   -webkit-mask-image: linear-gradient(to bottom, transparent 0px, black 36px, black calc(100% - 36px), transparent 100%);
-}
-
-/* Viewport Dynamic Scroll Fade Masks for Main Content Scroller */
-.pq-main-scroll-mask-none {
-  mask-image: none !important;
-  -webkit-mask-image: none !important;
-}
-
-.pq-main-scroll-mask {
-  mask-image: linear-gradient(
-    to bottom,
-    transparent 0px,
-    rgba(0, 0, 0, 0.08) 10px,
-    rgba(0, 0, 0, 0.35) 24px,
-    rgba(0, 0, 0, 0.8) 38px,
-    black 50px,
-    black calc(100% - 50px),
-    rgba(0, 0, 0, 0.8) calc(100% - 38px),
-    rgba(0, 0, 0, 0.35) calc(100% - 24px),
-    rgba(0, 0, 0, 0.08) calc(100% - 10px),
-    transparent 100%
-  );
-  -webkit-mask-image: linear-gradient(
-    to bottom,
-    transparent 0px,
-    rgba(0, 0, 0, 0.08) 10px,
-    rgba(0, 0, 0, 0.35) 24px,
-    rgba(0, 0, 0, 0.8) 38px,
-    black 50px,
-    black calc(100% - 50px),
-    rgba(0, 0, 0, 0.8) calc(100% - 38px),
-    rgba(0, 0, 0, 0.35) calc(100% - 24px),
-    rgba(0, 0, 0, 0.08) calc(100% - 10px),
-    transparent 100%
-  );
-}
-
-.pq-main-scroll-mask-top-solid {
-  mask-image: linear-gradient(
-    to bottom,
-    black 0px,
-    black calc(100% - 50px),
-    rgba(0, 0, 0, 0.8) calc(100% - 38px),
-    rgba(0, 0, 0, 0.35) calc(100% - 24px),
-    rgba(0, 0, 0, 0.08) calc(100% - 10px),
-    transparent 100%
-  );
-  -webkit-mask-image: linear-gradient(
-    to bottom,
-    black 0px,
-    black calc(100% - 50px),
-    rgba(0, 0, 0, 0.8) calc(100% - 38px),
-    rgba(0, 0, 0, 0.35) calc(100% - 24px),
-    rgba(0, 0, 0, 0.08) calc(100% - 10px),
-    transparent 100%
-  );
-}
-
-.pq-main-scroll-mask-bottom-solid {
-  mask-image: linear-gradient(
-    to bottom,
-    transparent 0px,
-    rgba(0, 0, 0, 0.08) 10px,
-    rgba(0, 0, 0, 0.35) 24px,
-    rgba(0, 0, 0, 0.8) 38px,
-    black 50px,
-    black 100%
-  );
-  -webkit-mask-image: linear-gradient(
-    to bottom,
-    transparent 0px,
-    rgba(0, 0, 0, 0.08) 10px,
-    rgba(0, 0, 0, 0.35) 24px,
-    rgba(0, 0, 0, 0.8) 38px,
-    black 50px,
-    black 100%
-  );
 }
 
 /* Sleek subtle scrollbar for universal audit input when large multiline text is entered */
@@ -780,7 +652,7 @@ pre, code {
   #btn-file-picker,
   #btn-folder-picker,
   #audit-loading-indicator,
-  .universal-input-container,
+  #primary-input-container,
   textarea,
   input,
   select,
@@ -791,7 +663,6 @@ pre, code {
 
   main,
   #audit-results-dashboard,
-  #report-card-container,
   [id^="card-"] {
     display: block !important;
     background: #ffffff !important;

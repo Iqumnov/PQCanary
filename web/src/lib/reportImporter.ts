@@ -4,7 +4,8 @@ import {
   type RuntimeProcessAuditReport,
   type QrammScore,
   type HndlEvaluationReport,
-  type DecoherenceReport
+  type DecoherenceReport,
+  type HsmAuditReport
 } from './tauri';
 
 export interface ImportedReportBundle {
@@ -24,6 +25,7 @@ export interface ImportedReportBundle {
   qrammScore?: QrammScore | null;
   hndlReport?: HndlEvaluationReport | null;
   decoherenceReport?: DecoherenceReport | null;
+  hsmAuditReport?: HsmAuditReport | null;
   cbomJson?: string | null;
   rawReport?: any;
 }
@@ -56,10 +58,10 @@ export function isReportContent(content: string, filename?: string): boolean {
       if (parsed.$schema?.includes('pqcanary') || parsed.format === 'pqcanary-audit-report' || parsed.generator?.includes('PQCanary')) {
         return true;
       }
-      if (parsed.security_grade && (parsed.findings || parsed.host_audit || parsed.runtime_processes)) {
+      if (parsed.security_grade && (parsed.findings || parsed.host_audit || parsed.runtime_processes || parsed.hsm_audit)) {
         return true;
       }
-      if (parsed.securityGrade && (parsed.findings || parsed.hostAuditReport)) {
+      if (parsed.securityGrade && (parsed.findings || parsed.hostAuditReport || parsed.hsmAuditReport)) {
         return true;
       }
       // CycloneDX CBOM
@@ -125,8 +127,8 @@ export function parseReportFile(content: string, filename?: string): ImportedRep
         parsed.$schema?.includes('pqcanary') ||
         parsed.format === 'pqcanary-audit-report' ||
         parsed.generator?.includes('PQCanary') ||
-        (parsed.security_grade && (parsed.findings || parsed.host_audit || parsed.runtime_processes)) ||
-        (parsed.securityGrade && (parsed.findings || parsed.hostAuditReport))
+        (parsed.security_grade && (parsed.findings || parsed.host_audit || parsed.runtime_processes || parsed.hsm_audit)) ||
+        (parsed.securityGrade && (parsed.findings || parsed.hostAuditReport || parsed.hsmAuditReport))
       ) {
         const secGrade = parsed.security_grade || parsed.securityGrade || deriveSecurityGrade(parsed.findings || []);
         const rawFindings: ComprehensiveFinding[] = (parsed.findings || []).map(normalizeFinding);
@@ -135,6 +137,7 @@ export function parseReportFile(content: string, filename?: string): ImportedRep
         const qramm: QrammScore | null = parsed.qramm || parsed.qrammScore || null;
         const hndl: HndlEvaluationReport | null = parsed.hndl || parsed.hndlReport || null;
         const deco: DecoherenceReport | null = parsed.decoherence || parsed.decoherenceReport || null;
+        const hsmRep: HsmAuditReport | null = parsed.hsm_audit || parsed.hsmAuditReport || null;
         const cbom: string | null = typeof parsed.cbom === 'string' ? parsed.cbom : (parsed.cbom ? JSON.stringify(parsed.cbom, null, 2) : null);
 
         return {
@@ -149,6 +152,7 @@ export function parseReportFile(content: string, filename?: string): ImportedRep
           qrammScore: qramm,
           hndlReport: hndl,
           decoherenceReport: deco,
+          hsmAuditReport: hsmRep,
           cbomJson: cbom,
           rawReport: parsed,
         };
