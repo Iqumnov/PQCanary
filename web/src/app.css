@@ -5,7 +5,7 @@
 
 html {
   font-size: 16px;
-  overflow-x: hidden;
+  overflow-x: clip;
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   overscroll-behavior: none;
@@ -61,12 +61,6 @@ button:focus:not(:focus-visible) {
   outline: none !important;
 }
 
-@media (max-width: 640px) {
-  html {
-    font-size: 15px;
-  }
-}
-
 html, body, #root, #app {
   margin: 0 !important;
   padding: 0 !important;
@@ -74,9 +68,8 @@ html, body, #root, #app {
   max-width: 100% !important;
   min-height: 100vh !important;
   min-height: 100dvh !important;
+  overflow-x: clip !important;
   overscroll-behavior: none !important;
-  
-  
   box-sizing: border-box !important;
   transition: background-color 0.28s cubic-bezier(0.16, 1, 0.3, 1), color 0.28s cubic-bezier(0.16, 1, 0.3, 1) !important;
   user-select: text !important;
@@ -107,16 +100,44 @@ html, body, #root, #app {
   font-family: inherit !important;
   font-size: 0.85rem !important;
 }
-@media (max-width: 640px) {
-  [data-unified-sidebar] input,
-  [data-unified-sidebar] select {
-    font-size: 0.8rem !important;
-  }
-}
 #universal-audit-input,
 #primary-input-container {
-  font-size: clamp(1rem, 2.2vw, 1.25rem) !important;
+  font-size: clamp(16px, 2.2vw, 1.25rem) !important;
   overflow-anchor: none !important;
+}
+/* Prevent iOS Safari mandatory auto-zoom (<16px font-size trigger) on ALL mobile/touch inputs */
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
+  textarea,
+  select,
+  input[type="text"],
+  input[type="search"],
+  input[type="password"],
+  input[type="number"],
+  input[type="url"],
+  input[type="email"],
+  input:not([type]),
+  [data-unified-sidebar] input,
+  [data-unified-sidebar] select,
+  #input-rules-search,
+  #universal-audit-input {
+    font-size: 16px !important;
+  }
+}
+/* Clean ellipsis (...) truncation on search bars and text input placeholders */
+input[type="text"],
+input[type="search"],
+input[type="password"],
+input[type="url"],
+input[type="email"],
+input:not([type]) {
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+}
+input::placeholder {
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
 }
 input[type=number]::-webkit-inner-spin-button,
 input[type=number]::-webkit-outer-spin-button {
@@ -323,8 +344,10 @@ button {
 }
 
 #input-rules-search {
-  padding-left: 2.6rem !important;
-  padding-right: 2.6rem !important;
+  padding-left: 2.35rem !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
 }
 
 /* Top and Bottom Scroll Fade Mask for Scrollable Containers (Sidebar) */

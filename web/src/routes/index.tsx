@@ -174,13 +174,32 @@ export default function Home() {
   let isTypingAtBottom = false;
   let lastTypingTime = 0;
 
+  const getMainScrollTop = () => {
+    if (typeof window === "undefined") return 0;
+    return window.scrollY || document.documentElement.scrollTop || 0;
+  };
+
+  const getMainClientHeight = () => {
+    if (typeof window === "undefined") return 800;
+    return windowInnerHeight() || window.innerHeight || document.documentElement.clientHeight || 800;
+  };
+
+  const getMainScrollHeight = () => {
+    if (typeof document === "undefined") return 800;
+    return Math.max(
+      document.documentElement.scrollHeight || 0,
+      document.body?.scrollHeight || 0,
+      mainScrollRef ? mainScrollRef.scrollHeight : 0,
+      docScrollHeight() || 0
+    );
+  };
+
   // Unified Scroll Breathing Dip Factor:
   // Dynamically breathes: 1200px (large) at top and bottom edges, dipping to 620px (smaller) in the middle.
   // Adapts seamlessly to scroll distance, while preventing jitter when typing/auto-centering at bottom.
   const getScrollDipFactor = () => {
-    const scroller = mainScrollRef;
-    const ch = scroller ? scroller.clientHeight : (windowInnerHeight() || (typeof window !== "undefined" ? window.innerHeight : 800));
-    const sh = scroller ? scroller.scrollHeight : (docScrollHeight() || ch);
+    const ch = getMainClientHeight();
+    const sh = getMainScrollHeight() || ch;
     const maxScroll = Math.max(1, sh - ch);
 
     if (sh <= ch + 12) {
@@ -208,13 +227,17 @@ export default function Home() {
     return { progress, dipFactor, maxScroll };
   };
 
-  // Adaptive Viewport Scroll Mask: The top and bottom blurs dynamically adapt along with the breathing radial gradient
+  // Adaptive Viewport Scroll Mask (Desktop only — disabled on mobile so it never conflicts with iOS Safari's native translucent bars)
   const mainScrollMaskStyle = () => {
-    const scroller = mainScrollRef;
-    if (!scroller) return {};
+    if (isMobileDevice()) {
+      return {
+        "mask-image": "none",
+        "-webkit-mask-image": "none"
+      };
+    }
     const st = currentScrollY();
-    const ch = scroller.clientHeight || windowInnerHeight() || 800;
-    const sh = scroller.scrollHeight || docScrollHeight() || 0;
+    const ch = getMainClientHeight();
+    const sh = getMainScrollHeight();
 
     // If the content does not overflow the viewport, no fading at all
     if (sh <= ch + 12) {
@@ -225,17 +248,11 @@ export default function Home() {
     }
 
     const { dipFactor } = getScrollDipFactor();
-
-    // Adaptive feather size: dynamically expands and contracts along with the gradient!
-    // At edges (when gradient is largest at 1200px), feather is 70px.
-    // In middle (when gradient dips to 620px), feather adapts to 44px.
     const adaptiveFeather = Math.round(70 - dipFactor * 26);
 
-    // Top fade: strictly 0 when at top edge (st <= 10), then smoothly scales up to full adaptive feather
     const topFadeRatio = Math.min(1, Math.max(0, (st - 10) / 32));
     const topFeather = Math.round(adaptiveFeather * topFadeRatio);
 
-    // Bottom fade: strictly 0 when at bottom edge (remaining <= 16), then smoothly scales up
     const remainingToBottom = sh - (st + ch);
     const bottomFadeRatio = Math.min(1, Math.max(0, (remainingToBottom - 16) / 32));
     const bottomFeather = Math.round(adaptiveFeather * bottomFadeRatio);
@@ -247,12 +264,15 @@ export default function Home() {
       };
     }
 
+    const visTop = Math.max(0, Math.round(st));
+    const visBot = Math.round(st + ch);
+
     const topGradient = topFeather > 0
-      ? `transparent 0px, rgba(0, 0, 0, 0.08) ${Math.round(topFeather * 0.2)}px, rgba(0, 0, 0, 0.35) ${Math.round(topFeather * 0.48)}px, rgba(0, 0, 0, 0.8) ${Math.round(topFeather * 0.76)}px, black ${topFeather}px`
+      ? `transparent 0px, transparent ${visTop}px, rgba(0, 0, 0, 0.08) ${visTop + Math.round(topFeather * 0.2)}px, rgba(0, 0, 0, 0.35) ${visTop + Math.round(topFeather * 0.48)}px, rgba(0, 0, 0, 0.8) ${visTop + Math.round(topFeather * 0.76)}px, black ${visTop + topFeather}px`
       : `black 0px`;
 
     const bottomGradient = bottomFeather > 0
-      ? `black calc(100% - ${bottomFeather}px), rgba(0, 0, 0, 0.8) calc(100% - ${Math.round(bottomFeather * 0.76)}px), rgba(0, 0, 0, 0.35) calc(100% - ${Math.round(bottomFeather * 0.48)}px), rgba(0, 0, 0, 0.08) calc(100% - ${Math.round(bottomFeather * 0.2)}px), transparent 100%`
+      ? `black ${visBot - bottomFeather}px, rgba(0, 0, 0, 0.8) ${visBot - Math.round(bottomFeather * 0.76)}px, rgba(0, 0, 0, 0.35) ${visBot - Math.round(bottomFeather * 0.48)}px, rgba(0, 0, 0, 0.08) ${visBot - Math.round(bottomFeather * 0.2)}px, transparent ${visBot}px, transparent 100%`
       : `black 100%`;
 
     const maskString = `linear-gradient(to bottom, ${topGradient}, ${bottomGradient})`;
@@ -270,26 +290,23 @@ export default function Home() {
   // Scrolling arrows appear ONLY when document height is at least 2 viewport heights
   const isPageScrollable = () => {
     if (typeof window === "undefined") return false;
-    const scroller = mainScrollRef;
-    const winHeight = windowInnerHeight() || (scroller ? scroller.clientHeight : window.innerHeight);
-    const docHeight = docScrollHeight() || (scroller ? scroller.scrollHeight : 0);
+    const winHeight = getMainClientHeight();
+    const docHeight = getMainScrollHeight();
     return docHeight >= winHeight * 2;
   };
 
   // Top arrow appears ONLY after the 1st viewport height is fully gone
   const isTopArrowVisible = () => {
     if (!isPageScrollable()) return false;
-    const scroller = mainScrollRef;
-    const winHeight = windowInnerHeight() || (scroller ? scroller.clientHeight : window.innerHeight);
+    const winHeight = getMainClientHeight();
     return currentScrollY() >= winHeight;
   };
 
   // Bottom arrow appears ONLY when user has scrolled up at least 1 viewport height worth from the bottom
   const isBottomArrowVisible = () => {
     if (!isPageScrollable()) return false;
-    const scroller = mainScrollRef;
-    const winHeight = windowInnerHeight() || (scroller ? scroller.clientHeight : window.innerHeight);
-    const docHeight = docScrollHeight() || (scroller ? scroller.scrollHeight : 0);
+    const winHeight = getMainClientHeight();
+    const docHeight = getMainScrollHeight();
     const remainingToBottom = docHeight - (currentScrollY() + winHeight);
 
     // Shouldn't appear until scrolled up 1 viewport height worth from bottom
@@ -365,12 +382,11 @@ export default function Home() {
       return 0;
     }
 
-    const scroller = mainScrollRef;
-    const currentScroll = scroller ? scroller.scrollTop : (window.scrollY || currentScrollY());
+    const currentScroll = getMainScrollTop();
     const textareaRect = textareaRef.getBoundingClientRect();
     const textareaDocTop = textareaRect.top + currentScroll;
     const lineCenterDocY = textareaDocTop + caret.top + (caret.height / 2);
-    const vh = windowInnerHeight() || (scroller ? scroller.clientHeight : window.innerHeight);
+    const vh = getMainClientHeight();
     const targetScrollY = Math.max(0, lineCenterDocY - (vh / 2));
 
     if (targetScrollY <= 0) {
@@ -428,15 +444,14 @@ export default function Home() {
       lenis.resize();
     }
 
-    const scroller = mainScrollRef;
-    const currentScroll = scroller ? scroller.scrollTop : (window.scrollY || currentScrollY());
+    const currentScroll = getMainScrollTop();
     const textareaRect = textareaRef.getBoundingClientRect();
     const textareaDocTop = textareaRect.top + currentScroll;
 
     // Exact document Y of the active line center where the caret is typing
     const lineCenterDocY = textareaDocTop + caret.top + (caret.height / 2);
 
-    const viewportH = windowInnerHeight() || (scroller ? scroller.clientHeight : window.innerHeight);
+    const viewportH = getMainClientHeight();
     const targetScrollY = lineCenterDocY - (viewportH / 2);
     const finalScrollY = Math.max(0, targetScrollY);
 
@@ -445,7 +460,7 @@ export default function Home() {
     }
 
     if (textareaRef && document.activeElement === textareaRef) {
-      const docH = scroller ? scroller.scrollHeight : (docScrollHeight() || 0);
+      const docH = getMainScrollHeight();
       const maxScroll = Math.max(0, docH - viewportH);
       if (finalScrollY >= maxScroll - 48 || (maxScroll - currentScroll) < 64) {
         isTypingAtBottom = true;
@@ -459,8 +474,6 @@ export default function Home() {
         easing: (t: number) => 1 - Math.pow(1 - t, 3),
         lock: false
       });
-    } else if (mainScrollRef) {
-      mainScrollRef.scrollTo({ top: finalScrollY, behavior: "smooth" });
     } else {
       window.scrollTo({ top: finalScrollY, behavior: "smooth" });
     }
@@ -471,8 +484,6 @@ export default function Home() {
       const lenis = (window as any).__pqcanary_lenis__;
       if (lenis) {
         lenis.scrollTo(0, { duration: 1.0 });
-      } else if (mainScrollRef) {
-        mainScrollRef.scrollTo({ top: 0, behavior: "smooth" });
       } else {
         window.scrollTo({ top: 0, behavior: "smooth" });
       }
@@ -521,12 +532,10 @@ export default function Home() {
       setIsLandingMounted(false);
     }, 420);
     requestAnimationFrame(() => {
-      if (textareaRef && !isMobileDevice()) {
+      if (!isMobileDevice() && textareaRef) {
         textareaRef.focus({ preventScroll: true });
       }
-      if (mainScrollRef) {
-        mainScrollRef.scrollTo({ top: 0, behavior: "smooth" });
-      }
+      window.scrollTo({ top: 0, behavior: "smooth" });
     });
   };
 
@@ -543,9 +552,7 @@ export default function Home() {
     landingTransitionTimer = setTimeout(() => {
       setIsScannerMounted(false);
     }, 420);
-    if (mainScrollRef) {
-      mainScrollRef.scrollTo({ top: 0, behavior: "smooth" });
-    }
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const launchScannerApp = () => {
@@ -912,7 +919,7 @@ export default function Home() {
         hasVisited: true,
         showLandingPage: showLandingPage(),
 
-        scrollPosition: mainScrollRef ? mainScrollRef.scrollTop : (window.scrollY || 0),
+        scrollPosition: getMainScrollTop(),
         settingsScrollTop: settingsScrollRef ? settingsScrollRef.scrollTop : 0,
         rulesScrollTop: rulesScrollRef ? rulesScrollRef.scrollTop : 0,
         meshScrollTop: meshScrollRef ? meshScrollRef.scrollTop : 0,
@@ -1024,16 +1031,15 @@ export default function Home() {
     const vvH = (isMobileDevice() && window.visualViewport) ? window.visualViewport.height : rawVh;
     const vh = Math.min(rawVh, vvH || rawVh);
     let headerBottom = 152;
+    const curScroll = getMainScrollTop();
     if (headerRef) {
       const rect = headerRef.getBoundingClientRect();
-      const scroller = mainScrollRef;
-      headerBottom = rect.bottom + (scroller ? scroller.scrollTop : 0);
+      headerBottom = rect.bottom + curScroll;
     } else if (typeof document !== "undefined") {
       const headerEl = document.querySelector("header");
       if (headerEl) {
         const rect = headerEl.getBoundingClientRect();
-        const scroller = mainScrollRef;
-        headerBottom = rect.bottom + (scroller ? scroller.scrollTop : 0);
+        headerBottom = rect.bottom + curScroll;
       }
     }
     const taH = textareaRef ? textareaRef.offsetHeight : 64;
@@ -1044,12 +1050,15 @@ export default function Home() {
 
   const updateMetrics = () => {
     if (typeof window !== "undefined") {
-      const scroller = mainScrollRef;
-      const sy = scroller ? scroller.scrollTop : (window.scrollY || 0);
+      const sy = getMainScrollTop();
       setCurrentScrollY(sy);
       const wh = window.innerHeight;
       setWindowInnerHeight(wh);
-      const dh = scroller ? scroller.scrollHeight : (document.documentElement.scrollHeight || 0);
+      const dh = Math.max(
+        document.documentElement.scrollHeight || 0,
+        document.body?.scrollHeight || 0,
+        mainScrollRef ? mainScrollRef.scrollHeight : 0
+      );
       setDocScrollHeight(dh);
       if (primarySectionRef) {
         setInputSectionHeight(primarySectionRef.offsetHeight);
@@ -1065,11 +1074,6 @@ export default function Home() {
     }
   };
 
-  const handleScroll = () => {
-    updateMetrics();
-    scheduleSave();
-  };
-
   // Comprehensive unified lifecycle: State Hydration, Lenis Initialization, and Global Listeners
   onMount(() => {
     let cleanupVisualViewport: (() => void) | null = null;
@@ -1079,8 +1083,6 @@ export default function Home() {
 
       if (!mobileNow) {
         mainLenis = new Lenis({
-          wrapper: mainScrollRef,
-          content: document.getElementById("main-content-wrapper") || mainScrollRef,
           autoRaf: true,
           smoothWheel: true,
           lerp: 0.08,
@@ -1092,22 +1094,29 @@ export default function Home() {
         });
       } else {
         (window as any).__pqcanary_lenis__ = null;
-        // Prevent iOS Safari from shifting the outer layout viewport upward when focusing #universal-audit-input
-        const clampWindowViewport = () => {
-          if (window.scrollY !== 0 || window.scrollX !== 0) {
-            window.scrollTo(0, 0);
-          }
+        const syncMobileViewport = () => {
           setHeroPaddingTop(calculateHeroPaddingTop());
           updateMetrics();
         };
+        // Prevent rubber-band pinch zoom-out (< 1.0) on iPhone Safari from exposing white outer WebKit canvas,
+        // while still permitting pinch zoom-in (scale >= 1.0) freely!
+        const preventZoomOutPastUnitScale = (ev: Event) => {
+          const gEv = ev as Event & { scale?: number };
+          const curScale = window.visualViewport?.scale ?? 1;
+          if (typeof gEv.scale === "number" && gEv.scale < 1 && curScale <= 1.02) {
+            ev.preventDefault();
+          }
+        };
+        document.addEventListener("gesturechange", preventZoomOutPastUnitScale, { passive: false });
         if (window.visualViewport) {
-          window.visualViewport.addEventListener("resize", clampWindowViewport, { passive: true });
-          window.visualViewport.addEventListener("scroll", clampWindowViewport, { passive: true });
-          cleanupVisualViewport = () => {
-            window.visualViewport?.removeEventListener("resize", clampWindowViewport);
-            window.visualViewport?.removeEventListener("scroll", clampWindowViewport);
-          };
+          window.visualViewport.addEventListener("resize", syncMobileViewport, { passive: true });
+          window.visualViewport.addEventListener("scroll", syncMobileViewport, { passive: true });
         }
+        cleanupVisualViewport = () => {
+          document.removeEventListener("gesturechange", preventZoomOutPastUnitScale);
+          window.visualViewport?.removeEventListener("resize", syncMobileViewport);
+          window.visualViewport?.removeEventListener("scroll", syncMobileViewport);
+        };
       }
 
       // Register PWA Service Worker for offline / air-gapped cryptographic execution
@@ -1223,7 +1232,6 @@ export default function Home() {
           // Restore window scroll position seamlessly
           if (typeof saved.scrollPosition === "number" && saved.scrollPosition > 0) {
             setTimeout(() => {
-              if (mainScrollRef) mainScrollRef.scrollTop = saved.scrollPosition;
               window.scrollTo({ top: saved.scrollPosition, behavior: "instant" });
               if (mainLenis) mainLenis.scrollTo(saved.scrollPosition, { immediate: true });
             }, 60);
@@ -1385,7 +1393,14 @@ export default function Home() {
         return;
       }
 
-      if (isMobileDevice()) {
+      // Focus #universal-audit-input whenever user taps/clicks anywhere on the Web Scanner view
+      // (both desktop and iOS/mobile Safari) except interactive controls or active text selections.
+      if (showLandingPage() || isScanning() || isFolderLoading()) {
+        return;
+      }
+
+      const activeSelection = window.getSelection();
+      if (activeSelection && activeSelection.toString().trim().length > 0) {
         return;
       }
 
@@ -1399,8 +1414,16 @@ export default function Home() {
         target.closest("a") ||
         target.closest("input") ||
         target.closest("select") ||
+        target.closest("label") ||
+        target.closest("summary") ||
+        target.closest("[role='button']") ||
+        target.closest(".pq-clickable-code") ||
+        target.closest(".pq-copy-icon-btn") ||
+        target.closest(".pq-dropdown-container") ||
+        target.closest(".pq-dropdown-panel") ||
         target.closest(".pq-tumbler-label") ||
-        target.closest("[data-unified-sidebar]")
+        target.closest("[data-unified-sidebar]") ||
+        target.closest("#sidebar-backdrop")
       ) {
         return;
       }
@@ -1522,8 +1545,7 @@ export default function Home() {
     let prevControlsDocY = 0;
     if (actionControlsRef) {
       const rect = actionControlsRef.getBoundingClientRect();
-      const scroller = mainScrollRef;
-      prevControlsDocY = rect.top + (scroller ? scroller.scrollTop : 0);
+      prevControlsDocY = rect.top + getMainScrollTop();
     }
 
     if (textareaRef) {
@@ -1562,10 +1584,9 @@ export default function Home() {
       setIsMultiline(universalInput().includes("\n") || (hasContent() && targetHeight > 75));
 
       if (textareaRef && document.activeElement === textareaRef) {
-        const scroller = mainScrollRef;
-        const curScroll = scroller ? scroller.scrollTop : (window.scrollY || currentScrollY());
-        const docH = scroller ? scroller.scrollHeight : (docScrollHeight() || 0);
-        const winH = windowInnerHeight() || (scroller ? scroller.clientHeight : window.innerHeight);
+        const curScroll = getMainScrollTop();
+        const docH = getMainScrollHeight();
+        const winH = getMainClientHeight();
         if ((docH - winH - curScroll) < 64) {
           isTypingAtBottom = true;
           lastTypingTime = Date.now();
@@ -1577,8 +1598,7 @@ export default function Home() {
     if (actionControlsRef && prevControlsDocY > 0) {
       actionControlsRef.style.transform = "none";
       const rect = actionControlsRef.getBoundingClientRect();
-      const scroller = mainScrollRef;
-      const newControlsDocY = rect.top + (scroller ? scroller.scrollTop : 0);
+      const newControlsDocY = rect.top + getMainScrollTop();
       const deltaY = prevControlsDocY - newControlsDocY;
 
       if (Math.abs(deltaY) > 1) {
@@ -2975,11 +2995,10 @@ export default function Home() {
       if (el) {
         if (lenis) {
           lenis.scrollTo(el, { offset: -30, duration: 1.0, force: true });
-        } else if (mainScrollRef) {
-          const elTop = el.offsetTop;
-          mainScrollRef.scrollTo({ top: Math.max(0, elTop - 30), behavior: "smooth" });
         } else {
-          el.scrollIntoView({ behavior: "smooth", block: "start" });
+          const rect = el.getBoundingClientRect();
+          const elTop = rect.top + getMainScrollTop();
+          window.scrollTo({ top: Math.max(0, elTop - 30), behavior: "smooth" });
         }
       }
     };
@@ -3394,9 +3413,7 @@ export default function Home() {
       style={{
         position: "relative",
         width: "100%",
-        height: "100dvh",
-        "min-height": "100vh",
-        overflow: "hidden"
+        "min-height": "100dvh"
       }}
     >
       <ScannerSeoAndBackdrops
@@ -3411,20 +3428,14 @@ export default function Home() {
         }}
       />
 
-      {/* Main Viewport Content Scroller with Adaptive Dynamic Scroll Edge Fade Mask */}
+      {/* Main Content Flow (Native document scrolling for full-bleed iOS Safari translucent bar blending) */}
       <main
         ref={mainScrollRef}
         id="main-content"
-        onScroll={handleScroll}
         style={{
-          position: "fixed",
-          top: 0,
-          left: 0,
-          right: 0,
-          bottom: 0,
-          "overflow-y": "auto",
-          "overflow-x": "hidden",
-          "overscroll-behavior-y": "contain",
+          position: "relative",
+          width: "100%",
+          "min-height": "100dvh",
           padding: "0",
           margin: "0",
           "font-family": "'Outfit', 'Space Grotesk', system-ui, -apple-system, sans-serif",
@@ -3433,7 +3444,6 @@ export default function Home() {
           "box-sizing": "border-box",
           transition: "color 0.28s cubic-bezier(0.16, 1, 0.3, 1)",
           "user-select": "text",
-          "-webkit-overflow-scrolling": "touch",
           "z-index": 1,
           ...mainScrollMaskStyle()
         }}
@@ -3444,7 +3454,7 @@ export default function Home() {
             position: "relative",
             "z-index": 1,
             width: "100%",
-            "min-height": "100%",
+            "min-height": "100dvh",
             margin: "0",
             padding: `max(clamp(1.25rem, 3.5vw, 2.25rem), calc(env(safe-area-inset-top, 0px) + 0.75rem)) max(clamp(1rem, 3.5vw, 3.5rem), calc(env(safe-area-inset-right, 0px) + 1rem)) ${hasAudited() ? "calc(5rem + env(safe-area-inset-bottom, 0px))" : "env(safe-area-inset-bottom, 0px)"} max(clamp(1rem, 3.5vw, 3.5rem), calc(env(safe-area-inset-left, 0px) + 1rem))`,
             "box-sizing": "border-box"
@@ -3560,7 +3570,7 @@ export default function Home() {
                   prevCaretVisualRow = 0;
                   const lenis = (window as any).__pqcanary_lenis__;
                   if (lenis) lenis.scrollTo(0, { duration: 0.35 });
-                  else if (mainScrollRef) mainScrollRef.scrollTo({ top: 0, behavior: "smooth" });
+                  else window.scrollTo({ top: 0, behavior: "smooth" });
                   return;
                 }
 

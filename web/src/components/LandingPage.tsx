@@ -16,7 +16,6 @@ type DocCategory = "getting-started" | "mediums" | "engines" | "reference" | "gu
 interface SubDoc {
   id: string;
   title: string;
-  badge?: string;
   summary: string;
   content: {
     heading: string;
@@ -111,7 +110,6 @@ export function LandingPage(props: LandingPageProps) {
       {
         id: "installation",
         title: "Installation, Binaries & Installers",
-        badge: "v0.1.3",
         summary: "Pre-compiled desktop installers (MSI, EXE, DEB, AppImage, APK), Cargo package manager, and container deployments.",
         content: [
           {
@@ -124,7 +122,7 @@ export function LandingPage(props: LandingPageProps) {
                 ["Windows 10/11 x64", "Windows Installer / NSIS", "pqcanary-setup.msi / .exe", "Built in CI release matrix when Tauri bundles succeed"],
                 ["Linux (Debian / Ubuntu)", "Debian / AppImage Bundles", "*.deb / *.AppImage", "Built in CI release matrix for desktop Linux"],
                 ["Linux (glibc x86_64)", "Standalone CLI & MCP Archive", "pqcanary-linux-x86_64.tar.gz", "Extract pqcanary and pqcanary-mcp to /usr/local/bin"],
-                ["Linux (musl x86_64 / aarch64)", "Static Musl CLI Archive", "pqcanary-v0.1.3-<arch>-unknown-linux-musl.tar.gz", "Zero-dependency static binary (Alpine, Void, Distroless)"],
+                ["Linux (musl x86_64 / aarch64)", "Static Musl CLI Archive", "pqcanary-v0.1.4-<arch>-unknown-linux-musl.tar.gz", "Zero-dependency static binary (Alpine, Void, Distroless)"],
                 ["macOS (Apple Silicon arm64)", "Standalone CLI & MCP Archive", "pqcanary-darwin-arm64.tar.gz", "Extract or install via Homebrew formula"],
                 ["macOS (Intel x86_64)", "Standalone CLI & MCP Archive", "pqcanary-darwin-x86_64.tar.gz", "Extract or install via Homebrew formula"],
                 ["Android (Mobile / Tablet)", "Release APK", "*.apk", "Install via adb install or standard Android package installer"]
@@ -184,7 +182,7 @@ pqcanary --version`
 code --install-extension igumnov-matvei.pqcanary-vscode
 
 # Or install from local .vsix package
-code --install-extension extensions/vscode/pqcanary-vscode-0.1.3.vsix`
+code --install-extension extensions/vscode/pqcanary-vscode-0.1.4.vsix`
             }
           },
           {
@@ -222,10 +220,10 @@ wasm-pack build --target web --out-dir pkg`
             codeSnippet: {
               lang: "bash",
               code: `# Build minimal container image
-docker build -t ghcr.io/iqumnov/pqcanary:0.1.3 .
+docker build -t ghcr.io/iqumnov/pqcanary:0.1.4 .
 
 # Scan current directory with read-only local volume mount
-docker run --rm -v $(pwd):/workspace:ro ghcr.io/iqumnov/pqcanary:0.1.3 scan /workspace`
+docker run --rm -v $(pwd):/workspace:ro ghcr.io/iqumnov/pqcanary:0.1.4 scan /workspace`
             }
           }
         ]
@@ -233,7 +231,6 @@ docker run --rm -v $(pwd):/workspace:ro ghcr.io/iqumnov/pqcanary:0.1.3 scan /wor
       {
         id: "quickstart",
         title: "Quickstart & Workflow Overview",
-        badge: "5 Min",
         summary: "Running an initial repository audit, interpreting security health grades, and exporting compliance reports.",
         content: [
           {
@@ -281,7 +278,6 @@ pqcanary scan . --baseline baseline.json --fail-on-new`
       {
         id: "medium-overview",
         title: "The 10 Operational Mediums",
-        badge: "Architecture",
         summary: "Overview of all 10 deployment mediums through which PQCanary delivers enterprise post-quantum intelligence.",
         content: [
           {
@@ -308,7 +304,6 @@ pqcanary scan . --baseline baseline.json --fail-on-new`
       {
         id: "cli-wasm-desktop",
         title: "CLI, Web WASM & Desktop Tauri",
-        badge: "Clients",
         summary: "Detailed operations for local workstations, client-side browser execution, and native desktop installations.",
         content: [
           {
@@ -341,7 +336,6 @@ pqcanary scan . --baseline baseline.json --fail-on-new --fail-on high`
       {
         id: "ide-mcp-ai",
         title: "IDE Extensions & Stdio MCP Server",
-        badge: "Developer Tools",
         summary: "Real-time editor feedback in VS Code/Cursor and native Model Context Protocol integration for AI coding assistants.",
         content: [
           {
@@ -379,7 +373,6 @@ pqcanary scan . --baseline baseline.json --fail-on-new --fail-on high`
       {
         id: "cloud-mesh-probe",
         title: "Cloud, Fleet Mesh & Network Probing",
-        badge: "Infrastructure",
         summary: "Kubernetes cluster scanning, decentralized fleet synchronization, and live TLS/SSH protocol probing.",
         content: [
           {
@@ -396,7 +389,7 @@ spec:
     spec:
       containers:
         - name: node-auditor
-          image: ghcr.io/iqumnov/pqcanary:0.1.3
+          image: ghcr.io/iqumnov/pqcanary:0.1.4
           args: ["serve", "--port", "8080"]`
             }
           },
@@ -432,7 +425,6 @@ spec:
       {
         id: "ast-concolic",
         title: "AST Tree-Sitter & Z3 Concolic SMT",
-        badge: "Engines 1 & 2",
         summary: "Multi-language concrete syntax tree inspection and formal concolic constraint solving.",
         content: [
           {
@@ -460,7 +452,6 @@ let rsa_key = Rsa::generate(2048)?; // FLAGGED: Quantum vulnerable to Shor's alg
       {
         id: "hott-thermo-physics",
         title: "HoTT Proofs, Thermodynamics & Causality",
-        badge: "Engines 3, 4 & 5",
         summary: "Standalone machine-checked Lean 4 formal proofs, plus optional Landauer thermal and geodesic causality models.",
         content: [
           {
@@ -485,7 +476,6 @@ let rsa_key = Rsa::generate(2048)?; // FLAGGED: Quantum vulnerable to Shor's alg
       {
         id: "binary-runtime-hndl",
         title: "Binary Analysis, Host Auditing & HNDL Risk",
-        badge: "Engines 6, 7 & 8",
         summary: "Memory-safe pure-Rust ELF/PE/Mach-O/WASM binary parser, live OS process inspection, and Mosca's HNDL theorem.",
         content: [
           {
@@ -509,7 +499,6 @@ let rsa_key = Rsa::generate(2048)?; // FLAGGED: Quantum vulnerable to Shor's alg
       {
         id: "qramm-cbom-patch",
         title: "QRAMM Maturity, CBOM & Code Patching",
-        badge: "Engines 9 & 10",
         summary: "CVI-aligned migration scorecard, CycloneDX 1.7 Cryptographic Bill of Materials, and automated unified diff synthesis.",
         content: [
           {
@@ -538,7 +527,6 @@ let rsa_key = Rsa::generate(2048)?; // FLAGGED: Quantum vulnerable to Shor's alg
       {
         id: "omega-bio-qpu",
         title: "QPU, SNN, Tensor & Bio-Cryptography",
-        badge: "Advanced Engines",
         summary: "QPU statevector simulation, Leaky Integrate-and-Fire neuromorphic SNNs, and in-vivo molecular computing.",
         content: [
           {
@@ -562,7 +550,6 @@ let rsa_key = Rsa::generate(2048)?; // FLAGGED: Quantum vulnerable to Shor's alg
       {
         id: "enterprise-pqc",
         title: "Enterprise Drift, MTU, Agility & Roadmap",
-        badge: "Engines 11 - 27",
         summary: "CBOM drift gatekeeper, Network MTU analyzer, NIST CSWP 39 agility scoring, topological migration sequencer, runtime telemetry, and ACVP/MTC verification.",
         content: [
           {
@@ -725,7 +712,6 @@ pqcanary cbom-attest ./cbom.json --project enterprise-core --signer security@exa
       {
         id: "cli-reference",
         title: "CLI Command Reference Manual",
-        badge: "CLI Reference",
         summary: "Complete command-line parameters, subcommands, exit codes, and environment variables.",
         content: [
           {
@@ -809,7 +795,6 @@ pqcanary cbom-attest <CBOM_PATH> [--project <NAME>] [--signer <EMAIL>]`
       {
         id: "config-schema",
         title: "Configuration Schema (.pqcanary.yaml)",
-        badge: "Config",
         summary: "Declarative project configuration file specification for CI/CD pipelines.",
         content: [
           {
@@ -852,7 +837,6 @@ custom_rules:
       {
         id: "mcp-specification",
         title: "Model Context Protocol (MCP) Tools",
-        badge: "MCP Tools",
         summary: "Tool schemas exposed by pqcanary-mcp to autonomous AI coding agents.",
         content: [
           {
@@ -894,7 +878,6 @@ custom_rules:
       {
         id: "cicd-pipelines",
         title: "CI/CD Pipeline Quality Gates",
-        badge: "DevOps",
         summary: "Automate post-quantum audits in GitHub Actions, GitLab CI, and pre-commit hooks.",
         content: [
           {
@@ -935,7 +918,6 @@ jobs:
       {
         id: "shift-left-hooks",
         title: "Shift-Left Git Pre-Commit Hooks",
-        badge: "Shift-Left",
         summary: "Sub-15ms local staged file auditing to intercept quantum-vulnerable code before reaching Git remotes.",
         content: [
           {
@@ -963,7 +945,6 @@ pqcanary hooks uninstall`
       {
         id: "cloud-kms-auditing",
         title: "Cloud KMS Post-Quantum Auditing",
-        badge: "Cloud Security",
         summary: "Audit AWS KMS, Google Cloud KMS, and Azure Key Vault configurations and Terraform code.",
         content: [
           {
@@ -981,7 +962,6 @@ pqcanary hooks uninstall`
       {
         id: "remediation-playbook",
         title: "Automated Code Remediation Playbook",
-        badge: "Remediation",
         summary: "Step-by-step guidance on reviewing and applying automated semantic diffs.",
         content: [
           {
@@ -1452,11 +1432,6 @@ pqcanary scan ./src/crypto.rs --fail-on high`
                       <strong style={{ "font-size": "0.875rem", color: isSelected() ? "#F59E0B" : props.themeTextColor(), "font-family": "'Space Grotesk', sans-serif" }}>
                         {sub.title}
                       </strong>
-                      <Show when={sub.badge}>
-                        <span style={{ "font-size": "0.68rem", padding: "0.15rem 0.45rem", "border-radius": "9999px", background: "rgba(245, 158, 11, 0.15)", color: "#F59E0B", "font-weight": "500" }}>
-                          {sub.badge}
-                        </span>
-                      </Show>
                     </div>
                     <p style={{ margin: "0", "font-size": "0.775rem", color: props.themeSubTextColor(), "font-weight": "300", "line-height": "1.45" }}>
                       {sub.summary}
@@ -1478,11 +1453,6 @@ pqcanary scan ./src/crypto.rs --fail-on high`
                       <h3 style={{ margin: 0, "font-size": "1.35rem", color: props.themeTextColor(), "font-weight": "400", "font-family": "'Syne', sans-serif" }}>
                         {doc().title}
                       </h3>
-                      <Show when={doc().badge}>
-                        <span style={{ "font-size": "0.7rem", padding: "0.2rem 0.55rem", "border-radius": "9999px", background: "rgba(245, 158, 11, 0.15)", color: "#F59E0B", "font-weight": "500" }}>
-                          {doc().badge}
-                        </span>
-                      </Show>
                     </div>
                     <p style={{ margin: 0, "font-size": "0.85rem", color: props.themeSubTextColor(), "font-weight": "300" }}>
                       {doc().summary}

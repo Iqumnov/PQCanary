@@ -1,6 +1,6 @@
 [package]
 name = "pqcanary-cli"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 description = "PQCanary CLI — post-quantum cryptographic security scanner for CI/CD pipelines"
 authors = ["Matvei Igumnov"]

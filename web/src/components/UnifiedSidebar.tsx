@@ -750,8 +750,13 @@ export function UnifiedSidebar(props: UnifiedSidebarProps) {
                   onInput={(e) => setRulesSearchQuery(e.currentTarget.value)}
                   style={{
                     ...themeSidebarFieldStyle(),
+                    "padding-left": "2.35rem",
+                    "padding-right": rulesSearchQuery().length > 0 ? "2.35rem" : "0.95rem",
                     "font-size": "0.825rem",
-                    "border-radius": "20px"
+                    "border-radius": "20px",
+                    "text-overflow": "ellipsis",
+                    "white-space": "nowrap",
+                    overflow: "hidden"
                   }}
                 />
                 <Show when={rulesSearchQuery().length > 0}>

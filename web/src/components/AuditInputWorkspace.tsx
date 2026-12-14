@@ -155,7 +155,7 @@ export function AuditInputWorkspace(props: AuditInputWorkspaceProps) {
               padding: "0.8rem 0.5rem",
               cursor: (props.isScanning() || props.isFolderLoading()) ? "not-allowed" : "text",
               "font-family": "'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'SF Mono', Consolas, monospace",
-              "font-size": "clamp(1rem, 2.2vw, 1.25rem)",
+              "font-size": "clamp(16px, 2.2vw, 1.25rem)",
               "font-weight": "300",
               "line-height": "1.6",
               "letter-spacing": "-0.01em",

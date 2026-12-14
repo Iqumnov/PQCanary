@@ -38,7 +38,7 @@ spec:
           effect: NoExecute
       containers:
         - name: node-auditor
-          image: ghcr.io/iqumnov/pqcanary:0.1.3
+          image: ghcr.io/iqumnov/pqcanary:0.1.4
           imagePullPolicy: IfNotPresent
           command:
             - "/usr/local/bin/pqcanary"

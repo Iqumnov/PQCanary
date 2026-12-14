@@ -7,7 +7,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: ghcr.io/iqumnov/pqcanary:0.1.3
+    image: ghcr.io/iqumnov/pqcanary:0.1.4
     container_name: pqcanary-daemon
     restart: unless-stopped
     read_only: true

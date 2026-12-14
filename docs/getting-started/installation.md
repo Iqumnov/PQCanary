@@ -190,9 +190,9 @@ To install the VS Code extension from source:
 cd extensions/vscode
 npm install
 npx @vscode/vsce package
-# Generates pqcanary-vscode-0.1.3.vsix
+# Generates pqcanary-vscode-0.1.4.vsix
 
-code --install-extension pqcanary-vscode-0.1.3.vsix
+code --install-extension pqcanary-vscode-0.1.4.vsix
 ```
 
 ### Neovim / Vim Plugin

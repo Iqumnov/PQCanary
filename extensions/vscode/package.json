@@ -2,7 +2,7 @@
   "name": "pqcanary-vscode",
   "displayName": "PQCanary: Post-Quantum Cryptographic Auditor",
   "description": "Real-time post-quantum cryptographic security analysis (199 NIST FIPS 203/204/205 rules), inline diagnostics, and safe remediation actions in VS Code.",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "publisher": "igumnov-matvei",
   "author": "Matvei Igumnov",
   "license": "Apache-2.0",

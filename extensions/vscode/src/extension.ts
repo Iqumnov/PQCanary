@@ -287,7 +287,7 @@ async function updateMeshRegistration(contextPath?: string) {
     node_id: getNodeId(),
     medium: 'vscode',
     label: `VS Code Workstation (${vscode.workspace.name || 'IDE'})`,
-    version: '0.1.3',
+    version: '0.1.4',
     endpoint: `vscode://${getNodeId()}`,
     active_context: activeDocumentPath,
     findings_count: totalFindingsCount,

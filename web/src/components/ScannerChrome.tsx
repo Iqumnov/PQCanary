@@ -66,21 +66,24 @@ export function ScannerSeoAndBackdrops(props: ScannerSeoAndBackdropsProps) {
         })}
       </script>
 
-      {/* Hidden Off-Screen Span for 100% Pixel-Exact Text Width Measurement */}
+      {/* Hidden Off-Screen Span for 100% Pixel-Exact Text Width Measurement (Fixed & clipped to prevent iOS viewport widening) */}
       <span
         ref={props.onTextMeasureRef}
         aria-hidden="true"
         style={{
-          position: "absolute",
+          position: "fixed",
           visibility: "hidden",
+          opacity: 0,
           "pointer-events": "none",
-          top: "-9999px",
-          left: "-9999px",
+          top: "0",
+          left: "0",
+          "z-index": -1,
           height: "0",
+          "max-width": "100vw",
           overflow: "hidden",
           "white-space": "pre",
           "font-family": "'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'SF Mono', Consolas, monospace",
-          "font-size": "clamp(1rem, 2.2vw, 1.25rem)",
+          "font-size": "clamp(16px, 2.2vw, 1.25rem)",
           "font-weight": "300",
           "line-height": "1.6",
           "letter-spacing": "-0.01em"
@@ -92,15 +95,17 @@ export function ScannerSeoAndBackdrops(props: ScannerSeoAndBackdropsProps) {
         ref={props.onHeightMeasureRef}
         aria-hidden="true"
         style={{
-          position: "absolute",
+          position: "fixed",
           visibility: "hidden",
+          opacity: 0,
           "pointer-events": "none",
-          top: "-9999px",
-          left: "-9999px",
-          width: "760px",
+          top: "0",
+          left: "0",
+          "z-index": -1,
+          width: "min(760px, 100vw)",
           padding: "0.8rem 0.5rem",
           "font-family": "'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'SF Mono', Consolas, monospace",
-          "font-size": "clamp(1rem, 2.2vw, 1.25rem)",
+          "font-size": "clamp(16px, 2.2vw, 1.25rem)",
           "font-weight": "300",
           "line-height": "1.6",
           "letter-spacing": "-0.01em",

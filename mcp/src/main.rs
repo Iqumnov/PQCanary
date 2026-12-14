@@ -3587,7 +3587,7 @@ mod tests {
         assert!(decode_strict_hex_mcp("").is_err());
         assert!(decode_strict_hex_mcp("abc").is_err());
         assert!(decode_strict_hex_mcp("zzzz").is_err());
-        assert_eq!(env!("CARGO_PKG_VERSION"), "0.1.3");
+        assert_eq!(env!("CARGO_PKG_VERSION"), "0.1.4");
         rt.block_on(async {
             let ssrf_tls = dispatch_tool("probe_tls_endpoint", &json!({ "target": "169.254.169.254" })).await;
             assert!(ssrf_tls.get("error").is_some(), "MCP TLS probe must block metadata IP");

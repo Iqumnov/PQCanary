@@ -1,6 +1,6 @@
 {
   "productName": "PQCanary",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "identifier": "com.pqcanary.app",
   "build": {
     "beforeDevCommand": "pnpm run dev",

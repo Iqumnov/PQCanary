@@ -31,7 +31,7 @@ pqcanary scan /path/to/project
 
 ### Example Terminal Output
 ```
-INFO: PQCanary 0.1.3 starting multi-engine scan on: ./src
+INFO: PQCanary 0.1.4 starting multi-engine scan on: ./src
 INFO: Discovered 42 source files. Executing parallel AST analysis...
 WARNING: RSA-001: Classical RSA Key Generation Detected
   File: src/auth/token.ts:45

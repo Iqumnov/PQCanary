@@ -1,29 +1,29 @@
 class Pqcanary < Formula
   desc "Universal Post-Quantum Cryptographic Security Scanner & CBOM Generator"
   homepage "https://pqcanary.iqumnov.com"
-  version "0.1.3"
+  version "0.1.4"
   license "Apache-2.0"
 
   on_macos do
     if Hardware::CPU.arm?
-      url "https://github.com/Iqumnov/PQCanary/releases/download/v0.1.3/pqcanary-v0.1.3-aarch64-apple-darwin.tar.gz"
-      # Replace with actual tarball SHA-256 after cutting v0.1.3 release
+      url "https://github.com/Iqumnov/PQCanary/releases/download/v0.1.4/pqcanary-v0.1.4-aarch64-apple-darwin.tar.gz"
+      # Replace with actual tarball SHA-256 after cutting v0.1.4 release
       sha256 :no_check
     else
-      url "https://github.com/Iqumnov/PQCanary/releases/download/v0.1.3/pqcanary-v0.1.3-x86_64-apple-darwin.tar.gz"
-      # Replace with actual tarball SHA-256 after cutting v0.1.3 release
+      url "https://github.com/Iqumnov/PQCanary/releases/download/v0.1.4/pqcanary-v0.1.4-x86_64-apple-darwin.tar.gz"
+      # Replace with actual tarball SHA-256 after cutting v0.1.4 release
       sha256 :no_check
     end
   end
 
   on_linux do
     if Hardware::CPU.arm?
-      url "https://github.com/Iqumnov/PQCanary/releases/download/v0.1.3/pqcanary-v0.1.3-aarch64-unknown-linux-musl.tar.gz"
-      # Replace with actual tarball SHA-256 after cutting v0.1.3 release
+      url "https://github.com/Iqumnov/PQCanary/releases/download/v0.1.4/pqcanary-v0.1.4-aarch64-unknown-linux-musl.tar.gz"
+      # Replace with actual tarball SHA-256 after cutting v0.1.4 release
       sha256 :no_check
     else
-      url "https://github.com/Iqumnov/PQCanary/releases/download/v0.1.3/pqcanary-v0.1.3-x86_64-unknown-linux-musl.tar.gz"
-      # Replace with actual tarball SHA-256 after cutting v0.1.3 release
+      url "https://github.com/Iqumnov/PQCanary/releases/download/v0.1.4/pqcanary-v0.1.4-x86_64-unknown-linux-musl.tar.gz"
+      # Replace with actual tarball SHA-256 after cutting v0.1.4 release
       sha256 :no_check
     end
   end

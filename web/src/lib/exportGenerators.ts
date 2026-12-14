@@ -41,7 +41,7 @@ export function generateFullAuditJson(bundle: FullAuditReportBundle): string {
   const report = {
     $schema: 'https://raw.githubusercontent.com/Iqumnov/PQCanary/main/schema/audit-report-v1.json',
     format: 'pqcanary-audit-report',
-    version: '0.1.3',
+    version: '0.1.4',
     generator: 'PQCanary Enterprise Post-Quantum Cryptographic Security Platform',
     target: bundle.target || 'Source Workspace',
     timestamp: bundle.timestamp || new Date().toUTCString(),

@@ -180,7 +180,7 @@ async function registerWithPQMesh(contextUrl) {
     node_id: getBrowserNodeId(),
     medium: "browser",
     label: "Security Audit Browser Extension",
-    version: "0.1.3",
+    version: "0.1.4",
     endpoint: `chrome-extension://${chrome.runtime.id}`,
     active_context: lastAuditedContext,
     findings_count: browserFindingsCount,
