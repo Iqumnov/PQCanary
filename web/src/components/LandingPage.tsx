@@ -1,6 +1,6 @@
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import { CopyIconButton, copyOnCodeClick, copyToClipboardSafe } from "./copyUi";
-import { detectMobileBrowser, isIosBrowser, isStandalonePwa } from "./tauri";
+import { CopyIconButton, copyOnCodeClick, copyToClipboardSafe } from "./CopyUi";
+import { detectMobileBrowser, isIosBrowser, isStandalonePwa } from "../lib/tauri";
 
 export interface LandingPageProps {
   isDarkMode: boolean;

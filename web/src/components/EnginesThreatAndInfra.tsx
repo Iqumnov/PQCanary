@@ -1,5 +1,5 @@
 import { createSignal, For, Show, type Accessor, type Setter, type JSX } from "solid-js";
-import { CopyIconButton, copyOnCodeClick } from "../lib/copyUi";
+import { CopyIconButton, copyOnCodeClick } from "./CopyUi";
 import {
   analyzePqcMtu,
   generateK8sMeshRemediationClient,

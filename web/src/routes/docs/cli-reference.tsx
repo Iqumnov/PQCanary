@@ -1,5 +1,5 @@
 import { Title, Meta, Link } from "@solidjs/meta";
-import { DocCodeBlock } from "../../lib/copyUi";
+import { DocCodeBlock } from "../../components/CopyUi";
 
 const CLI_SYNOPSIS = `pqcanary scan [<PATH>] [--fail-on critical|high|medium|low|info|new|findings|none] [-f <FORMAT>] [-o <FILE>]
 pqcanary cbom <PATH> [-o <FILE>]

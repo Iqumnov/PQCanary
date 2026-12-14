@@ -1,5 +1,5 @@
 import { Title, Meta, Link } from "@solidjs/meta";
-import { DocCodeBlock } from "../../lib/copyUi";
+import { DocCodeBlock } from "../../components/CopyUi";
 
 export default function Fips203Doc() {
   return (

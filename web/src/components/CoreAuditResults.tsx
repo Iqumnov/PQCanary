@@ -1,5 +1,5 @@
 import { createSignal, For, Show, type Accessor, type Setter, type JSX } from "solid-js";
-import { CopyIconButton, copyOnCodeClick, copyToClipboardSafe } from "../lib/copyUi";
+import { CopyIconButton, copyOnCodeClick, copyToClipboardSafe } from "./CopyUi";
 import { getRemediationTutorial, type SecurityGradeState } from "../lib/auditHelpers";
 import type {
   ComprehensiveFinding,

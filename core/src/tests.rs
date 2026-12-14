@@ -4322,7 +4322,7 @@ fn test_deep_audit_security_and_engine_regressions() {
 
     // 7. Halstead tokenizer handles multi-byte UTF-8 (em-dash, emoji) without char-boundary panic
     let cog = crate::refactor::cognitive_security::CognitiveSecurityAnalyzer::new();
-    let metrics = cog.analyze_halstead("// report — 🔐\nlet x = a + b;");
+    let metrics = cog.analyze_halstead("// report — \u{1F510}\nlet x = a + b;");
     assert!(metrics.total_operands >= 3 && metrics.total_operators >= 2);
 }
 

@@ -1,4 +1,3 @@
-import { Title, Meta, Link } from "@solidjs/meta";
 import { createSignal, createEffect, Show, onMount, onCleanup, lazy, Suspense } from "solid-js";
 import Lenis from "lenis";
 import "lenis/dist/lenis.css";
@@ -138,8 +137,14 @@ import {
   type SecurityGradeState,
 } from "../lib/auditHelpers";
 import { UnifiedSidebar } from "../components/UnifiedSidebar";
+import {
+  ScannerSeoAndBackdrops,
+  ScannerHeaderLogo,
+  ScannerFloatingControls,
+} from "../components/ScannerChrome";
+import { AuditInputWorkspace } from "../components/AuditInputWorkspace";
 
-const LandingPage = lazy(() => import("../lib/LandingPage").then((m) => ({ default: m.LandingPage })));
+const LandingPage = lazy(() => import("../components/LandingPage").then((m) => ({ default: m.LandingPage })));
 const CoreAuditResults = lazy(() => import("../components/CoreAuditResults").then((m) => ({ default: m.CoreAuditResults })));
 const EnginesThreatAndInfra = lazy(() => import("../components/EnginesThreatAndInfra").then((m) => ({ default: m.EnginesThreatAndInfra })));
 const EnginesProtocolAndSupplyChain = lazy(() => import("../components/EnginesProtocolAndSupplyChain").then((m) => ({ default: m.EnginesProtocolAndSupplyChain })));
@@ -591,7 +596,6 @@ export default function Home() {
   const [shelfLifeYears, setShelfLifeYears] = createSignal<number>(10);
   const [migrationYears, setMigrationYears] = createSignal<number>(3);
   const [crqcHorizonYears, setCrqcHorizonYears] = createSignal<number>(6);
-  let binaryInputRef!: HTMLInputElement;
 
   // PQMesh Distributed Fleet Observability Signals
   const [fleetMeshSummary, setFleetMeshSummary] = createSignal<FleetMeshSummaryInfo | null>(null);
@@ -2778,14 +2782,6 @@ export default function Home() {
     }
   };
 
-  const handleBinaryFileSelect = async (e: Event) => {
-    const input = e.target as HTMLInputElement;
-    if (!input.files || input.files.length === 0) return;
-    const file = input.files[0];
-    await processAndScanBinaryFile(file);
-    input.value = "";
-  };
-
   // Mosca's Theorem HNDL Risk Engine & Enterprise Playbooks (IBM Quantum Safe Parity)
   const runHndlEvaluation = async (shelf?: number, mig?: number, crqc?: number) => {
     const s = shelf !== undefined ? shelf : shelfLifeYears();
@@ -3327,146 +3323,15 @@ export default function Home() {
         overflow: "hidden"
       }}
     >
-      {/* Comprehensive SEO Meta Tags */}
-      <Title>PQCanary | Enterprise Post-Quantum Cryptographic Security Platform</Title>
-      <Meta name="description" content="Universal enterprise post-quantum cryptographic security scanner, NIST FIPS 203/204/205 audit engine, Z3 concolic solver, and CycloneDX 1.7 CBOM generator." />
-      <Meta name="keywords" content="post-quantum cryptography, PQC, quantum security, NIST FIPS 203, ML-KEM, ML-DSA, CBOM, CycloneDX, cryptographic bill of materials, AST scanner, quantum safe, cybersecurity, Z3 concolic" />
-      <Meta name="author" content="Matvei Igumnov" />
-      <Meta name="robots" content="index, follow" />
-
-      {/* Canonical Link & Favicons */}
-      <Link rel="canonical" href="https://pqcanary.iqumnov.com/" />
-      <Link rel="manifest" href="/manifest.webmanifest" />
-      <Link rel="icon" type="image/svg+xml" href={isDarkMode() ? "/PQCanary-dark.svg" : "/PQCanary.svg"} />
-      <Link rel="alternate icon" type="image/png" href="/favicon.png" />
-
-      {/* Open Graph Protocol (1200x630 Optimized Social Preview) */}
-      <Meta property="og:type" content="website" />
-      <Meta property="og:site_name" content="PQCanary" />
-      <Meta property="og:title" content="PQCanary | Enterprise Post-Quantum Cryptographic Security & Audit Platform" />
-      <Meta property="og:description" content="Automated discovery, concolic SMT verification, and CycloneDX 1.7 CBOM generation. Defend your codebase against Harvest Now, Decrypt Later quantum threats." />
-      <Meta property="og:url" content="https://pqcanary.iqumnov.com/" />
-      <Meta property="og:image" content="https://pqcanary.iqumnov.com/og-banner.png" />
-      <Meta property="og:image:secure_url" content="https://pqcanary.iqumnov.com/og-banner.png" />
-      <Meta property="og:image:type" content="image/png" />
-      <Meta property="og:image:width" content="1200" />
-      <Meta property="og:image:height" content="630" />
-      <Meta property="og:image:alt" content="PQCanary Enterprise Post-Quantum Cryptographic Security Platform" />
-      <Meta property="og:locale" content="en_US" />
-
-      {/* Twitter Cards */}
-      <Meta name="twitter:card" content="summary_large_image" />
-      <Meta name="twitter:site" content="@PQCanary" />
-      <Meta name="twitter:creator" content="@Iqumnov" />
-      <Meta name="twitter:title" content="PQCanary | Enterprise Post-Quantum Cryptographic Security & Audit Platform" />
-      <Meta name="twitter:description" content="Automated discovery, concolic SMT verification, and CycloneDX 1.7 CBOM generation. Defend your codebase against Harvest Now, Decrypt Later quantum threats." />
-      <Meta name="twitter:image" content="https://pqcanary.iqumnov.com/og-banner.png" />
-      <Meta name="twitter:image:alt" content="PQCanary Enterprise Post-Quantum Cryptographic Security Platform" />
-
-      {/* Schema.org Structured Data (JSON-LD) */}
-      <script type="application/ld+json">
-        {JSON.stringify({
-          "@context": "https://schema.org",
-          "@type": "SoftwareApplication",
-          "name": "PQCanary",
-          "applicationCategory": "SecurityApplication",
-          "operatingSystem": "Cross-platform (Linux, Windows, macOS, Web, Kubernetes)",
-          "description": "Enterprise Post-Quantum Cryptographic Scanner, Concolic SMT Execution Engine, and CycloneDX 1.7 CBOM Generator adhering to NIST FIPS 203, 204, and 205.",
-          "offers": {
-            "@type": "Offer",
-            "price": "0",
-            "priceCurrency": "USD"
-          },
-          "author": {
-            "@type": "Person",
-            "name": "Matvei Igumnov"
-          }
-        })}
-      </script>
-
-      {/* Hidden Off-Screen Span for 100% Pixel-Exact Text Width Measurement */}
-      <span
-        ref={textMeasureRef}
-        aria-hidden="true"
-        style={{
-          position: "absolute",
-          visibility: "hidden",
-          "pointer-events": "none",
-          top: "-9999px",
-          left: "-9999px",
-          height: "0",
-          overflow: "hidden",
-          "white-space": "pre",
-          "font-family": "'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'SF Mono', Consolas, monospace",
-          "font-size": "clamp(1rem, 2.2vw, 1.25rem)",
-          "font-weight": "300",
-          "line-height": "1.6",
-          "letter-spacing": "-0.01em"
+      <ScannerSeoAndBackdrops
+        isDarkMode={isDarkMode}
+        themeBgLight={themeBgLight}
+        themeBgDark={themeBgDark}
+        onTextMeasureRef={(el) => {
+          textMeasureRef = el;
         }}
-      />
-
-      {/* Hidden Off-Screen Div for Zero-Flicker Zero-Collapse Textarea Height Measurement */}
-      <div
-        ref={heightMeasureRef}
-        aria-hidden="true"
-        style={{
-          position: "absolute",
-          visibility: "hidden",
-          "pointer-events": "none",
-          top: "-9999px",
-          left: "-9999px",
-          width: "760px",
-          padding: "0.8rem 0.5rem",
-          "font-family": "'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'SF Mono', Consolas, monospace",
-          "font-size": "clamp(1rem, 2.2vw, 1.25rem)",
-          "font-weight": "300",
-          "line-height": "1.6",
-          "letter-spacing": "-0.01em",
-          "white-space": "pre-wrap",
-          "word-break": "break-word",
-          "overflow-wrap": "anywhere",
-          "tab-size": "2",
-          "box-sizing": "border-box"
-        }}
-      />
-
-      {/* Google Fonts Import: JetBrains Mono for Code Input, Syne for Thin Logo, Outfit for UI, Space Grotesk for Tech Badges */}
-      <link rel="preconnect" href="https://fonts.googleapis.com" />
-      <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous" />
-      <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;600&family=Outfit:wght@200;300;400;500;600&family=Space+Grotesk:wght@300;400;500&family=Syne:wght@300;400;500;600&display=swap" rel="stylesheet" />
-
-
-      {/* Dual Fixed Background Layers for Buttery Smooth Gradient Crossfade (Extended 160px past all edges for full-bleed iOS Safari) */}
-      <div
-        id="bg-gradient-light"
-        style={{
-          position: "fixed",
-          top: "-160px",
-          left: "-40px",
-          right: "-40px",
-          bottom: "-160px",
-          "z-index": 0,
-          "pointer-events": "none",
-          background: themeBgLight(),
-          opacity: isDarkMode() ? 0 : 1,
-          transition: "opacity 0.28s cubic-bezier(0.16, 1, 0.3, 1)",
-          "will-change": "opacity"
-        }}
-      />
-      <div
-        id="bg-gradient-dark"
-        style={{
-          position: "fixed",
-          top: "-160px",
-          left: "-40px",
-          right: "-40px",
-          bottom: "-160px",
-          "z-index": 0,
-          "pointer-events": "none",
-          background: themeBgDark(),
-          opacity: isDarkMode() ? 1 : 0,
-          transition: "opacity 0.28s cubic-bezier(0.16, 1, 0.3, 1)",
-          "will-change": "opacity"
+        onHeightMeasureRef={(el) => {
+          heightMeasureRef = el;
         }}
       />
 
@@ -3509,86 +3374,15 @@ export default function Home() {
             "box-sizing": "border-box"
           }}
         >
-
-          {/* Top Minimal Header Bar — Logo Centered at Top, Settings Gear on Top-Right */}
-          <header
-            ref={headerRef}
-            style={{
-              "padding-bottom": "1.25rem",
-              "margin-bottom": hasAudited() ? "2.25rem" : "0",
-              position: "relative",
-              display: "flex",
-              "justify-content": "center",
-              "align-items": "center",
-              width: "100%"
-            }}>
-            {/* Accessible Semantic Page Heading (Single H1 for SEO & A11y) */}
-            <h1 id="main-heading" style={{
-              position: "absolute",
-              width: "1px",
-              height: "1px",
-              padding: "0",
-              margin: "-1px",
-              overflow: "hidden",
-              clip: "rect(0, 0, 0, 0)",
-              "white-space": "nowrap",
-              "border-width": "0"
-            }}>
-              PQCanary | Enterprise Post-Quantum Cryptographic Security Platform
-            </h1>
-
-            {/* Centered Dark-Mode Adaptive Vector SVG Logo Button (Click to morph smoothly between Landing Page & Scanner) */}
-            <button
-              id="btn-logo-toggle"
-              type="button"
-              onClick={toggleLandingPage}
-              title={showLandingPage() ? "Launch Scanner Application" : "View Documentation & Architectural Overview"}
-              aria-label={showLandingPage() ? "Launch Scanner Application" : "View Documentation & Architectural Overview"}
-              style={{
-                background: "transparent",
-                border: "none",
-                padding: "6px",
-                margin: "0",
-                cursor: "pointer",
-                display: "inline-flex",
-                "align-items": "center",
-                "justify-content": "center",
-                "user-select": "none",
-                "-webkit-user-select": "none",
-                outline: "none",
-                "border-radius": "24px"
-              }}
-            >
-              <svg
-                viewBox="0 0 166.21371 287.63321"
-                style={{ height: "clamp(54px, 11vw, 96px)", width: "auto", display: "block" }}
-                onContextMenu={(e) => e.preventDefault()}
-              >
-                <g transform="translate(0,-0.04419417)">
-                  <g clip-path="url(#clip-1)" fill="none">
-                    {/* Canary Body in Amber Gold */}
-                    <path
-                      d="m 28.373364,47.09554 c 0.63691,-1.41592 1.40214,-2.77061 2.28588,-4.04707 7.34602,-10.45767 21.66131,-10.74302 31.95005,-4.81436 3.63822,1.98545 6.93938,4.50601 10.34924,6.84668 1.19926,0.8231 2.4224,1.83574 3.85297,2.20342 0.57744,0.14854 1.16821,-0.07471 1.70932,-0.31113 1.92831,-0.84199 3.76464,-1.93184 5.62117,-2.93423 2.77851,-1.51377 5.60506,-2.9373 8.47541,-4.26841 11.052206,-5.12109 23.660366,-9.12612 33.730406,-16.09248 5.27298,-3.6479 11.73673,-10.42266 16.27422,-15.1144803 2.10585,-2.17745 4.09027,-4.79221 6.3678,-6.79998 1.0768,-0.92742003 2.01137,-1.55446003 3.46156,-1.70219003 6.34129,-0.64563 9.20358,3.90680003 11.42575,8.99414003 0.41308,0.9481303 1.32128,2.0755403 1.78124,3.0436503 0.18896,0.39272 0.31494,0.8124 0.375,1.24409 0.80566,5.60845 -4.70213,7.85112 -8.3364,10.70845 -5.77,4.53516 -11.72047,9.52295 -16.19878,15.37192 -3.64305,4.75811 -6.25281,10.62671 -8.65647,16.09087 -4.85887,11.23271 -8.53225,22.32144 -15.93437,32.24048 -0.0596,2.23447 -0.007,4.60942 -0.75586,6.74004 -0.58432,1.66289 -2.03627,2.82686 -2.97816,4.22622 -0.60337,0.89634 -1.35146,2.69282 -1.78828,3.73052 -1.94501,4.66582 -3.84696,9.34922 -5.70599,14.0499 -0.91596,2.3376 -2.01664,4.74961 -2.66938,7.16865 -0.15337,0.56836 -0.43769,1.63975 -0.18999,2.21338 0.61201,1.4168 7.60237,2.81675 9.81618,8.2519 -4.68207,-1.70596 -9.52058,-2.94771 -14.445506,-3.70737 -2.76108,-0.40752 -5.71317,-0.64248 -8.49988,-0.86104 -0.37324,-0.0293 -0.53349,-0.4957 -0.69492,-0.81724 3.27802,-3.52515 7.08821,-1.04312 9.19553,-6.22954 2.938316,-7.26855 5.689286,-14.65811 8.480096,-21.97969 0.5562,-1.45898 0.0644,-3.51782 -1.08061,-2.96265 -6.670726,3.2332 -13.079836,4.70684 -20.236746,6.04585 -1.09658,1.42515 -2.44848,2.72915 -3.4746,4.1877 -1.40288,1.99468 -9.9946,16.20718 -9.89294,17.59878 0.01816,0.24756 0.2373,0.43066 0.42788,0.56602 2.03554,1.44478 4.17333,0.7667 5.71888,3.64307 -0.70415,0.1522 -1.52534,0.2127 -2.24824,0.27056 -7.22898,0.57832 -14.0355,2.24575 -20.83983,4.70244 -0.58887,-4.44419 6.26731,-6.35977 9.01667,-7.78682 2.34111,-1.21509 5.78538,-8.04492 7.13611,-10.55215 1.48886,-2.76387 5.2494,-8.32734 5.99837,-10.85537 -0.20713,-0.93047 -0.27085,-1.27661 -0.68877,-2.15493 -21.97464,-5.0124 -36.18431,-16.65688 -45.54287,-37.15942 -0.80903,-1.77246 -2.46679,-7.51626 -3.70487,-8.55483 -2.40541,-2.01812 -13.81894,-3.93545 -17.67507,-5.74849 14.47999,-4.272258 12.90922,-3.13184 18.78879,-4.68486 z"
-                      fill="#FBBF24"
-                    />
-                    {/* Quantum Orbital Ring & Nodes - Adaptive Fill (#1A1A1A in Light Mode, #FFFFFF in Dark Mode) */}
-                    <g transform="translate(1.2427176,-5.0451801)" fill={isDarkMode() ? "#FFFFFF" : "#1A1A1A"}>
-                      <circle cx="6.3101478" cy="211.2565" r="6" fill={isDarkMode() ? "#FFFFFF" : "#1A1A1A"} />
-                      <circle cx="42.321045" cy="225.22034" r="6" fill={isDarkMode() ? "#FFFFFF" : "#1A1A1A"} />
-                      <circle cx="122" cy="225" r="6" fill={isDarkMode() ? "#FFFFFF" : "#1A1A1A"} />
-                      <circle cx="157.62004" cy="211.2565" r="6" fill={isDarkMode() ? "#FFFFFF" : "#1A1A1A"} />
-                      <circle cx="81.925987" cy="135.59985" r="6" fill={isDarkMode() ? "#FFFFFF" : "#1A1A1A"} />
-                      <circle cx="81.925987" cy="286.73764" r="6" fill={isDarkMode() ? "#FFFFFF" : "#1A1A1A"} />
-                      <path
-                        fill={isDarkMode() ? "#FFFFFF" : "#1A1A1A"}
-                        d="m 79.925781,135.08398 v 152.34571 h 4 V 135.08398 Z m 2.000206,1.1e-4 v 152.34482 m -2.06e-4,-154.17305 c -12.110264,0 -22.696141,9.20271 -30.158203,23.32812 -7.462062,14.12542 -11.992187,33.40252 -11.992187,54.67579 0,21.27326 4.530125,40.55231 11.992187,54.67773 7.462062,14.12542 18.047939,23.32617 30.158203,23.32617 12.110265,0 22.698099,-9.20075 30.160159,-23.32617 7.46206,-14.12542 11.99023,-33.40447 11.99023,-54.67773 0,-21.27327 -4.52817,-40.55037 -11.99023,-54.67579 -7.46206,-14.12541 -18.049894,-23.32812 -30.160159,-23.32812 z m 0,4 c 10.064243,0 19.553489,7.81289 26.623049,21.19531 7.06956,13.38243 11.52734,32.10631 11.52734,52.8086 0,20.70228 -4.45778,39.42617 -11.52734,52.80859 -7.06956,13.38242 -16.558806,21.19531 -26.623049,21.19531 -10.064243,0 -19.553487,-7.81289 -26.623047,-21.19531 -7.06956,-13.38242 -11.527343,-32.10631 -11.527343,-52.80859 0,-20.70229 4.457783,-39.42617 11.527343,-52.8086 7.06956,-13.38242 16.558804,-21.19531 26.623047,-21.19531 z m 0,55.58594 c -21.10709,0 -40.211081,1.83876 -54.171875,4.85351 -6.980397,1.50738 -12.668071,3.29264 -16.777343,5.39063 -2.0546368,1.04899 -3.724509,2.17122 -4.9707036,3.48633 -1.2461946,1.3151 -2.09375,2.92473 -2.09375,4.68359 0,1.75886 0.8475554,3.36849 2.09375,4.68359 1.2461946,1.3151 2.9160668,2.43929 4.9707036,3.48828 4.109272,2.09799 9.796946,3.88325 16.777343,5.39063 13.960794,3.01475 33.064785,4.85351 54.171875,4.85351 21.107089,0 40.211079,-1.83876 54.171879,-4.85351 6.98039,-1.50738 12.66807,-3.29264 16.77734,-5.39063 2.05464,-1.04899 3.72451,-2.17318 4.9707,-3.48828 1.2462,-1.3151 2.09375,-2.92473 2.09375,-4.68359 0,-1.75886 -0.84755,-3.36849 -2.09375,-4.68359 -1.24619,-1.31511 -2.91606,-2.43734 -4.9707,-3.48633 -4.10927,-2.09799 -9.79695,-3.88325 -16.77734,-5.39063 -13.9608,-3.01475 -33.06479,-4.85351 -54.171879,-4.85351 z m 0,4 c 20.873679,0 39.777659,1.83752 53.328129,4.76367 6.77523,1.46307 12.21908,3.21333 15.80273,5.04297 1.79183,0.91481 3.10779,1.85378 3.88672,2.67578 0.77892,0.82199 0.99609,1.42412 0.99609,1.93164 0,0.50752 -0.21717,1.1116 -0.99609,1.93359 -0.77893,0.822 -2.09489,1.76097 -3.88672,2.67578 -3.58365,1.82964 -9.0275,3.5799 -15.80273,5.04297 -13.55047,2.92615 -32.45445,4.76367 -53.328129,4.76367 -20.87368,0 -39.775704,-1.83752 -53.326172,-4.76367 -6.775233,-1.46307 -12.219082,-3.21333 -15.802734,-5.04297 -1.791826,-0.91481 -3.1097465,-1.85378 -3.8886719,-2.67578 -0.7789254,-0.82199 -0.9960937,-1.42607 -0.9960937,-1.93359 0,-0.50752 0.2171683,-1.10965 0.9960937,-1.93164 0.7789254,-0.822 2.0968459,-1.76097 3.8886719,-2.67578 3.583652,-1.82964 9.027501,-3.5799 15.802734,-5.04297 13.550468,-2.92615 32.452492,-4.76367 53.326172,-4.76367 z m 0,-63.58594 c -43.054521,0 -77.9999997,34.94548 -77.9999997,78 0,43.05452 34.9454787,78 77.9999997,78 43.054519,0 77.999999,-34.94548 77.999999,-78 0,-43.05452 -34.94548,-78 -77.999999,-78 z m 0,4 c 40.892759,0 73.999999,33.10724 73.999999,74 0,40.89276 -33.10724,74 -73.999999,74 -40.89276,0 -73.9999997,-33.10724 -73.9999998,-74 10e-8,-40.89276 33.1072398,-74 73.9999998,-74 z"
-                      />
-                    </g>
-                  </g>
-                </g>
-              </svg>
-            </button>
-          </header>
+          <ScannerHeaderLogo
+            isDarkMode={isDarkMode}
+            hasAudited={hasAudited}
+            showLandingPage={showLandingPage}
+            toggleLandingPage={toggleLandingPage}
+            onHeaderRef={(el) => {
+              headerRef = el;
+            }}
+          />
 
           {/* Morphing Views Stack Layout: Landing Page & Scanner Page seamlessly expand/collapse from Logo */}
           <div class="pq-views-container">
@@ -3635,506 +3429,134 @@ export default function Home() {
                 "will-change": "opacity, transform, filter"
               }}
             >
-            {/* Primary Input Container */}
-            <section
-              ref={primarySectionRef}
-            id="primary-input-container"
-            onDragOver={handleDragOver}
-            onDrop={handleDrop}
-            style={{
-              background: "transparent",
-              border: "none",
-              padding: "0",
-              margin: "0 auto",
-              "max-width": "760px",
-              width: "100%",
-              display: "flex",
-              "flex-direction": "column",
-              "align-items": "center",
-              "justify-content": "flex-start",
-              "padding-top": (hasAudited() || isMultilineInput()) ? "clamp(1.5rem, 4vh, 2.5rem)" : `${heroPaddingTop()}px`,
-              "padding-bottom": hasAudited() ? "0px" : (isMobileDevice() ? (hasContent() ? "1.25rem" : "0px") : (isMultilineInput() ? `${multilineBottomPad()}px` : (hasContent() ? "2.5rem" : "0px"))),
-              "transition": "padding-top 0.35s cubic-bezier(0.16, 1, 0.3, 1), padding-bottom 0.35s cubic-bezier(0.16, 1, 0.3, 1)",
-              "box-sizing": "border-box"
-            }}
-          >
-            {/* Type Tag Container */}
-            <div style={{
-              "text-align": "center",
-              "margin-bottom": "0.75rem",
-              display: "flex",
-              "justify-content": "center",
-              "align-items": "center",
-              width: "100%",
-              height: "28px",
-              opacity: hasContent() ? 1 : 0,
-              transform: hasContent() ? "scale(1) translateY(0)" : "scale(0.92) translateY(-4px)",
-              transition: "opacity 0.28s cubic-bezier(0.16, 1, 0.3, 1), transform 0.28s cubic-bezier(0.16, 1, 0.3, 1)",
-              "pointer-events": hasContent() ? "auto" : "none"
-            }}>
-              <span style={{ "font-size": "0.75rem", color: "#b45309", background: "rgba(251, 191, 36, 0.15)", border: "none", padding: "0.2rem 0.65rem", "border-radius": "9999px", "font-weight": "400", "font-family": "'Space Grotesk', sans-serif" }}>
-                {analyzeInputType(universalInput())}
-              </span>
-            </div>
-
-            {/* Text Block Container */}
-            <div
-              onClick={(e) => {
+            <AuditInputWorkspace
+              isDarkMode={isDarkMode}
+              isMobileDevice={isMobileDevice}
+              hasAudited={hasAudited}
+              hasContent={hasContent}
+              isMultilineInput={isMultilineInput}
+              heroPaddingTop={heroPaddingTop}
+              multilineBottomPad={multilineBottomPad}
+              universalInput={universalInput}
+              isScanning={isScanning}
+              isFolderLoading={isFolderLoading}
+              isIndicatorActive={isIndicatorActive}
+              displayLoadingText={displayLoadingText}
+              exportFormat={exportFormat}
+              error={error}
+              themeTextColor={themeTextColor}
+              themeSubTextColor={themeSubTextColor}
+              themeCloudyGlassBg={themeCloudyGlassBg}
+              themeCloudyGlassStyle={themeCloudyGlassStyle}
+              computeExactContentWidthPx={computeExactContentWidthPx}
+              onPrimarySectionRef={(el) => {
+                primarySectionRef = el;
+              }}
+              onTextareaRef={(el) => {
+                textareaRef = el;
+              }}
+              onActionControlsRef={(el) => {
+                actionControlsRef = el;
+              }}
+              onBaselineInputRef={(el) => {
+                baselineFileInputRef = el;
+              }}
+              onFocusTextarea={(e) => {
                 if (e.target !== textareaRef && textareaRef) {
                   textareaRef.focus();
                 }
               }}
-              style={{
-                position: "relative",
-                width: "100%",
-                "max-width": "100%",
-                margin: "0 auto",
-                display: "flex",
-                "flex-direction": "column",
-                "align-items": "center",
-                "justify-content": "center",
-                cursor: (isScanning() || isFolderLoading()) ? "not-allowed" : "text"
+              onTextareaInput={(e) => {
+                const newVal = e.currentTarget.value;
+                const inputType = (e as any).inputType || "";
+                const isInsertion = inputType.startsWith("insert") || (!inputType && newVal.length > universalInput().length);
+                const isPaste = inputType === "insertFromPaste";
+                const wasEmptyBefore = universalInput().trim().length === 0;
+
+                setUniversalInput(newVal);
+                autoResizeTextarea();
+
+                if (textareaRef && textareaRef.scrollTop !== 0) {
+                  textareaRef.scrollTop = 0;
+                }
+
+                if (newVal.length === 0) {
+                  prevCaretVisualRow = 0;
+                  const lenis = (window as any).__pqcanary_lenis__;
+                  if (lenis) lenis.scrollTo(0, { duration: 0.35 });
+                  else if (mainScrollRef) mainScrollRef.scrollTo({ top: 0, behavior: "smooth" });
+                  return;
+                }
+
+                if (isPaste && wasEmptyBefore) {
+                  syncCaretRow();
+                  return;
+                }
+
+                const caret = getCaretPixelPos();
+                if (caret) {
+                  const computed = window.getComputedStyle(e.currentTarget);
+                  const paddingTop = parseFloat(computed.paddingTop) || 12.8;
+                  const currentCaretVisualRow = Math.max(0, Math.round((caret.top - paddingTop) / caret.height));
+                  const isNewRowAdvanced = (isInsertion || isPaste) && currentCaretVisualRow > prevCaretVisualRow;
+                  if (isNewRowAdvanced) {
+                    smartCenterActiveLine(caret);
+                  }
+                  prevCaretVisualRow = currentCaretVisualRow;
+                }
               }}
-            >
-              <label
-                for="universal-audit-input"
-                style={{ position: "absolute", width: "1px", height: "1px", padding: "0", margin: "-1px", overflow: "hidden", clip: "rect(0, 0, 0, 0)", "white-space": "nowrap", border: "0" }}
-              >
-                Universal Post-Quantum Cryptographic Audit Input
-              </label>
-              <textarea
-                id="universal-audit-input"
-                ref={textareaRef}
-                aria-label="Universal Post-Quantum Cryptographic Audit Input"
-                spellcheck={false}
-                autocorrect="off"
-                autocapitalize="off"
-                data-gramm="false"
-                data-enable-gramm="false"
-                readOnly={(isScanning() || isFolderLoading()) ? true : undefined}
-                value={universalInput()}
-                onInput={(e) => {
-                  const newVal = e.currentTarget.value;
-                  const inputType = (e as any).inputType || "";
-                  const isInsertion = inputType.startsWith("insert") || (!inputType && newVal.length > universalInput().length);
-                  const isPaste = inputType === "insertFromPaste";
-                  const wasEmptyBefore = universalInput().trim().length === 0;
-
-                  setUniversalInput(newVal);
-                  autoResizeTextarea();
-
-                  if (textareaRef && textareaRef.scrollTop !== 0) {
-                    textareaRef.scrollTop = 0;
-                  }
-
-                  if (newVal.length === 0) {
-                    prevCaretVisualRow = 0;
-                    const lenis = (window as any).__pqcanary_lenis__;
-                    if (lenis) lenis.scrollTo(0, { duration: 0.35 });
-                    else if (mainScrollRef) mainScrollRef.scrollTo({ top: 0, behavior: "smooth" });
-                    return;
-                  }
-
-                  // If input came from paste and the field was empty, let onPaste handle audit and scroll-to-report
-                  if (isPaste && wasEmptyBefore) {
-                    syncCaretRow();
-                    return;
-                  }
-
+              onTextareaKeyUp={(e) => {
+                if (e.key.startsWith("Arrow") || e.key === "Home" || e.key === "End" || e.key === "PageUp" || e.key === "PageDown") {
                   const caret = getCaretPixelPos();
                   if (caret) {
                     const computed = window.getComputedStyle(e.currentTarget);
                     const paddingTop = parseFloat(computed.paddingTop) || 12.8;
-                    const currentCaretVisualRow = Math.max(0, Math.round((caret.top - paddingTop) / caret.height));
-
-                    // Auto-scroll when user actively advances to the NEXT row (normal typing or non-empty paste)
-                    const isNewRowAdvanced = (isInsertion || isPaste) && currentCaretVisualRow > prevCaretVisualRow;
-
-                    if (isNewRowAdvanced) {
+                    const currentRow = Math.max(0, Math.round((caret.top - paddingTop) / caret.height));
+                    if (currentRow !== prevCaretVisualRow) {
                       smartCenterActiveLine(caret);
+                      prevCaretVisualRow = currentRow;
                     }
-
-                    prevCaretVisualRow = currentCaretVisualRow;
+                  } else {
+                    syncCaretRow();
                   }
-                }}
-                onClick={syncCaretRow}
-                onSelect={syncCaretRow}
-                onFocus={syncCaretRow}
-                onKeyUp={(e) => {
-                  if (e.key.startsWith("Arrow") || e.key === "Home" || e.key === "End" || e.key === "PageUp" || e.key === "PageDown") {
-                    const caret = getCaretPixelPos();
-                    if (caret) {
-                      const computed = window.getComputedStyle(e.currentTarget);
-                      const paddingTop = parseFloat(computed.paddingTop) || 12.8;
-                      const currentRow = Math.max(0, Math.round((caret.top - paddingTop) / caret.height));
-                      if (currentRow !== prevCaretVisualRow) {
-                        smartCenterActiveLine(caret);
-                        prevCaretVisualRow = currentRow;
-                      }
-                    } else {
+                }
+              }}
+              onTextareaPaste={() => {
+                const wasEmptyBefore = universalInput().trim().length === 0;
+                if (wasEmptyBefore) {
+                  setTimeout(async () => {
+                    if (textareaRef) {
+                      const fullText = textareaRef.value;
+                      setUniversalInput(fullText);
+                      setDetectedTypeLabel(analyzeInputType(fullText));
+                      autoResizeTextarea();
                       syncCaretRow();
                     }
-                  }
-                }}
-                onScroll={(e) => {
-                  if (e.currentTarget.scrollTop !== 0) {
-                    e.currentTarget.scrollTop = 0;
-                  }
-                }}
-                onPaste={() => {
-                  const wasEmptyBefore = universalInput().trim().length === 0;
-                  // Only run automatic audit & scroll to report if the input was empty before
-                  if (wasEmptyBefore) {
-                    setTimeout(async () => {
-                      if (textareaRef) {
-                        const fullText = textareaRef.value;
-                        setUniversalInput(fullText);
-                        setDetectedTypeLabel(analyzeInputType(fullText));
-                        autoResizeTextarea();
-                        syncCaretRow();
-                      }
-                      await runUnifiedAudit();
-                      scrollToReport();
-                    }, 40);
-                  }
-                }}
-                onKeyDown={handleKeyDown}
-                onBlur={() => {
-                  // Do not force-steal focus inside blur events to prevent browser scroll-into-view fighting
-                }}
-                style={{
-                  width: universalInput().length > 0 ? `${computeExactContentWidthPx()}px` : "100%",
-                  "max-width": "100%",
-                  margin: "0 auto",
-                  background: "transparent",
-                  color: themeTextColor(),
-                  border: "none",
-                  padding: "0.8rem 0.5rem",
-                  cursor: (isScanning() || isFolderLoading()) ? "not-allowed" : "text",
-                  "font-family": "'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'SF Mono', Consolas, monospace",
-                  "font-size": "clamp(1rem, 2.2vw, 1.25rem)",
-                  "font-weight": "300",
-                  "line-height": "1.6",
-                  "letter-spacing": "-0.01em",
-                  "text-align": universalInput().length > 0 ? "left" : "center",
-                  "text-align-last": universalInput().length > 0 ? "left" : "center",
-                  "white-space": "pre-wrap",
-                  "word-break": "break-word",
-                  "overflow-wrap": "anywhere",
-                  "tab-size": "2",
-                  "-moz-tab-size": "2",
-                  "box-sizing": "border-box",
-                  outline: "none",
-                  resize: "none",
-                  overflow: "hidden"
-                }}
-              />
-            </div>
-
-            {/* Action Controls Row with Fluid FLIP Geometry Transitions */}
-            <div
-              ref={actionControlsRef}
-              id="action-controls-row"
-              style={{
-                display: "flex",
-                "flex-direction": "column",
-                "align-items": "center",
-                "justify-content": "center",
-                width: "100%",
-                "margin-top": "1.25rem",
-                "will-change": "transform"
+                    await runUnifiedAudit();
+                    scrollToReport();
+                  }, 40);
+                }
               }}
-            >
-              <div style={{
-                display: "flex",
-                "align-items": "center",
-                "justify-content": "center",
-                "min-height": "48px",
-                width: "100%",
-                position: "relative",
-                "z-index": 2
-              }}>
-
-                {/* Launch Audit Button */}
-                <div style={{
-                  display: "flex",
-                  "align-items": "center",
-                  "justify-content": "center",
-                  opacity: hasContent() ? 1 : 0,
-                  "max-width": hasContent() ? "260px" : "0px",
-                  transform: hasContent() ? "scale(1) translateX(0)" : "scale(0.9) translateX(-10px)",
-                  overflow: hasContent() ? "visible" : "hidden",
-                  padding: hasContent() ? "10px 0" : "0",
-                  "margin-right": hasContent() ? "0.75rem" : "0px",
-                  transition: "all 0.28s cubic-bezier(0.16, 1, 0.3, 1)",
-                  "pointer-events": hasContent() ? "auto" : "none"
-                }}>
-                  <button
-                    id="btn-launch-audit"
-                    onClick={(e) => { e.stopPropagation(); runUnifiedAudit(); }}
-                    disabled={isScanning() || isFolderLoading()}
-                    style={{
-                      background: (isScanning() || isFolderLoading()) ? "rgba(245, 158, 11, 0.45)" : "linear-gradient(135deg, #F59E0B 0%, #D97706 100%)",
-                      color: "#fff",
-                      border: "none",
-                      height: "44px",
-                      padding: "0 2.25rem",
-                      cursor: (isScanning() || isFolderLoading()) ? "not-allowed" : "pointer",
-                      "border-radius": "9999px",
-                      "font-weight": "500",
-                      "font-size": "0.92rem",
-                      "letter-spacing": "-0.01em",
-                      "white-space": "nowrap",
-                      display: "flex",
-                      "align-items": "center",
-                      "justify-content": "center",
-                      transition: "all 0.28s ease"
-                    }}
-                  >
-                    <Show when={isScanning() || isFolderLoading()}>
-                      <svg class="pq-spinner" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style={{ "margin-right": "0.55rem" }}>
-                        <path d="M21 12a9 9 0 1 1-6.219-8.56" />
-                      </svg>
-                    </Show>
-                    <span>{isFolderLoading() ? "Loading..." : isScanning() ? "Auditing..." : "Launch Audit"}</span>
-                  </button>
-                </div>
-
-                {/* Folder, File, and Audit Action Buttons Row */}
-                <div style={{ display: "inline-flex", "align-items": "center", gap: "0.25rem", "flex-wrap": "wrap", "justify-content": "center" }}>
-                  {/* 1. Folder Picker Button (Desktop only — webkitdirectory/showDirectoryPicker is unsupported on iOS/Android) */}
-                  <Show when={!isMobileDevice()}>
-                    <button
-                      id="btn-folder-picker"
-                      class="pq-desktop-only-control"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (!isScanning() && !isFolderLoading()) {
-                          startBrowserPickerScan();
-                        }
-                      }}
-                      disabled={isScanning() || isFolderLoading()}
-                      title="Select Folder to Scan"
-                      aria-label="Select Folder to Scan"
-                      style={{
-                        height: "44px",
-                        width: "44px",
-                        "flex-shrink": "0",
-                        background: "transparent",
-                        "background-color": "transparent",
-                        border: "none",
-                        outline: "none",
-                        "box-shadow": "none",
-                        "-webkit-tap-highlight-color": "transparent",
-                        padding: "0",
-                        cursor: (isScanning() || isFolderLoading()) ? "not-allowed" : "pointer",
-                        opacity: (isScanning() || isFolderLoading()) ? "0.35" : "1",
-                        "pointer-events": (isScanning() || isFolderLoading()) ? "none" : "auto",
-                        display: "flex",
-                        "align-items": "center",
-                        "justify-content": "center",
-                        color: "#b45309",
-                        "border-radius": "12px",
-                        transition: "opacity 0.28s ease, transform 0.28s ease"
-                      }}
-                    >
-                      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-                      </svg>
-                    </button>
-                  </Show>
-
-                  {/* 2. File(s) Picker Button (Works on iOS Files / iCloud, Android Files, and Desktop) */}
-                  <button
-                    id="btn-file-picker"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (!isScanning() && !isFolderLoading()) {
-                        startFilePickerScan();
-                      }
-                    }}
-                    disabled={isScanning() || isFolderLoading()}
-                    title="Select File(s) to Scan (Code, Certificate, Report, or Native Binary)"
-                    aria-label="Select File or Files to Scan"
-                    style={{
-                      height: "44px",
-                      width: "44px",
-                      "flex-shrink": "0",
-                      background: "transparent",
-                      "background-color": "transparent",
-                      border: "none",
-                      outline: "none",
-                      "box-shadow": "none",
-                      "-webkit-tap-highlight-color": "transparent",
-                      padding: "0",
-                      cursor: (isScanning() || isFolderLoading()) ? "not-allowed" : "pointer",
-                      opacity: (isScanning() || isFolderLoading()) ? "0.35" : "1",
-                      "pointer-events": (isScanning() || isFolderLoading()) ? "none" : "auto",
-                      display: "flex",
-                      "align-items": "center",
-                      "justify-content": "center",
-                      color: "#b45309",
-                      "border-radius": "12px",
-                      transition: "opacity 0.28s ease, transform 0.28s ease"
-                    }}
-                  >
-                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                      <polyline points="14 2 14 8 20 8"></polyline>
-                      <line x1="16" y1="13" x2="8" y2="13"></line>
-                      <line x1="16" y1="17" x2="8" y2="17"></line>
-                      <line x1="10" y1="9" x2="8" y2="9"></line>
-                    </svg>
-                  </button>
-
-                  {/* 3. Host System Auditor Button (Desktop / Local Daemon only — unavailable in iOS/Android sandboxes) */}
-                  <Show when={!isMobileDevice()}>
-                    <button
-                      id="btn-audit-system"
-                      class="pq-desktop-only-control"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (!isScanning() && !isFolderLoading()) {
-                          runHostSystemAudit();
-                        }
-                      }}
-                      disabled={isScanning() || isFolderLoading()}
-                      title="Audit Host System: Inspect Host OS Cryptography & Live Runtime Processes"
-                      aria-label="Audit Host Operating System and Runtime Processes"
-                      style={{
-                        height: "44px",
-                        width: "44px",
-                        "flex-shrink": "0",
-                        background: "transparent",
-                        "background-color": "transparent",
-                        border: "none",
-                        outline: "none",
-                        "box-shadow": "none",
-                        "-webkit-tap-highlight-color": "transparent",
-                        padding: "0",
-                        cursor: (isScanning() || isFolderLoading()) ? "not-allowed" : "pointer",
-                        opacity: (isScanning() || isFolderLoading()) ? "0.35" : "1",
-                        "pointer-events": (isScanning() || isFolderLoading()) ? "none" : "auto",
-                        display: "flex",
-                        "align-items": "center",
-                        "justify-content": "center",
-                        color: "#b45309",
-                        "border-radius": "12px",
-                        transition: "opacity 0.28s ease, transform 0.28s ease"
-                      }}
-                    >
-                      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-                        <rect x="2" y="3" width="20" height="14" rx="2" />
-                        <line x1="8" y1="21" x2="16" y2="21" />
-                        <line x1="12" y1="17" x2="12" y2="21" />
-                        <polyline points="7 10 10 13 13 8 17 11" />
-                      </svg>
-                    </button>
-                  </Show>
-                </div>
-              </div>
-
-              {/* Non-blocking Project Loading Status Indicator with Silky Smooth Slide Out + Fade In and Zero Morphing */}
-              <div
-                style={{
-                  position: "relative",
-                  width: "100%",
-                  display: isIndicatorActive() ? "flex" : "none",
-                  "justify-content": "center",
-                  height: isIndicatorActive() ? "48px" : "0px",
-                  overflow: "hidden",
-                  "margin-top": isIndicatorActive() ? "0.5rem" : "0px",
-                  transition: "height 0.36s cubic-bezier(0.16, 1, 0.3, 1), margin-top 0.36s cubic-bezier(0.16, 1, 0.3, 1)",
-                  "pointer-events": isIndicatorActive() ? "auto" : "none"
-                }}
-              >
-                <div
-                  id="audit-loading-indicator"
-                  style={{
-                    position: "absolute",
-                    top: "14px",
-                    left: "50%",
-                    display: isIndicatorActive() ? "inline-flex" : "none",
-                    "align-items": "center",
-                    gap: "0.6rem",
-                    padding: "0.45rem 1.15rem",
-                    "background-color": themeCloudyGlassBg(),
-                    "backdrop-filter": "blur(20px) saturate(180%)",
-                    "-webkit-backdrop-filter": "blur(20px) saturate(180%)",
-                    border: isDarkMode() ? "1px solid rgba(0, 0, 0, 0.65)" : "1px solid rgba(255, 255, 255, 0.65)",
-                    "box-shadow": isDarkMode()
-                      ? "inset 0 1px 2px rgba(0, 0, 0, 0.8), 0 20px 40px -15px rgba(0, 0, 0, 0.8)"
-                      : "inset 0 1px 2px rgba(255, 255, 255, 0.8), 0 20px 45px -15px rgba(245, 158, 11, 0.12)",
-                    "border-radius": "9999px",
-                    color: "#F59E0B",
-                    "font-size": "0.825rem",
-                    "font-weight": "400",
-                    "font-family": "'Space Grotesk', sans-serif",
-                    opacity: isIndicatorActive() ? 1 : 0,
-                    transform: isIndicatorActive()
-                      ? "translateX(-50%) translateY(0) scale(1)"
-                      : "translateX(-50%) translateY(-6px) scale(0.96)",
-                    transition: "opacity 0.36s cubic-bezier(0.4, 0, 0.2, 1), transform 0.36s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.28s ease, border-color 0.28s ease, box-shadow 0.28s ease, color 0.28s ease",
-                    "will-change": "opacity, transform",
-                    "pointer-events": isIndicatorActive() ? "auto" : "none",
-                    "white-space": "nowrap",
-                    "z-index": 1
-                  }}
-                >
-                  <svg class="pq-spinner" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#F59E0B" stroke-width="2.5">
-                    <path d="M21 12a9 9 0 1 1-6.219-8.56" />
-                  </svg>
-                  <span>{displayLoadingText()}</span>
-                </div>
-              </div>
-
-              {/* Comprehensive Multi-Format Export & Control Row */}
-              <div style={{
-                display: "flex",
-                gap: "0.45rem",
-                "justify-content": "center",
-                "align-items": "center",
-                "flex-wrap": "wrap",
-                opacity: hasAudited() ? 1 : 0,
-                transform: hasAudited() ? "translateY(0)" : "translateY(10px)",
-                "max-height": hasAudited() ? "360px" : "0px",
-                padding: hasAudited() ? "4px 2px" : "0px",
-                overflow: "hidden",
-                transition: "all 0.28s cubic-bezier(0.16, 1, 0.3, 1)",
-                "pointer-events": hasAudited() ? "auto" : "none",
-                "margin-top": hasAudited() ? "0.875rem" : "0px"
-              }}>
-                <button id="btn-export-html" class="pq-export-btn" onClick={exportHtmlReport} style={{ ...themeCloudyGlassStyle(), padding: "0.38rem 0.75rem", "font-size": "0.75rem", "border-radius": "9999px", color: isDarkMode() ? "#FBBF24" : "#B45309", cursor: "pointer", "font-weight": "400" }}>HTML Report</button>
-                <button id="btn-export-pdf" class="pq-export-btn" onClick={exportPdfReport} style={{ ...themeCloudyGlassStyle(), padding: "0.38rem 0.75rem", "font-size": "0.75rem", "border-radius": "9999px", color: isDarkMode() ? "#F59E0B" : "#B45309", cursor: "pointer", "font-weight": "400" }}>PDF Report</button>
-                <button id="btn-export-markdown" class="pq-export-btn" onClick={exportMarkdownReport} style={{ ...themeCloudyGlassStyle(), padding: "0.38rem 0.75rem", "font-size": "0.75rem", "border-radius": "9999px", color: themeSubTextColor(), cursor: "pointer", "font-weight": "400" }}>Markdown</button>
-                <button id="btn-export-default" class="pq-export-btn" onClick={downloadCbomExport} title="Export using selected CBOM Export Standard in Settings" style={{ ...themeCloudyGlassStyle(), padding: "0.38rem 0.75rem", "font-size": "0.75rem", "border-radius": "9999px", color: isDarkMode() ? "#34D399" : "#047857", cursor: "pointer", "font-weight": "500" }}>Export Default ({exportFormat() === "sarif" ? "SARIF" : exportFormat() === "markdown" ? "MD" : "CBOM"})</button>
-                <button id="btn-export-cbom" class="pq-export-btn" onClick={exportCbomReport} style={{ ...themeCloudyGlassStyle(), padding: "0.38rem 0.75rem", "font-size": "0.75rem", "border-radius": "9999px", color: isDarkMode() ? "#2DD4BF" : "#0F766E", cursor: "pointer", "font-weight": "400" }}>CycloneDX CBOM</button>
-                <button id="btn-export-sarif" class="pq-export-btn" onClick={exportSarifReport} style={{ ...themeCloudyGlassStyle(), padding: "0.38rem 0.75rem", "font-size": "0.75rem", "border-radius": "9999px", color: isDarkMode() ? "#A78BFA" : "#6D28D9", cursor: "pointer", "font-weight": "400" }}>SARIF</button>
-                <button id="btn-export-csv" class="pq-export-btn" onClick={exportCsvReport} style={{ ...themeCloudyGlassStyle(), padding: "0.38rem 0.75rem", "font-size": "0.75rem", "border-radius": "9999px", color: isDarkMode() ? "#38BDF8" : "#0369A1", cursor: "pointer", "font-weight": "400" }}>CSV</button>
-                <button id="btn-export-json" class="pq-export-btn" onClick={exportJsonReport} style={{ ...themeCloudyGlassStyle(), padding: "0.38rem 0.75rem", "font-size": "0.75rem", "border-radius": "9999px", color: isDarkMode() ? "#94A3B8" : "#475569", cursor: "pointer", "font-weight": "400" }}>JSON</button>
-                <button id="btn-export-baseline" class="pq-export-btn" onClick={() => baselineFileInputRef?.click()} disabled={isScanning() || isFolderLoading()} title="Diff Findings Against Previous Audit (JSON, SARIF, CBOM, CSV, HTML)" style={{ ...themeCloudyGlassStyle(), padding: "0.38rem 0.75rem", "font-size": "0.75rem", "border-radius": "9999px", color: isDarkMode() ? "#F59E0B" : "#B45309", cursor: (isScanning() || isFolderLoading()) ? "not-allowed" : "pointer", opacity: (isScanning() || isFolderLoading()) ? 0.4 : 1, "font-weight": "400" }}>Compare Baseline</button>
-                <input ref={baselineFileInputRef} type="file" accept=".json,.sarif,.cbom.json,.csv,.html" onChange={handleBaselineFileSelect} style={{ display: "none" }} />
-                <input ref={binaryInputRef} type="file" accept=".exe,.dll,.so,.dylib,.wasm,.bin,.sys" onChange={handleBinaryFileSelect} style={{ display: "none" }} />
-                <button id="btn-reset-audit" class="pq-export-btn" onClick={resetAudit} disabled={isScanning() || isFolderLoading()} style={{ ...themeCloudyGlassStyle(), padding: "0.38rem 0.75rem", "font-size": "0.75rem", "border-radius": "9999px", color: isDarkMode() ? "#F87171" : "#DC2626", cursor: (isScanning() || isFolderLoading()) ? "not-allowed" : "pointer", opacity: (isScanning() || isFolderLoading()) ? 0.4 : 1, "font-weight": "400" }}>Reset Audit</button>
-              </div>
-            </div>
-          </section>
-
-          {/* Errors */}
-          <div style={{
-            display: error() ? "block" : "none",
-            opacity: error() ? 1 : 0,
-            "max-height": error() ? "200px" : "0px",
-            overflow: "hidden",
-            transition: "all 0.28s cubic-bezier(0.16, 1, 0.3, 1)",
-            "margin-top": error() ? "2rem" : "0px"
-          }}>
-            {error() && (
-              <div style={{ ...themeCloudyGlassStyle(), color: "#ef4444", padding: "1rem 1.25rem" }}>
-                <strong>Execution Error:</strong> {error()}
-              </div>
-            )}
-          </div>
+              onTextareaKeyDown={handleKeyDown}
+              syncCaretRow={syncCaretRow}
+              handleDragOver={handleDragOver}
+              handleDrop={handleDrop}
+              runUnifiedAudit={runUnifiedAudit}
+              startBrowserPickerScan={startBrowserPickerScan}
+              startFilePickerScan={startFilePickerScan}
+              runHostSystemAudit={runHostSystemAudit}
+              exportHtmlReport={exportHtmlReport}
+              exportPdfReport={exportPdfReport}
+              exportMarkdownReport={exportMarkdownReport}
+              downloadCbomExport={downloadCbomExport}
+              exportCbomReport={exportCbomReport}
+              exportSarifReport={exportSarifReport}
+              exportCsvReport={exportCsvReport}
+              exportJsonReport={exportJsonReport}
+              triggerBaselinePicker={() => baselineFileInputRef?.click()}
+              handleBaselineFileSelect={handleBaselineFileSelect}
+              resetAudit={resetAudit}
+            />
 
 
           {/* Main Audit Results Dashboard (Cloudy Glassmorphism Design with Sliding + Fading Entrance) */}
@@ -4276,119 +3698,18 @@ export default function Home() {
         </div>
       </main>
 
-      {/* Dual Navigation Arrows (Fixed at Bottom-Right for Scrollable Content) */}
-      <div
-        id="nav-arrows-container"
-        aria-label="Snippet navigation"
-        style={{
-          position: "fixed",
-          bottom: "max(clamp(1.25rem, 3.5vw, 2.25rem), calc(env(safe-area-inset-bottom, 0px) + 0.75rem))",
-          right: "max(clamp(1rem, 3.5vw, 3.5rem), calc(env(safe-area-inset-right, 0px) + 0.75rem))",
-          "z-index": 95,
-          display: "flex",
-          "flex-direction": "column",
-          gap: "0.4rem",
-          opacity: (!showLandingPage() && isPageScrollable()) ? 1 : 0,
-          "pointer-events": (!showLandingPage() && isPageScrollable()) ? "auto" : "none",
-          transition: "opacity 0.35s cubic-bezier(0.16, 1, 0.3, 1)"
-        }}
-      >
-        {/* Top Arrow: Scroll to Top of Page */}
-        <div style={{ width: "42px", height: "42px", display: "flex", "align-items": "center", "justify-content": "center" }}>
-          <button
-            id="btn-nav-scroll-top"
-            aria-label="Scroll to top of page"
-            title="Scroll to top"
-            onClick={scrollToTop}
-            class={`pq-nav-arrow-btn ${!isTopArrowVisible() ? "pq-arrow-hidden" : ""}`}
-            style={{
-              width: "42px",
-              height: "42px",
-              background: "transparent",
-              color: themeSubTextColor(),
-              border: "none",
-              padding: "0",
-              cursor: "pointer",
-              display: "flex",
-              "align-items": "center",
-              "justify-content": "center",
-              "border-radius": "12px",
-              outline: "none"
-            }}
-          >
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M18 15l-6-6-6 6" />
-            </svg>
-          </button>
-        </div>
-
-        {/* Bottom Arrow: Scroll to Analysis Section */}
-        <div style={{ width: "42px", height: "42px", display: "flex", "align-items": "center", "justify-content": "center" }}>
-          <button
-            id="btn-nav-scroll-analysis"
-            aria-label="Scroll to analysis section"
-            title="Scroll to analysis"
-            onClick={scrollToReport}
-            class={`pq-nav-arrow-btn ${!isBottomArrowVisible() ? "pq-arrow-hidden" : ""}`}
-            style={{
-              width: "42px",
-              height: "42px",
-              background: "transparent",
-              color: themeSubTextColor(),
-              border: "none",
-              padding: "0",
-              cursor: "pointer",
-              display: "flex",
-              "align-items": "center",
-              "justify-content": "center",
-              "border-radius": "12px",
-              outline: "none"
-            }}
-          >
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M6 9l6 6 6-6" />
-            </svg>
-          </button>
-        </div>
-      </div>
-
-      {/* Minimalist 2-Line Burger Menu Button (Fixed at Top-Right, Only visible in Scanner interface) */}
-      <button
-        id="btn-toggle-menu"
-        class={showLandingPage() ? "pq-btn-hidden" : ""}
-        onClick={(e) => {
-          e.stopPropagation();
-          setIsSidebarOpen(!isSidebarOpen());
-        }}
-        title={isSidebarOpen() ? "Close Menu" : (isMobileDevice() ? "Open Menu (Settings & Rules)" : "Open Menu (Settings, Rules & Fleet Mesh)")}
-        aria-label={isMobileDevice() ? "Toggle navigation menu (Settings & Rules)" : "Toggle navigation menu (Settings, Rules & Fleet Mesh)"}
-        style={{
-          position: "fixed",
-          top: "max(clamp(1.25rem, 3.5vw, 2.25rem), calc(env(safe-area-inset-top, 0px) + 0.75rem))",
-          right: "max(clamp(1rem, 3.5vw, 3.5rem), calc(env(safe-area-inset-right, 0px) + 0.75rem))",
-          "z-index": 100,
-          width: "42px",
-          height: "42px",
-          background: "transparent",
-          color: isSidebarOpen() ? "#F59E0B" : themeSubTextColor(),
-          border: "none",
-          padding: "0",
-          cursor: "pointer",
-          display: showLandingPage() ? "none" : "flex",
-          "align-items": "center",
-          "justify-content": "center",
-          "border-radius": "12px",
-          outline: "none",
-          opacity: showLandingPage() ? 0 : 1,
-          "pointer-events": showLandingPage() ? "none" : "auto",
-          transition: "opacity 0.25s cubic-bezier(0.16, 1, 0.3, 1), color 0.2s ease"
-        }}
-      >
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-          <line x1="4" y1="8" x2="20" y2="8" />
-          <line x1="4" y1="16" x2="20" y2="16" />
-        </svg>
-      </button>
+      <ScannerFloatingControls
+        showLandingPage={showLandingPage}
+        isPageScrollable={isPageScrollable}
+        isTopArrowVisible={isTopArrowVisible}
+        isBottomArrowVisible={isBottomArrowVisible}
+        isSidebarOpen={isSidebarOpen}
+        setIsSidebarOpen={setIsSidebarOpen}
+        isMobileDevice={isMobileDevice}
+        themeSubTextColor={themeSubTextColor}
+        scrollToTop={scrollToTop}
+        scrollToReport={scrollToReport}
+      />
 
       <UnifiedSidebar
         isMobileDevice={isMobileDevice}

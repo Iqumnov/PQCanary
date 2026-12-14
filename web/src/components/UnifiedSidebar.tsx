@@ -1,5 +1,5 @@
 import { createSignal, For, Show, type Accessor, type Setter, type JSX } from "solid-js";
-import { CopyIconButton, copyOnCodeClick } from "../lib/copyUi";
+import { CopyIconButton, copyOnCodeClick } from "./CopyUi";
 import { ToggleSwitch, SingleSelect, MultiSelect } from "./FormControls";
 import type { RuleDefinition, FleetMeshSummaryInfo } from "../lib/tauri";
 
