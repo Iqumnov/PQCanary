@@ -1,9 +1,27 @@
 import { Title, Meta, Link } from "@solidjs/meta";
+import { DocCodeBlock } from "../../lib/copyUi";
+
+const CLI_SYNOPSIS = `pqcanary scan [<PATH>] [--fail-on critical|high|medium|low|info|new|findings|none] [-f <FORMAT>] [-o <FILE>]
+pqcanary cbom <PATH> [-o <FILE>]
+pqcanary cbom-attest <CBOM_PATH> [--project <NAME>] [--signer <EMAIL>]
+pqcanary probe <TARGET|CIDR> [--port <PORT>] [--starttls smtp|imap|pop3|postgres|ldap] [--concurrency <N>]
+pqcanary probe-ssh <TARGET>
+pqcanary keystore-scan <PATH> [-f text|json|sarif]
+pqcanary ir-scan <PATH> [-f text|json|sarif]
+pqcanary cloud-kms [<PATH>] [--live-vault <URL>] [--live-aws|--live-gcp|--live-azure]
+pqcanary acvp [<LIBRARY>] [--algo kem|dsa|slh|all] [--vector-file <PATH>]
+pqcanary downgrade <TARGET> [--offline] [--strict]
+pqcanary constant-time [<ROUTINE>] [--samples <COUNT>] [--samples-file <FILE>]
+pqcanary prove <ALGORITHM> [--verify] [-o <FILE>]
+pqcanary dataflow [<PATH>] [-f text|json|markdown]
+pqcanary telemetry-ingest <TRACE_JSONL> [--cbom <OUT.JSON>]
+pqcanary mtc-verify <PROOF.JSON> [--consistency]
+pqcanary serve [--host <IP>] [--port <PORT>]`;
 
 export default function CliReferenceDoc() {
   return (
-    <div style={{ "min-height": "100vh", width: "100%", background: "#0C0A09" }}>
-    <main style={{ "max-width": "860px", margin: "0 auto", padding: "4rem 1.5rem", "font-family": "system-ui, -apple-system, sans-serif", color: "#F5F5F4", "line-height": "1.7" }}>
+    <div style={{ "min-height": "100dvh", width: "100%", "overflow-x": "hidden", background: "#0C0A09" }}>
+    <main style={{ "max-width": "860px", margin: "0 auto", padding: "max(2.5rem, calc(env(safe-area-inset-top, 0px) + 1.5rem)) max(1.25rem, env(safe-area-inset-right, 0px)) max(3rem, calc(env(safe-area-inset-bottom, 0px) + 2rem)) max(1.25rem, env(safe-area-inset-left, 0px))", "font-family": "system-ui, -apple-system, sans-serif", color: "#F5F5F4", "line-height": "1.7" }}>
       <Title>CLI Command Reference Manual | PQCanary Documentation</Title>
       <Meta name="description" content="Complete command-line interface (CLI) manual for PQCanary: subcommands, flags, options, exit codes, and environment variables." />
       <Meta property="og:title" content="CLI Command Reference Manual | PQCanary Documentation" />
@@ -20,34 +38,21 @@ export default function CliReferenceDoc() {
       </nav>
 
       <header style={{ "margin-bottom": "2.5rem" }}>
-        <h1 style={{ "font-size": "2.5rem", "font-weight": "800", color: "#FFFFFF", "margin-bottom": "0.5rem" }}>
+        <h1 style={{ "font-size": "clamp(1.75rem, 6vw, 2.5rem)", "line-height": "1.2", "font-weight": "800", color: "#FFFFFF", "margin-bottom": "0.5rem" }}>
           CLI Command Reference Manual
         </h1>
-        <p style={{ "font-size": "1.1rem", color: "#A8A29E" }}>
+        <p style={{ "font-size": "clamp(0.98rem, 3.2vw, 1.1rem)", color: "#A8A29E" }}>
           Complete parameters, subcommands, exit codes, and CI/CD integration options.
         </p>
       </header>
 
       <section style={{ "margin-bottom": "3rem" }}>
         <h2 style={{ "font-size": "1.6rem", color: "#FFFFFF", "margin-bottom": "1rem" }}>Core Commands Synopsis</h2>
-        <pre style={{ background: "#141210", padding: "1.25rem", "border-radius": "10px", border: "1px solid rgba(255,255,255,0.1)", overflow: "auto", "font-family": "'JetBrains Mono', monospace", color: "#FDE68A", "font-size": "0.9rem" }}>
-pqcanary scan [&lt;PATH&gt;] [--fail-on critical|high|medium|low|info|new|findings|none] [-f &lt;FORMAT&gt;] [-o &lt;FILE&gt;]
-pqcanary cbom &lt;PATH&gt; [-o &lt;FILE&gt;]
-pqcanary cbom-attest &lt;CBOM_PATH&gt; [--project &lt;NAME&gt;] [--signer &lt;EMAIL&gt;]
-pqcanary probe &lt;TARGET|CIDR&gt; [--port &lt;PORT&gt;] [--starttls smtp|imap|pop3|postgres|ldap] [--concurrency &lt;N&gt;]
-pqcanary probe-ssh &lt;TARGET&gt;
-pqcanary keystore-scan &lt;PATH&gt; [-f text|json|sarif]
-pqcanary ir-scan &lt;PATH&gt; [-f text|json|sarif]
-pqcanary cloud-kms [&lt;PATH&gt;] [--live-vault &lt;URL&gt;] [--live-aws|--live-gcp|--live-azure]
-pqcanary acvp [&lt;LIBRARY&gt;] [--algo kem|dsa|slh|all] [--vector-file &lt;PATH&gt;]
-pqcanary downgrade &lt;TARGET&gt; [--offline] [--strict]
-pqcanary constant-time [&lt;ROUTINE&gt;] [--samples &lt;COUNT&gt;] [--samples-file &lt;FILE&gt;]
-pqcanary prove &lt;ALGORITHM&gt; [--verify] [-o &lt;FILE&gt;]
-pqcanary dataflow [&lt;PATH&gt;] [-f text|json|markdown]
-pqcanary telemetry-ingest &lt;TRACE_JSONL&gt; [--cbom &lt;OUT.JSON&gt;]
-pqcanary mtc-verify &lt;PROOF.JSON&gt; [--consistency]
-pqcanary serve [--host &lt;IP&gt;] [--port &lt;PORT&gt;]
-        </pre>
+        <DocCodeBlock
+          code={CLI_SYNOPSIS}
+          color="#FDE68A"
+          label="Copy CLI command synopsis"
+        />
       </section>
 
       <section style={{ "margin-bottom": "3rem" }}>

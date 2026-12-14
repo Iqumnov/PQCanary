@@ -1,9 +1,10 @@
 import { Title, Meta, Link } from "@solidjs/meta";
+import { DocCodeBlock } from "../../lib/copyUi";
 
 export default function CbomAttestationDoc() {
   return (
-    <div style={{ "min-height": "100vh", width: "100%", background: "#0C0A09" }}>
-    <main style={{ "max-width": "860px", margin: "0 auto", padding: "4rem 1.5rem", "font-family": "system-ui, -apple-system, sans-serif", color: "#F5F5F4", "line-height": "1.7" }}>
+    <div style={{ "min-height": "100dvh", width: "100%", "overflow-x": "hidden", background: "#0C0A09" }}>
+    <main style={{ "max-width": "860px", margin: "0 auto", padding: "max(2.5rem, calc(env(safe-area-inset-top, 0px) + 1.5rem)) max(1.25rem, env(safe-area-inset-right, 0px)) max(3rem, calc(env(safe-area-inset-bottom, 0px) + 2rem)) max(1.25rem, env(safe-area-inset-left, 0px))", "font-family": "system-ui, -apple-system, sans-serif", color: "#F5F5F4", "line-height": "1.7" }}>
       <Title>CycloneDX 1.7 Cryptographic Bill of Materials (CBOM) &amp; Sigstore Cosign Attestation | PQCanary</Title>
       <Meta name="description" content="Generate and cryptographically attest CycloneDX 1.7 Cryptographic Bills of Materials (CBOM) using in-toto SLSA Provenance v1.0 and Sigstore Cosign DSSE envelopes." />
       <Meta property="og:title" content="CycloneDX 1.7 CBOM &amp; Sigstore Cosign Attestation | PQCanary" />
@@ -20,10 +21,10 @@ export default function CbomAttestationDoc() {
       </nav>
 
       <header style={{ "margin-bottom": "2.5rem" }}>
-        <h1 style={{ "font-size": "2.5rem", "font-weight": "800", color: "#FFFFFF", "margin-bottom": "0.5rem" }}>
+        <h1 style={{ "font-size": "clamp(1.75rem, 6vw, 2.5rem)", "line-height": "1.2", "font-weight": "800", color: "#FFFFFF", "margin-bottom": "0.5rem" }}>
           CycloneDX 1.7 CBOM &amp; Sigstore Attestation
         </h1>
-        <p style={{ "font-size": "1.1rem", color: "#A8A29E" }}>
+        <p style={{ "font-size": "clamp(0.98rem, 3.2vw, 1.1rem)", color: "#A8A29E" }}>
           Create tamper-proof cryptographic software supply chain records with Dead Simple Signing Envelopes (DSSE).
         </p>
       </header>
@@ -33,10 +34,11 @@ export default function CbomAttestationDoc() {
         <p style={{ color: "#D6D3D1", "margin-bottom": "1rem" }}>
           PQCanary automatically inspects your repository and constructs a valid CycloneDX 1.7 Cryptographic Bill of Materials detailing every key exchange algorithm, signature routine, curve length, and quantum vulnerability:
         </p>
-        <pre style={{ background: "#141210", padding: "1.25rem", "border-radius": "10px", border: "1px solid rgba(255,255,255,0.1)", overflow: "auto", "font-family": "'JetBrains Mono', monospace", color: "#BAE6FD", "font-size": "0.9rem" }}>
-# Generate CBOM in CycloneDX 1.7 JSON format
-pqcanary cbom . -o cbom.json
-        </pre>
+        <DocCodeBlock
+          code={`# Generate CBOM in CycloneDX 1.7 JSON format\npqcanary cbom . -o cbom.json`}
+          color="#BAE6FD"
+          label="Copy CBOM generation command"
+        />
       </section>
 
       <section style={{ "margin-bottom": "3rem" }}>
@@ -44,11 +46,11 @@ pqcanary cbom . -o cbom.json
         <p style={{ color: "#D6D3D1", "margin-bottom": "1rem" }}>
           Wrap the generated CBOM in an unsigned in-toto SLSA Provenance v1.0 DSSE envelope with SHA-256/SHA-512 artifact digests and ready-to-run Sigstore Cosign keyless signing/verification commands:
         </p>
-        <pre style={{ background: "#141210", padding: "1.25rem", "border-radius": "10px", border: "1px solid rgba(255,255,255,0.1)", overflow: "auto", "font-family": "'JetBrains Mono', monospace", color: "#FDE68A", "font-size": "0.9rem" }}>
-pqcanary cbom-attest ./cbom.json --project enterprise-core --signer user@domain.com -o attestation.dsse.json
-# Then sign with Sigstore Cosign:
-cosign sign-blob --bundle attestation.bundle attestation.dsse.json
-        </pre>
+        <DocCodeBlock
+          code={`pqcanary cbom-attest ./cbom.json --project enterprise-core --signer user@domain.com -o attestation.dsse.json\n# Then sign with Sigstore Cosign:\ncosign sign-blob --bundle attestation.bundle attestation.dsse.json`}
+          color="#FDE68A"
+          label="Copy CBOM attestation commands"
+        />
       </section>
     </main>
     </div>

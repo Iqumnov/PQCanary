@@ -23,6 +23,46 @@ export function isTauri(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
+/** Detect iOS / iPadOS / Android mobile & tablet web browsers (false in Tauri desktop). */
+export function detectMobileBrowser(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  if (isTauri()) return false;
+  if ((navigator as any).userAgentData?.mobile === true) return true;
+  const ua = navigator.userAgent || '';
+  if (/Android|iPhone|iPad|iPod|IEMobile|Opera Mini|Mobile/i.test(ua)) return true;
+  // iPadOS 13+ requests desktop Safari UA ("Macintosh") with multi-touch hardware
+  if (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) return true;
+  return false;
+}
+
+/** Detect iOS / iPadOS WebKit browsers specifically. */
+export function isIosBrowser(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  if (isTauri()) return false;
+  const ua = navigator.userAgent || '';
+  if (/iPhone|iPad|iPod/i.test(ua)) return true;
+  if (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) return true;
+  return false;
+}
+
+/** Detect if running as an installed standalone Home Screen PWA. */
+export function isStandalonePwa(): boolean {
+  if (typeof window === 'undefined') return false;
+  if ((window.navigator as any)?.standalone === true) return true;
+  if (typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches) {
+    return true;
+  }
+  return false;
+}
+
+/** Returns true only when a local Rust API daemon (`localhost:8080`) or Tauri IPC can exist. */
+export function canUseLocalDaemon(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (isTauri()) return true;
+  if (detectMobileBrowser()) return false;
+  return true;
+}
+
 async function safeInvoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   if (!isTauri()) {
     throw new Error(`Tauri environment unavailable for native command '${command}'`);
@@ -110,6 +150,13 @@ const getApiBase = () => {
   return 'http://localhost:8080';
 };
 
+async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
+  if (!canUseLocalDaemon()) {
+    throw new Error('Local API daemon unavailable on mobile browser');
+  }
+  return await fetch(`${getApiBase()}${path}`, init);
+}
+
 const getAuthHeaders = (extraHeaders?: Record<string, string>): Record<string, string> => {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -180,27 +227,143 @@ export function isBinaryFileName(fileName: string): boolean {
 }
 
 
+/** Client-side CORS GitHub repository / blob / raw URL scanner fallback using Rust WASM */
+async function tryScanPublicGitHubUrl(targetUrl: string): Promise<ComprehensiveFinding[] | null> {
+  const trimmed = targetUrl.trim();
+
+  // 1. Direct raw.githubusercontent.com file URL
+  if (/^https:\/\/raw\.githubusercontent\.com\/[^/]+\/[^/]+\/.+/i.test(trimmed)) {
+    const resp = await fetch(trimmed);
+    if (!resp.ok) {
+      throw new Error(`GitHub raw file returned HTTP ${resp.status}`);
+    }
+    const content = await resp.text();
+    const fileName = trimmed.split('/').pop() || 'remote-file.txt';
+    return await scanFileEntries([{ path: fileName, content }]);
+  }
+
+  // 2. GitHub blob URL: https://github.com/{owner}/{repo}/blob/{branch}/{path...}
+  const blobMatch = trimmed.match(/^https?:\/\/github\.com\/([^/]+)\/([^/#?]+)\/blob\/([^/]+)\/([^#?]+)/i);
+  if (blobMatch) {
+    const [, owner, repoClean, branch, filePath] = blobMatch;
+    const repo = repoClean.replace(/\.git$/i, '');
+    const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${filePath}`;
+    const resp = await fetch(rawUrl);
+    if (!resp.ok) {
+      throw new Error(`GitHub file '${filePath}' returned HTTP ${resp.status}`);
+    }
+    const content = await resp.text();
+    return await scanFileEntries([{ path: filePath, content }]);
+  }
+
+  // 3. GitHub repo or tree URL: https://github.com/{owner}/{repo}(/tree/{branch}(/{subpath}))?
+  const repoMatch = trimmed.match(/^https?:\/\/github\.com\/([^/]+)\/([^/#?]+)(?:\/tree\/([^/#?]+)(?:\/([^#?]+))?)?\/?$/i);
+  if (repoMatch) {
+    const [, owner, repoRaw, explicitBranch, subPathRaw] = repoMatch;
+    const repo = repoRaw.replace(/\.git$/i, '');
+    let branch = explicitBranch || '';
+
+    if (!branch) {
+      const metaResp = await fetch(`https://api.github.com/repos/${owner}/${repo}`);
+      if (!metaResp.ok) {
+        throw new Error(`GitHub API returned HTTP ${metaResp.status} for ${owner}/${repo}`);
+      }
+      const meta = await metaResp.json();
+      branch = String(meta?.default_branch || 'main');
+    }
+
+    const treeResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`);
+    if (!treeResp.ok) {
+      throw new Error(`GitHub tree API returned HTTP ${treeResp.status} for ${owner}/${repo}@${branch}`);
+    }
+    const treeData = await treeResp.json();
+    const treeItems: Array<{ path: string; type: string; size?: number }> = Array.isArray(treeData?.tree) ? treeData.tree : [];
+    const subPrefix = subPathRaw ? `${subPathRaw.replace(/^\/+|\/+$/g, '')}/` : '';
+
+    const candidatePaths = treeItems
+      .filter((item) => {
+        if (item.type !== 'blob' || !item.path) return false;
+        if (subPrefix && !item.path.startsWith(subPrefix) && item.path !== subPrefix.slice(0, -1)) return false;
+        if (typeof item.size === 'number' && (item.size <= 0 || item.size > 256 * 1024)) return false;
+        const parts = item.path.split('/');
+        if (parts.some((p) => IGNORED_DIRECTORY_NAMES.has(p))) return false;
+        return isSupportedCodeFile(item.path);
+      })
+      .slice(0, 60)
+      .map((item) => item.path);
+
+    if (candidatePaths.length === 0) {
+      return [];
+    }
+
+    const entries: FileEntry[] = [];
+    const BATCH = 10;
+    for (let i = 0; i < candidatePaths.length; i += BATCH) {
+      const slice = candidatePaths.slice(i, i + BATCH);
+      const fetched = await Promise.all(
+        slice.map(async (p) => {
+          try {
+            const r = await fetch(`https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${p}`);
+            if (!r.ok) return null;
+            const text = await r.text();
+            return { path: p, content: text } as FileEntry;
+          } catch {
+            return null;
+          }
+        })
+      );
+      for (const item of fetched) {
+        if (item) entries.push(item);
+      }
+    }
+
+    return await scanFileEntries(entries);
+  }
+
+  return null;
+}
+
 /** Scan directory or remote URL */
 export async function executeNativeScan(targetDir: string): Promise<ComprehensiveFinding[]> {
   if (isTauri()) {
     return await safeInvoke<ComprehensiveFinding[]>('execute_scan', { targetDir });
   }
-  try {
-    const resp = await fetch(`${getApiBase()}/scan`, {
-      method: 'POST',
-      headers: getAuthHeaders(),
-      body: JSON.stringify({ path: targetDir }),
-    });
-    if (resp.ok) {
-      return await resp.json();
+  if (canUseLocalDaemon()) {
+    try {
+      const resp = await apiFetch('/scan', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ path: targetDir }),
+      });
+      if (resp.ok) {
+        return await resp.json();
+      }
+      throw new Error(`PQCanary API returned HTTP ${resp.status} for '${targetDir}'`);
+    } catch (err) {
+      // Try in-browser public GitHub WASM fallback before failing
+      try {
+        const ghFindings = await tryScanPublicGitHubUrl(targetDir);
+        if (ghFindings !== null) return ghFindings;
+      } catch (ghErr) {
+        const ghMsg = ghErr instanceof Error ? ghErr.message : String(ghErr);
+        throw new Error(`Unable to scan GitHub repository '${targetDir}' in browser (${ghMsg}).`);
+      }
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `Cannot scan target '${targetDir}' from browser (${detail}). Use the desktop app, run the pqcanary-api server, paste a public GitHub URL, or pick files/directories directly.`
+      );
     }
-    throw new Error(`PQCanary API returned HTTP ${resp.status} for '${targetDir}'`);
-  } catch (err) {
-    const detail = err instanceof Error ? err.message : String(err);
-    throw new Error(
-      `Cannot scan target '${targetDir}' from browser (${detail}). Use the desktop app, run the pqcanary-api server, or pick files/directories directly.`
-    );
   }
+
+  // Mobile / pure client-side browser mode: support public GitHub repos & files directly via WASM
+  const ghFindings = await tryScanPublicGitHubUrl(targetDir);
+  if (ghFindings !== null) {
+    return ghFindings;
+  }
+
+  throw new Error(
+    `Direct network socket probing and local filesystem paths are restricted by mobile browser sandboxes. Paste source code, an algorithm name, a PEM certificate, a Cloud KMS config, or a public GitHub URL, or tap the file icon to scan files from your device.`
+  );
 }
 
 export function isSupportedCodeFile(name: string): boolean {
@@ -401,7 +564,7 @@ export async function scanFileEntries(
       const timeoutId = setTimeout(() => controller.abort(), 15000);
       let resp: Response;
       try {
-        resp = await fetch(`${getApiBase()}/scan/files`, {
+        resp = await apiFetch('/scan/files', {
           method: 'POST',
           headers: getAuthHeaders(),
           body: JSON.stringify({ files: batch }),
@@ -942,7 +1105,7 @@ export async function testConcolic(snippet: string): Promise<string | null> {
     } catch {}
   }
   try {
-    const resp = await fetch(`${getApiBase()}/concolic`, {
+    const resp = await apiFetch('/concolic', {
       method: 'POST',
       headers: getAuthHeaders(),
       body: JSON.stringify({ snippet }),
@@ -980,7 +1143,7 @@ export async function runMemorySandbox(): Promise<string> {
     } catch {}
   }
   try {
-    const resp = await fetch(`${getApiBase()}/sandbox`, {
+    const resp = await apiFetch('/sandbox', {
       headers: getAuthHeaders(),
     });
     if (resp.ok) {
@@ -1006,7 +1169,7 @@ export async function testCognitiveSecurity(snippet: string): Promise<string> {
     } catch {}
   }
   try {
-    const resp = await fetch(`${getApiBase()}/cognitive`, {
+    const resp = await apiFetch('/cognitive', {
       method: 'POST',
       headers: getAuthHeaders(),
       body: JSON.stringify({ snippet }),
@@ -1070,8 +1233,7 @@ export async function testThermodynamics(temperatureKelvin?: number, gates?: num
     query.set('gates', g.toString());
     query.set('erased', e.toString());
 
-    const url = `${getApiBase()}/thermodynamics?${query.toString()}`;
-    const resp = await fetch(url, { headers: getAuthHeaders() });
+    const resp = await apiFetch(`/thermodynamics?${query.toString()}`, { headers: getAuthHeaders() });
     if (resp.ok) {
       const data = await resp.json();
       return `Thermodynamic Security Profile (Landauer Limit)\nTemperature: ${data.temperature_kelvin} K\nMin Entropy Cost: ${data.min_entropy_cost_joules} J\nTotal Dissipation: ${data.total_dissipation_femtojoules} fJ\nThermal SCA Risk: ${data.vulnerable_to_sca ? "HIGH" : "SAFE"}`;
@@ -1103,7 +1265,7 @@ export async function classifyAlgorithm(algorithm: string): Promise<string> {
     } catch {}
   }
   try {
-    const resp = await fetch(`${getApiBase()}/classify`, {
+    const resp = await apiFetch('/classify', {
       method: 'POST',
       headers: getAuthHeaders(),
       body: JSON.stringify({ algorithm }),
@@ -1138,7 +1300,7 @@ export async function exportHottProof(algorithm: string): Promise<string> {
     } catch {}
   }
   try {
-    const resp = await fetch(`${getApiBase()}/hott/export`, {
+    const resp = await apiFetch('/hott/export', {
       method: 'POST',
       headers: getAuthHeaders(),
       body: JSON.stringify({ algorithm }),
@@ -1170,7 +1332,7 @@ export async function generatePatch(filePath: string, source: string): Promise<s
     } catch {}
   }
   try {
-    const resp = await fetch(`${getApiBase()}/patch`, {
+    const resp = await apiFetch('/patch', {
       method: 'POST',
       headers: getAuthHeaders(),
       body: JSON.stringify({ file_path: filePath, source }),
@@ -1346,8 +1508,7 @@ export async function fetchRulesCatalog(category?: string, severity?: string, qu
       if (severity && severity !== 'ALL') query.set('severity', severity);
       if (quantumRisk && quantumRisk !== 'ALL') query.set('quantum_risk', quantumRisk);
 
-      const url = `${getApiBase()}/rules${query.toString() ? `?${query.toString()}` : ''}`;
-      const resp = await fetch(url, {
+      const resp = await apiFetch(`/rules${query.toString() ? `?${query.toString()}` : ''}`, {
         headers: getAuthHeaders(token ? { 'Authorization': `Bearer ${token}` } : undefined)
       });
       if (resp.ok) {
@@ -1589,7 +1750,7 @@ export async function auditHostCryptography(): Promise<HostCryptoAuditReport> {
     }
   }
   try {
-    const resp = await fetch(`${getApiBase()}/audit/host`, {
+    const resp = await apiFetch('/audit/host', {
       headers: getAuthHeaders(),
     });
     if (resp.ok) {
@@ -1648,7 +1809,7 @@ export async function simulateQuantumCircuit(numQubits: number, targetState?: st
     }
   }
   try {
-    const resp = await fetch(`${getApiBase()}/qpu/simulate`, {
+    const resp = await apiFetch('/qpu/simulate', {
       method: 'POST',
       headers: getAuthHeaders(),
       body: JSON.stringify({ qubits: numQubits, target, shots: numShots }),
@@ -1828,7 +1989,7 @@ export async function probeTls(
     }
   }
   try {
-    const resp = await fetch(`${getApiBase()}/probe`, {
+    const resp = await apiFetch('/probe', {
       method: 'POST',
       headers: getAuthHeaders(),
       body: JSON.stringify({ target: cleanHost, port: p, starttls, concurrency }),
@@ -1874,7 +2035,7 @@ export async function probeSsh(target: string, port?: number): Promise<SshProbeR
     }
   }
   try {
-    const resp = await fetch(`${getApiBase()}/probe/ssh`, {
+    const resp = await apiFetch('/probe/ssh', {
       method: 'POST',
       headers: getAuthHeaders(),
       body: JSON.stringify({ target: cleanHost, port: p }),
@@ -2014,7 +2175,7 @@ export async function simulateDecoherence(t1Us?: number, t2Us?: number, duration
   const safeDur = Number.isFinite(dur) && dur >= 0 ? dur : 50.0;
 
   try {
-    const resp = await fetch(`${getApiBase()}/decoherence/simulate`, {
+    const resp = await apiFetch('/decoherence/simulate', {
       method: 'POST',
       headers: getAuthHeaders(),
       body: JSON.stringify({
@@ -2110,7 +2271,7 @@ export async function scanBinaryFile(fileName: string, filePath?: string, base64
     return await safeInvoke<BinaryInspectionReport>('scan_binary_file', { fileName, filePath, base64Content });
   }
   try {
-    const resp = await fetch(`${getApiBase()}/binary/scan`, {
+    const resp = await apiFetch('/binary/scan', {
       method: 'POST',
       headers: getAuthHeaders(),
       body: JSON.stringify({ file_name: fileName, path: filePath, base64_content: base64Content }),
@@ -2167,7 +2328,7 @@ export async function scanKeystore(
     });
   }
   try {
-    const resp = await fetch(`${getApiBase()}/keystore/scan`, {
+    const resp = await apiFetch('/keystore/scan', {
       method: 'POST',
       headers: getAuthHeaders(),
       body: JSON.stringify({
@@ -2257,7 +2418,7 @@ export async function evaluateHndlRisk(migrationYears?: number, shelfLifeYears?:
     }
   }
   try {
-    const resp = await fetch(`${getApiBase()}/hndl/evaluate`, {
+    const resp = await apiFetch('/hndl/evaluate', {
       method: 'POST',
       headers: getAuthHeaders(),
       body: JSON.stringify({ migration_years: x, shelf_life_years: y, crqc_horizon_years: z }),
@@ -2404,7 +2565,7 @@ export async function auditRuntimeProcesses(): Promise<RuntimeProcessAuditReport
     }
   }
   try {
-    const resp = await fetch(`${getApiBase()}/runtime/processes`, {
+    const resp = await apiFetch('/runtime/processes', {
       headers: getAuthHeaders(),
     });
     if (resp.ok) {
@@ -2474,7 +2635,7 @@ export async function fetchFleetMeshSummary(): Promise<FleetMeshSummaryInfo> {
     }
   }
   try {
-    const resp = await fetch(`${getApiBase()}/mesh/summary`, {
+    const resp = await apiFetch('/mesh/summary', {
       headers: getAuthHeaders(),
     });
     if (resp.ok) {
@@ -2532,7 +2693,7 @@ export async function broadcastMeshEvent(
     }
   }
 
-  const resp = await fetch(`${getApiBase()}/mesh/event`, {
+  const resp = await apiFetch('/mesh/event', {
     method: 'POST',
     headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -2598,7 +2759,7 @@ export async function auditCloudKms(content: string): Promise<CloudKmsReport> {
     }
   }
   try {
-    const resp = await fetch(`${getApiBase()}/cloud-kms/audit`, {
+    const resp = await apiFetch('/cloud-kms/audit', {
       method: 'POST',
       headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
       body: JSON.stringify({ content }),
@@ -2842,7 +3003,7 @@ export async function diffCbom(baseJson: string, targetJson: string): Promise<Cb
     } catch { }
   }
   try {
-    const resp = await fetch(`${getApiBase()}/cbom/diff`, {
+    const resp = await apiFetch('/cbom/diff', {
       method: 'POST',
       headers: getAuthHeaders(),
       body: JSON.stringify({ base: baseJson, target: targetJson })
@@ -3595,7 +3756,7 @@ export async function probeDowngradeLive(target: string): Promise<DowngradeSimul
     }
   }
   try {
-    const resp = await fetch(`${getApiBase()}/downgrade`, {
+    const resp = await apiFetch('/downgrade', {
       method: 'POST',
       headers: getAuthHeaders(),
       body: JSON.stringify({ target, offline: false }),
@@ -3627,7 +3788,7 @@ export async function profilePqcLatencyLive(target: string, samples: number = 5)
     }
   }
   try {
-    const resp = await fetch(`${getApiBase()}/pqc-latency`, {
+    const resp = await apiFetch('/pqc-latency', {
       method: 'POST',
       headers: getAuthHeaders(),
       body: JSON.stringify({ target, samples, offline: false }),
@@ -3652,7 +3813,7 @@ export async function verifyConstantTimeLive(routine: string, samples: number = 
     }
   }
   try {
-    const resp = await fetch(`${getApiBase()}/constant-time`, {
+    const resp = await apiFetch('/constant-time', {
       method: 'POST',
       headers: getAuthHeaders(),
       body: JSON.stringify({ routine, samples }),

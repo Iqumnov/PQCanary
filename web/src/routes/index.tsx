@@ -2,7 +2,11 @@ import { Title, Meta, Link } from "@solidjs/meta";
 import { createSignal, createEffect, For, Show, onMount, onCleanup, lazy, Suspense } from "solid-js";
 import Lenis from "lenis";
 import "lenis/dist/lenis.css";
+import { CopyIconButton, copyOnCodeClick, copyToClipboardSafe } from "../lib/copyUi";
 import {
+  detectMobileBrowser,
+  isIosBrowser,
+  isStandalonePwa,
   executeNativeScan,
   scanDirectoryWithBrowserPicker,
   pickSingleFile,
@@ -627,6 +631,7 @@ export default function Home() {
   const [docScrollHeight, setDocScrollHeight] = createSignal(0);
   const [hasAudited, setHasAudited] = createSignal(false);
   const [multilineBottomPad, setMultilineBottomPad] = createSignal(0);
+  const [isMobileDevice, setIsMobileDevice] = createSignal(false);
 
   let isTypingAtBottom = false;
   let lastTypingTime = 0;
@@ -814,7 +819,7 @@ export default function Home() {
   };
 
   const calculateDynamicBottomPadding = (explicitCaret?: { top: number; height: number } | null) => {
-    if (typeof window === "undefined" || hasAudited() || !isMultilineInput()) {
+    if (typeof window === "undefined" || isMobileDevice() || hasAudited() || !isMultilineInput()) {
       return 0;
     }
     const caret = explicitCaret !== undefined ? explicitCaret : getCaretPixelPos();
@@ -866,7 +871,7 @@ export default function Home() {
   };
 
   const smartCenterActiveLine = (explicitCaret?: { top: number; height: number }) => {
-    if (typeof window === "undefined" || !textareaRef) return;
+    if (typeof window === "undefined" || isMobileDevice() || !textareaRef) return;
     const caret = explicitCaret || getCaretPixelPos();
     if (!caret) return;
 
@@ -998,7 +1003,7 @@ export default function Home() {
       setIsLandingMounted(false);
     }, 420);
     requestAnimationFrame(() => {
-      if (textareaRef) {
+      if (textareaRef && !isMobileDevice()) {
         textareaRef.focus({ preventScroll: true });
       }
       if (mainScrollRef) {
@@ -1304,7 +1309,7 @@ export default function Home() {
   let mainLenis: Lenis | null = null;
   let sidebarLenis: Lenis | null = null;
 
-  // Dynamically update browser tab favicon based on Dark Mode state
+  // Dynamically update browser tab favicon and iOS Safari / PWA viewport chrome based on Dark Mode state
   const updateFaviconForTheme = (dark: boolean) => {
     if (typeof document === "undefined") return;
     let link = document.querySelector("link[rel~='icon']") as HTMLLinkElement;
@@ -1315,6 +1320,44 @@ export default function Home() {
     }
     link.type = "image/svg+xml";
     link.href = dark ? "/PQCanary-dark.svg" : "/PQCanary.svg";
+  };
+
+  const syncViewportThemeChrome = (dark: boolean) => {
+    if (typeof document === "undefined") return;
+    const bgHex = dark ? "#000000" : "#FFFFFF";
+    const root = document.documentElement;
+    root.dataset.theme = dark ? "dark" : "light";
+    root.style.colorScheme = dark ? "dark" : "light";
+    root.style.backgroundColor = bgHex;
+    if (document.body) {
+      document.body.style.backgroundColor = bgHex;
+    }
+
+    const colorSchemeMeta = document.querySelector("meta[name='color-scheme']") as HTMLMetaElement | null;
+    if (colorSchemeMeta) {
+      colorSchemeMeta.content = dark ? "dark" : "light";
+    }
+
+    // On iOS Safari browser tabs, omitting <meta name="theme-color"> enables native WebKit translucent
+    // full-bleed bar tinting so BOTH the top status bar (#FFFFFF/#000000) and the bottom amber gradient
+    // blend edge-to-edge without flat opaque top/bottom borders.
+    const existingThemeMetas = Array.from(document.querySelectorAll("meta[name='theme-color']")) as HTMLMetaElement[];
+    if (isIosBrowser() && !isStandalonePwa()) {
+      for (const m of existingThemeMetas) {
+        m.remove();
+      }
+    } else {
+      let primary = existingThemeMetas[0];
+      if (!primary) {
+        primary = document.createElement("meta");
+        primary.name = "theme-color";
+        document.head.appendChild(primary);
+      }
+      primary.content = bgHex;
+      for (let i = 1; i < existingThemeMetas.length; i++) {
+        existingThemeMetas[i].remove();
+      }
+    }
   };
 
   const saveAppState = () => {
@@ -1459,9 +1502,11 @@ export default function Home() {
     }
   });
 
-  // Dynamically synchronize favicon when theme changes
+  // Dynamically synchronize favicon & viewport chrome when theme changes
   createEffect(() => {
-    updateFaviconForTheme(isDarkMode());
+    const dark = isDarkMode();
+    updateFaviconForTheme(dark);
+    syncViewportThemeChrome(dark);
   });
 
   // Automatically synchronize textarea readOnly property
@@ -1472,12 +1517,12 @@ export default function Home() {
     }
   });
 
-  // Smooth scroll sync for active sidebar drawer
+  // Smooth scroll sync for active sidebar drawer (desktop mousewheel only; native touch scroll on mobile)
   createEffect(() => {
     sidebarLenis?.destroy();
     sidebarLenis = null;
     const tab = activeSidebarTab();
-    if (isSidebarOpen() && typeof window !== "undefined") {
+    if (isSidebarOpen() && !isMobileDevice() && typeof window !== "undefined") {
       requestAnimationFrame(() => {
         const el = tab === "rules" ? rulesScrollRef : tab === "mesh" ? meshScrollRef : settingsScrollRef;
         if (el && isSidebarOpen()) {
@@ -1499,7 +1544,9 @@ export default function Home() {
 
   const calculateHeroPaddingTop = () => {
     if (typeof window === "undefined") return 180;
-    const vh = windowInnerHeight() || window.innerHeight;
+    const rawVh = windowInnerHeight() || window.innerHeight;
+    const vvH = (isMobileDevice() && window.visualViewport) ? window.visualViewport.height : rawVh;
+    const vh = Math.min(rawVh, vvH || rawVh);
     let headerBottom = 152;
     if (headerRef) {
       const rect = headerRef.getBoundingClientRect();
@@ -1516,7 +1563,7 @@ export default function Home() {
     const taH = textareaRef ? textareaRef.offsetHeight : 64;
     const tagAndOffset = 40; // 28px type tag + 12px margin-bottom
     const idealPad = (vh / 2) - headerBottom - tagAndOffset - (taH / 2);
-    return Math.max(20, Math.round(idealPad));
+    return Math.max(16, Math.round(idealPad));
   };
 
   const updateMetrics = () => {
@@ -1550,19 +1597,43 @@ export default function Home() {
 
   // Comprehensive unified lifecycle: State Hydration, Lenis Initialization, and Global Listeners
   onMount(() => {
+    let cleanupVisualViewport: (() => void) | null = null;
     if (typeof window !== "undefined") {
-      mainLenis = new Lenis({
-        wrapper: mainScrollRef,
-        content: document.getElementById("main-content-wrapper") || mainScrollRef,
-        autoRaf: true,
-        smoothWheel: true,
-        lerp: 0.08,
-        respectReducedMotion: false,
-      });
-      (window as any).__pqcanary_lenis__ = mainLenis;
-      mainLenis.on("scroll", () => {
-        updateMetrics();
-      });
+      const mobileNow = detectMobileBrowser();
+      setIsMobileDevice(mobileNow);
+
+      if (!mobileNow) {
+        mainLenis = new Lenis({
+          wrapper: mainScrollRef,
+          content: document.getElementById("main-content-wrapper") || mainScrollRef,
+          autoRaf: true,
+          smoothWheel: true,
+          lerp: 0.08,
+          respectReducedMotion: false,
+        });
+        (window as any).__pqcanary_lenis__ = mainLenis;
+        mainLenis.on("scroll", () => {
+          updateMetrics();
+        });
+      } else {
+        (window as any).__pqcanary_lenis__ = null;
+        // Prevent iOS Safari from shifting the outer layout viewport upward when focusing #universal-audit-input
+        const clampWindowViewport = () => {
+          if (window.scrollY !== 0 || window.scrollX !== 0) {
+            window.scrollTo(0, 0);
+          }
+          setHeroPaddingTop(calculateHeroPaddingTop());
+          updateMetrics();
+        };
+        if (window.visualViewport) {
+          window.visualViewport.addEventListener("resize", clampWindowViewport, { passive: true });
+          window.visualViewport.addEventListener("scroll", clampWindowViewport, { passive: true });
+          cleanupVisualViewport = () => {
+            window.visualViewport?.removeEventListener("resize", clampWindowViewport);
+            window.visualViewport?.removeEventListener("scroll", clampWindowViewport);
+          };
+        }
+      }
 
       // Register PWA Service Worker for offline / air-gapped cryptographic execution
       if ("serviceWorker" in navigator) {
@@ -1594,7 +1665,9 @@ export default function Home() {
             updateFaviconForTheme(prefersDark);
           }
           if (saved.isSidebarOpen !== undefined) setIsSidebarOpen(saved.isSidebarOpen);
-          if (saved.activeSidebarTab !== undefined) setActiveSidebarTab(saved.activeSidebarTab);
+          if (saved.activeSidebarTab !== undefined) {
+            setActiveSidebarTab(mobileNow && saved.activeSidebarTab === "mesh" ? "settings" : saved.activeSidebarTab);
+          }
           if (saved.apiUrl !== undefined) setApiUrl(saved.apiUrl);
           // SECURITY: Purge any legacy apiToken persisted by older builds (never hydrate bearer tokens from localStorage)
           if (saved.apiToken !== undefined) {
@@ -1698,14 +1771,16 @@ export default function Home() {
             }, 80);
           }
 
-          // Restore active focused element
-          if (saved.activeElementId) {
-            setTimeout(() => {
-              const el = document.getElementById(saved.activeElementId);
-              if (el) el.focus({ preventScroll: true });
-            }, 100);
-          } else if (textareaRef) {
-            textareaRef.focus({ preventScroll: true });
+          // Restore active focused element (desktop only — avoid popping open virtual keyboard on mobile load)
+          if (!mobileNow) {
+            if (saved.activeElementId) {
+              setTimeout(() => {
+                const el = document.getElementById(saved.activeElementId);
+                if (el) el.focus({ preventScroll: true });
+              }, 100);
+            } else if (textareaRef) {
+              textareaRef.focus({ preventScroll: true });
+            }
           }
 
           // Restore Landing Page state:
@@ -1730,7 +1805,7 @@ export default function Home() {
           setIsLandingMounted(true);
           setIsLandingExpanded(true);
           setIsScannerMounted(false);
-          if (textareaRef) {
+          if (textareaRef && !mobileNow) {
             textareaRef.focus({ preventScroll: true });
           }
         }
@@ -1741,8 +1816,10 @@ export default function Home() {
         const qUrl = queryParams.get("url");
         const qAction = queryParams.get("action");
         if (qTab && ["settings", "rules", "mesh"].includes(qTab)) {
-          setActiveSidebarTab(qTab as "settings" | "rules" | "mesh");
-          setIsSidebarOpen(true);
+          if (!(mobileNow && qTab === "mesh")) {
+            setActiveSidebarTab(qTab as "settings" | "rules" | "mesh");
+            setIsSidebarOpen(true);
+          }
         }
         if (qUrl && qUrl.trim().length > 0) {
           closeLandingPage();
@@ -1770,7 +1847,7 @@ export default function Home() {
         }
       } catch (e) {
         console.warn("Failed to restore state:", e);
-        if (textareaRef) textareaRef.focus({ preventScroll: true });
+        if (textareaRef && !mobileNow) textareaRef.focus({ preventScroll: true });
       } finally {
         isHydrated = true;
         autoResizeTextarea();
@@ -1826,10 +1903,14 @@ export default function Home() {
           !target.closest(".pq-dropdown-panel")
         ) {
           setIsSidebarOpen(false);
-          if (textareaRef) {
+          if (textareaRef && !isMobileDevice()) {
             requestAnimationFrame(() => textareaRef.focus({ preventScroll: true }));
           }
         }
+        return;
+      }
+
+      if (isMobileDevice()) {
         return;
       }
 
@@ -1943,6 +2024,10 @@ export default function Home() {
         window.removeEventListener("wheel", handleWheel);
         window.removeEventListener("touchstart", handleWheel);
       }
+      if (cleanupVisualViewport) {
+        cleanupVisualViewport();
+        cleanupVisualViewport = null;
+      }
       if (mainLenis) {
         mainLenis.destroy();
         (window as any).__pqcanary_lenis__ = null;
@@ -2038,7 +2123,9 @@ export default function Home() {
         if (multilineBottomPad() !== exactPad) {
           setMultilineBottomPad(exactPad);
         }
-        const idealPad = isMultilineInput() ? `${exactPad}px` : (hasContent() ? "2.5rem" : "0px");
+        const idealPad = isMobileDevice()
+          ? (hasContent() ? "1.25rem" : "0px")
+          : (isMultilineInput() ? `${exactPad}px` : (hasContent() ? "2.5rem" : "0px"));
         if (primarySectionRef.style.paddingBottom !== idealPad) {
           primarySectionRef.style.paddingBottom = idealPad;
         }
@@ -2380,14 +2467,12 @@ export default function Home() {
   };
 
   const copyTextSafe = (text: string, setCopied?: (v: boolean) => void) => {
-    if (typeof navigator !== "undefined" && navigator.clipboard) {
-      navigator.clipboard.writeText(text).then(() => {
-        if (setCopied) {
-          setCopied(true);
-          setTimeout(() => setCopied(false), 2000);
-        }
-      }).catch(() => {});
-    }
+    void copyToClipboardSafe(text).then((ok) => {
+      if (ok && setCopied) {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      }
+    });
   };
 
   // Master Unified Audit Execution Handler (100% Dynamic - Calls Rust Backend Core Engine)
@@ -2479,6 +2564,12 @@ export default function Home() {
 
     // Check for direct Host OS Audit query
     if (target.toLowerCase() === "host" || target.toLowerCase() === "audit-host" || target.toLowerCase() === "system" || target.toLowerCase() === "os") {
+      if (isMobileDevice()) {
+        setError("Host operating system and live process memory inspection are unavailable in mobile browsers. Paste source code, an algorithm name, a certificate, or select files to audit.");
+        setIsScanning(false);
+        setLoadingProgressText("");
+        return;
+      }
       try {
         const rep = await auditHostCryptography();
         setHostAuditReport(rep);
@@ -2890,30 +2981,32 @@ export default function Home() {
           .catch(() => { })
       );
 
-      // Active Network Handshake Probe for domains / network targets
+      // Active Network Handshake Probe for domains / network targets (desktop / daemon only)
       const isSshTarget = target.toLowerCase().startsWith("ssh://") || target.endsWith(":22");
       const isNetworkTarget = inputKind === "Web Domain / Endpoint URL";
-      if (isSshTarget) {
-        tasks.push(
-          probeSsh(target)
-            .then((res) => setSshProbeResult(res))
-            .catch(() => { })
-        );
-      } else if (isNetworkTarget) {
-        tasks.push(
-          probeTls(target)
-            .then((res) => {
-              setTlsProbeResult(res);
-            })
-            .catch(() => { })
-        );
-        tasks.push(
-          profilePqcLatencyLive(target, 5)
-            .then((lat) => {
-              if (lat) setPqcLatencyReport(lat);
-            })
-            .catch(() => { })
-        );
+      if (!isMobileDevice()) {
+        if (isSshTarget) {
+          tasks.push(
+            probeSsh(target)
+              .then((res) => setSshProbeResult(res))
+              .catch(() => { })
+          );
+        } else if (isNetworkTarget) {
+          tasks.push(
+            probeTls(target)
+              .then((res) => {
+                setTlsProbeResult(res);
+              })
+              .catch(() => { })
+          );
+          tasks.push(
+            profilePqcLatencyLive(target, 5)
+              .then((lat) => {
+                if (lat) setPqcLatencyReport(lat);
+              })
+              .catch(() => { })
+          );
+        }
       }
 
       const detectedAlgo = extractAlgorithmName(target, actionableFilteredFindings);
@@ -2987,7 +3080,7 @@ export default function Home() {
       );
 
       const isActualQasmCode = /^\s*(OPENQASM|include "qelib1\.inc";|qreg q\[)/m.test(target);
-      if (isActualQasmCode) {
+      if (isActualQasmCode && !isMobileDevice()) {
         const qpuHeaders: Record<string, string> = { "Content-Type": "application/json" };
         if (apiToken()) qpuHeaders["Authorization"] = `Bearer ${apiToken()}`;
         tasks.push(
@@ -3003,7 +3096,7 @@ export default function Home() {
     }
 
     const isActualBioQuery = /^\s*BBa_[JRB]\d+\s*$/i.test(target.trim()) || target.toLowerCase().startsWith("biobrick:");
-    if (enableBioBrick() && isActualBioQuery) {
+    if (enableBioBrick() && isActualBioQuery && !isMobileDevice()) {
       const bioHeaders: Record<string, string> = {};
       if (apiToken()) bioHeaders["Authorization"] = `Bearer ${apiToken()}`;
       tasks.push(
@@ -3019,11 +3112,13 @@ export default function Home() {
         .catch(() => { })
     );
 
-    tasks.push(
-      fetchFleetMeshSummary()
-        .then((summary) => setFleetMeshSummary(summary))
-        .catch(() => { })
-    );
+    if (!isMobileDevice()) {
+      tasks.push(
+        fetchFleetMeshSummary()
+          .then((summary) => setFleetMeshSummary(summary))
+          .catch(() => { })
+      );
+    }
 
     if (!/^https?:\/\//i.test(target)) {
       tasks.push(
@@ -3108,11 +3203,13 @@ export default function Home() {
     }
 
     if (inputKind === "Web Domain / Endpoint URL") {
-      tasks.push(
-        probeDowngradeLive(target.slice(0, 80))
-          .then((res) => setDowngradeReport(res))
-          .catch(() => { })
-      );
+      if (!isMobileDevice()) {
+        tasks.push(
+          probeDowngradeLive(target.slice(0, 80))
+            .then((res) => setDowngradeReport(res))
+            .catch(() => { })
+        );
+      }
       tasks.push(
         Promise.resolve(planPqcAcmeEnrollmentClient(target.slice(0, 80), "ML-DSA-65", "https://acme-v02.api.letsencrypt.org/directory", "dns-01"))
           .then((res) => setPqcAcmePlan(res))
@@ -3244,6 +3341,7 @@ export default function Home() {
       setDetectedTypeLabel("Host System & Processes");
 
       const hostPosture = hostRep?.quantum_readiness_posture || "UNKNOWN";
+      const isDaemonUnavailable = hostPosture.includes("UNAVAILABLE") && (!procRep || procRep.total_processes_inspected === 0);
       const isHostAtRisk = hostPosture === "LEGACY_AT_RISK" || hostPosture === "VULNERABLE" || hostPosture === "AT_RISK";
       const isHostTransitioning = hostPosture === "TRANSITIONING";
       const isHostResilient = hostPosture === "QUANTUM_RESILIENT";
@@ -3255,7 +3353,11 @@ export default function Home() {
       let color = "#10b981";
       let status = "Host System Posture: Quantum Resilient";
 
-      if (isHostAtRisk || vulnerableProcCount > 0) {
+      if (isDaemonUnavailable) {
+        grade = "N/A";
+        color = "#f59e0b";
+        status = "Host System Audit Unavailable (Local API Daemon Offline)";
+      } else if (isHostAtRisk || vulnerableProcCount > 0) {
         grade = "C";
         color = "#ef4444";
         status = vulnerableProcCount > 0
@@ -3481,12 +3583,12 @@ export default function Home() {
   };
 
   const copyPlaybookConfig = (content: string, index: number) => {
-    if (typeof navigator !== "undefined" && navigator.clipboard) {
-      navigator.clipboard.writeText(content).then(() => {
+    void copyToClipboardSafe(content).then((ok) => {
+      if (ok) {
         setCopiedPlaybookIndex(index);
         setTimeout(() => setCopiedPlaybookIndex(null), 2000);
-      }).catch(() => {});
-    }
+      }
+    });
   };
 
   // PQMesh Distributed Cross-Medium Telemetry & Peer Broadcast
@@ -4035,39 +4137,53 @@ export default function Home() {
     };
   };
 
-  // Main page radial gradient background — Light Mode (Dynamically breathes: large at top/bottom edges, smaller in middle)
+  const isCompactMobile = () => isMobileDevice() || windowWidth() <= 640;
+
+  // Main page radial gradient background — Light Mode (Bleeds 160px past top/bottom safe areas for zero iOS Safari borders)
   const themeBgLight = () => {
     const { dipFactor } = getScrollDipFactor();
     const radius = Math.round(1200 - dipFactor * 580);
     const opacity = (1 - dipFactor * 0.35).toFixed(3);
-    return `radial-gradient(circle ${radius}px at 50% 100vh, rgba(251, 191, 36, ${1.0 * parseFloat(opacity)}) 0%, rgba(251, 191, 36, ${0.55 * parseFloat(opacity)}) 30%, rgba(254, 243, 199, ${0.25 * parseFloat(opacity)}) 60%, transparent 90%), #FFFFFF`;
+    return `radial-gradient(circle ${radius}px at 50% calc(100% - 160px), rgba(251, 191, 36, ${1.0 * parseFloat(opacity)}) 0%, rgba(251, 191, 36, ${0.55 * parseFloat(opacity)}) 30%, rgba(254, 243, 199, ${0.25 * parseFloat(opacity)}) 60%, transparent 90%), #FFFFFF`;
   };
 
-  // Main page radial gradient background — Dark Mode (Dynamically breathes: large at top/bottom edges, smaller in middle)
+  // Main page radial gradient background — Dark Mode (Bleeds 160px past top/bottom safe areas for zero iOS Safari borders)
   const themeBgDark = () => {
     const { dipFactor } = getScrollDipFactor();
     const radius = Math.round(1200 - dipFactor * 580);
     const opacity = (1 - dipFactor * 0.35).toFixed(3);
-    return `radial-gradient(circle ${radius}px at 50% 100vh, rgba(245, 158, 11, ${0.45 * parseFloat(opacity)}) 0%, rgba(217, 119, 6, ${0.25 * parseFloat(opacity)}) 35%, rgba(180, 83, 9, ${0.1 * parseFloat(opacity)}) 60%, #000000 90%)`;
+    return `radial-gradient(circle ${radius}px at 50% calc(100% - 160px), rgba(245, 158, 11, ${0.45 * parseFloat(opacity)}) 0%, rgba(217, 119, 6, ${0.25 * parseFloat(opacity)}) 35%, rgba(180, 83, 9, ${0.1 * parseFloat(opacity)}) 60%, #000000 90%)`;
   };
 
-  // Unified Sidebar Drawer Background: Fixed 64px width left-edge feather blending seamlessly into pure white (#FFFFFF) / black (#000000)
-  // Note: Uses fixed pixel stops so when switching tabs (490px -> 640px), the gradient width stays constant at 64px and only solid background expands
+  // Unified Sidebar Drawer Background: 64px desktop / 32px mobile left-edge feather blending seamlessly into #FFFFFF / #000000
+  const drawerFeatherWidthPx = () => (isCompactMobile() ? 32 : 64);
+
   const themeDrawerBg = () => {
     const radialGlow = isDarkMode()
       ? "radial-gradient(circle 420px at 100% 0%, rgba(245, 158, 11, 0.55) 0%, rgba(217, 119, 6, 0.22) 45%, transparent 85%)"
       : "radial-gradient(circle 420px at 100% 0%, rgba(251, 191, 36, 0.65) 0%, rgba(245, 158, 11, 0.22) 45%, transparent 85%)";
+    if (isCompactMobile()) {
+      const mobileBlend = isDarkMode()
+        ? "linear-gradient(to right, transparent 0px, rgba(0, 0, 0, 0.08) 8px, rgba(0, 0, 0, 0.35) 16px, rgba(0, 0, 0, 0.75) 24px, #000000 32px, #000000 100%)"
+        : "linear-gradient(to right, transparent 0px, rgba(255, 255, 255, 0.08) 8px, rgba(255, 255, 255, 0.35) 16px, rgba(255, 255, 255, 0.75) 24px, #FFFFFF 32px, #FFFFFF 100%)";
+      return `${radialGlow}, ${mobileBlend}`;
+    }
     const linearBlend = isDarkMode()
       ? "linear-gradient(to right, transparent 0px, rgba(0, 0, 0, 0.02) 8px, rgba(0, 0, 0, 0.08) 16px, rgba(0, 0, 0, 0.22) 26px, rgba(0, 0, 0, 0.48) 38px, rgba(0, 0, 0, 0.78) 48px, rgba(0, 0, 0, 0.94) 56px, #000000 64px, #000000 100%)"
       : "linear-gradient(to right, transparent 0px, rgba(255, 255, 255, 0.02) 8px, rgba(255, 255, 255, 0.08) 16px, rgba(255, 255, 255, 0.22) 26px, rgba(255, 255, 255, 0.48) 38px, rgba(255, 255, 255, 0.78) 48px, rgba(255, 255, 255, 0.94) 56px, #FFFFFF 64px, #FFFFFF 100%)";
     return `${radialGlow}, ${linearBlend}`;
   };
 
-  // Fixed 64px Slideout Left Edge Feather Mask: Constant feather width across all drawer sizes
-  const themeDrawerMask = () => ({
-    "mask-image": "linear-gradient(to right, transparent 0px, rgba(0, 0, 0, 0.02) 8px, rgba(0, 0, 0, 0.08) 16px, rgba(0, 0, 0, 0.22) 26px, rgba(0, 0, 0, 0.48) 38px, rgba(0, 0, 0, 0.78) 48px, rgba(0, 0, 0, 0.94) 56px, black 64px, black 100%)",
-    "-webkit-mask-image": "linear-gradient(to right, transparent 0px, rgba(0, 0, 0, 0.02) 8px, rgba(0, 0, 0, 0.08) 16px, rgba(0, 0, 0, 0.22) 26px, rgba(0, 0, 0, 0.48) 38px, rgba(0, 0, 0, 0.78) 48px, rgba(0, 0, 0, 0.94) 56px, black 64px, black 100%)"
-  });
+  // Slideout Left Edge Feather Mask (32px on mobile for generous tap-off area, 64px on desktop)
+  const themeDrawerMask = () => {
+    const mask = isCompactMobile()
+      ? "linear-gradient(to right, transparent 0px, rgba(0, 0, 0, 0.08) 8px, rgba(0, 0, 0, 0.35) 16px, rgba(0, 0, 0, 0.75) 24px, black 32px, black 100%)"
+      : "linear-gradient(to right, transparent 0px, rgba(0, 0, 0, 0.02) 8px, rgba(0, 0, 0, 0.08) 16px, rgba(0, 0, 0, 0.22) 26px, rgba(0, 0, 0, 0.48) 38px, rgba(0, 0, 0, 0.78) 48px, rgba(0, 0, 0, 0.94) 56px, black 64px, black 100%)";
+    return {
+      "mask-image": mask,
+      "-webkit-mask-image": mask
+    };
+  };
 
   const themeTextColor = () => isDarkMode() ? "#F5F5F4" : "#1C1917";
   const themeSubTextColor = () => isDarkMode() ? "#A8A29E" : "#78716C";
@@ -4125,7 +4241,8 @@ export default function Home() {
       style={{
         position: "relative",
         width: "100%",
-        height: "100vh",
+        height: "100dvh",
+        "min-height": "100vh",
         overflow: "hidden"
       }}
     >
@@ -4135,7 +4252,6 @@ export default function Home() {
       <Meta name="keywords" content="post-quantum cryptography, PQC, quantum security, NIST FIPS 203, ML-KEM, ML-DSA, CBOM, CycloneDX, cryptographic bill of materials, AST scanner, quantum safe, cybersecurity, Z3 concolic" />
       <Meta name="author" content="Matvei Igumnov" />
       <Meta name="robots" content="index, follow" />
-      <Meta name="theme-color" content={isDarkMode() ? "#000000" : "#FFFFFF"} />
 
       {/* Canonical Link & Favicons */}
       <Link rel="canonical" href="https://pqcanary.iqumnov.com/" />
@@ -4255,12 +4371,34 @@ export default function Home() {
           width: 100% !important;
           max-width: 100% !important;
           min-height: 100vh !important;
+          min-height: 100dvh !important;
+          overscroll-behavior: none !important;
           background-color: ${isDarkMode() ? "#000000" : "#FFFFFF"} !important;
+          color-scheme: ${isDarkMode() ? "dark" : "light"} !important;
           box-sizing: border-box !important;
           transition: background-color 0.28s cubic-bezier(0.16, 1, 0.3, 1), color 0.28s cubic-bezier(0.16, 1, 0.3, 1) !important;
           user-select: text !important;
           -webkit-user-select: text !important;
           overflow-anchor: none !important;
+        }
+        .pq-copy-icon-btn:hover {
+          transform: scale(1.08);
+          border-color: rgba(245, 158, 11, 0.45) !important;
+        }
+        .pq-copy-icon-btn:active {
+          transform: scale(0.93);
+        }
+        .pq-clickable-code {
+          cursor: pointer !important;
+          transition: border-color 0.2s ease, box-shadow 0.2s ease !important;
+        }
+        .pq-clickable-code:hover {
+          border-color: rgba(245, 158, 11, 0.42) !important;
+        }
+        @media (hover: none) and (pointer: coarse) {
+          .pq-desktop-only-control {
+            display: none !important;
+          }
         }
         [data-unified-sidebar] input,
         [data-unified-sidebar] select {
@@ -4921,12 +5059,15 @@ export default function Home() {
         }
       `}</style>
 
-      {/* Dual Fixed Background Layers for Buttery Smooth Gradient Crossfade (Never Masked) */}
+      {/* Dual Fixed Background Layers for Buttery Smooth Gradient Crossfade (Extended 160px past all edges for full-bleed iOS Safari) */}
       <div
         id="bg-gradient-light"
         style={{
           position: "fixed",
-          inset: 0,
+          top: "-160px",
+          left: "-40px",
+          right: "-40px",
+          bottom: "-160px",
           "z-index": 0,
           "pointer-events": "none",
           background: themeBgLight(),
@@ -4939,7 +5080,10 @@ export default function Home() {
         id="bg-gradient-dark"
         style={{
           position: "fixed",
-          inset: 0,
+          top: "-160px",
+          left: "-40px",
+          right: "-40px",
+          bottom: "-160px",
           "z-index": 0,
           "pointer-events": "none",
           background: themeBgDark(),
@@ -4962,6 +5106,7 @@ export default function Home() {
           bottom: 0,
           "overflow-y": "auto",
           "overflow-x": "hidden",
+          "overscroll-behavior-y": "contain",
           padding: "0",
           margin: "0",
           "font-family": "'Outfit', 'Space Grotesk', system-ui, -apple-system, sans-serif",
@@ -4983,7 +5128,7 @@ export default function Home() {
             width: "100%",
             "min-height": "100%",
             margin: "0",
-            padding: `clamp(1.25rem, 3.5vw, 2.25rem) clamp(1rem, 3.5vw, 3.5rem) ${hasAudited() ? "5rem" : "0px"} clamp(1rem, 3.5vw, 3.5rem)`,
+            padding: `max(clamp(1.25rem, 3.5vw, 2.25rem), calc(env(safe-area-inset-top, 0px) + 0.75rem)) max(clamp(1rem, 3.5vw, 3.5rem), calc(env(safe-area-inset-right, 0px) + 1rem)) ${hasAudited() ? "calc(5rem + env(safe-area-inset-bottom, 0px))" : "env(safe-area-inset-bottom, 0px)"} max(clamp(1rem, 3.5vw, 3.5rem), calc(env(safe-area-inset-left, 0px) + 1rem))`,
             "box-sizing": "border-box"
           }}
         >
@@ -5132,7 +5277,7 @@ export default function Home() {
               "align-items": "center",
               "justify-content": "flex-start",
               "padding-top": (hasAudited() || isMultilineInput()) ? "clamp(1.5rem, 4vh, 2.5rem)" : `${heroPaddingTop()}px`,
-              "padding-bottom": hasAudited() ? "0px" : (isMultilineInput() ? `${multilineBottomPad()}px` : (hasContent() ? "2.5rem" : "0px")),
+              "padding-bottom": hasAudited() ? "0px" : (isMobileDevice() ? (hasContent() ? "1.25rem" : "0px") : (isMultilineInput() ? `${multilineBottomPad()}px` : (hasContent() ? "2.5rem" : "0px"))),
               "transition": "padding-top 0.35s cubic-bezier(0.16, 1, 0.3, 1), padding-bottom 0.35s cubic-bezier(0.16, 1, 0.3, 1)",
               "box-sizing": "border-box"
             }}
@@ -5383,46 +5528,49 @@ export default function Home() {
 
                 {/* Folder, File, and Audit Action Buttons Row */}
                 <div style={{ display: "inline-flex", "align-items": "center", gap: "0.25rem", "flex-wrap": "wrap", "justify-content": "center" }}>
-                  {/* 1. Folder Picker Button */}
-                  <button
-                    id="btn-folder-picker"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (!isScanning() && !isFolderLoading()) {
-                        startBrowserPickerScan();
-                      }
-                    }}
-                    disabled={isScanning() || isFolderLoading()}
-                    title="Select Folder to Scan"
-                    aria-label="Select Folder to Scan"
-                    style={{
-                      height: "44px",
-                      width: "44px",
-                      "flex-shrink": "0",
-                      background: "transparent",
-                      "background-color": "transparent",
-                      border: "none",
-                      outline: "none",
-                      "box-shadow": "none",
-                      "-webkit-tap-highlight-color": "transparent",
-                      padding: "0",
-                      cursor: (isScanning() || isFolderLoading()) ? "not-allowed" : "pointer",
-                      opacity: (isScanning() || isFolderLoading()) ? "0.35" : "1",
-                      "pointer-events": (isScanning() || isFolderLoading()) ? "none" : "auto",
-                      display: "flex",
-                      "align-items": "center",
-                      "justify-content": "center",
-                      color: "#b45309",
-                      "border-radius": "12px",
-                      transition: "opacity 0.28s ease, transform 0.28s ease"
-                    }}
-                  >
-                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-                      <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-                    </svg>
-                  </button>
+                  {/* 1. Folder Picker Button (Desktop only — webkitdirectory/showDirectoryPicker is unsupported on iOS/Android) */}
+                  <Show when={!isMobileDevice()}>
+                    <button
+                      id="btn-folder-picker"
+                      class="pq-desktop-only-control"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (!isScanning() && !isFolderLoading()) {
+                          startBrowserPickerScan();
+                        }
+                      }}
+                      disabled={isScanning() || isFolderLoading()}
+                      title="Select Folder to Scan"
+                      aria-label="Select Folder to Scan"
+                      style={{
+                        height: "44px",
+                        width: "44px",
+                        "flex-shrink": "0",
+                        background: "transparent",
+                        "background-color": "transparent",
+                        border: "none",
+                        outline: "none",
+                        "box-shadow": "none",
+                        "-webkit-tap-highlight-color": "transparent",
+                        padding: "0",
+                        cursor: (isScanning() || isFolderLoading()) ? "not-allowed" : "pointer",
+                        opacity: (isScanning() || isFolderLoading()) ? "0.35" : "1",
+                        "pointer-events": (isScanning() || isFolderLoading()) ? "none" : "auto",
+                        display: "flex",
+                        "align-items": "center",
+                        "justify-content": "center",
+                        color: "#b45309",
+                        "border-radius": "12px",
+                        transition: "opacity 0.28s ease, transform 0.28s ease"
+                      }}
+                    >
+                      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+                      </svg>
+                    </button>
+                  </Show>
 
-                  {/* 2. File(s) Picker Button */}
+                  {/* 2. File(s) Picker Button (Works on iOS Files / iCloud, Android Files, and Desktop) */}
                   <button
                     id="btn-file-picker"
                     onClick={(e) => {
@@ -5432,7 +5580,7 @@ export default function Home() {
                       }
                     }}
                     disabled={isScanning() || isFolderLoading()}
-                    title="Select File(s) to Scan (Code or Native Binary)"
+                    title="Select File(s) to Scan (Code, Certificate, Report, or Native Binary)"
                     aria-label="Select File or Files to Scan"
                     style={{
                       height: "44px",
@@ -5465,47 +5613,50 @@ export default function Home() {
                     </svg>
                   </button>
 
-                  {/* 3. Host System Auditor Button (Combined Host OS & Live Runtime Processes) */}
-                  <button
-                    id="btn-audit-system"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (!isScanning() && !isFolderLoading()) {
-                        runHostSystemAudit();
-                      }
-                    }}
-                    disabled={isScanning() || isFolderLoading()}
-                    title="Audit Host System: Inspect Host OS Cryptography & Live Runtime Processes"
-                    aria-label="Audit Host Operating System and Runtime Processes"
-                    style={{
-                      height: "44px",
-                      width: "44px",
-                      "flex-shrink": "0",
-                      background: "transparent",
-                      "background-color": "transparent",
-                      border: "none",
-                      outline: "none",
-                      "box-shadow": "none",
-                      "-webkit-tap-highlight-color": "transparent",
-                      padding: "0",
-                      cursor: (isScanning() || isFolderLoading()) ? "not-allowed" : "pointer",
-                      opacity: (isScanning() || isFolderLoading()) ? "0.35" : "1",
-                      "pointer-events": (isScanning() || isFolderLoading()) ? "none" : "auto",
-                      display: "flex",
-                      "align-items": "center",
-                      "justify-content": "center",
-                      color: "#b45309",
-                      "border-radius": "12px",
-                      transition: "opacity 0.28s ease, transform 0.28s ease"
-                    }}
-                  >
-                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-                      <rect x="2" y="3" width="20" height="14" rx="2" />
-                      <line x1="8" y1="21" x2="16" y2="21" />
-                      <line x1="12" y1="17" x2="12" y2="21" />
-                      <polyline points="7 10 10 13 13 8 17 11" />
-                    </svg>
-                  </button>
+                  {/* 3. Host System Auditor Button (Desktop / Local Daemon only — unavailable in iOS/Android sandboxes) */}
+                  <Show when={!isMobileDevice()}>
+                    <button
+                      id="btn-audit-system"
+                      class="pq-desktop-only-control"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (!isScanning() && !isFolderLoading()) {
+                          runHostSystemAudit();
+                        }
+                      }}
+                      disabled={isScanning() || isFolderLoading()}
+                      title="Audit Host System: Inspect Host OS Cryptography & Live Runtime Processes"
+                      aria-label="Audit Host Operating System and Runtime Processes"
+                      style={{
+                        height: "44px",
+                        width: "44px",
+                        "flex-shrink": "0",
+                        background: "transparent",
+                        "background-color": "transparent",
+                        border: "none",
+                        outline: "none",
+                        "box-shadow": "none",
+                        "-webkit-tap-highlight-color": "transparent",
+                        padding: "0",
+                        cursor: (isScanning() || isFolderLoading()) ? "not-allowed" : "pointer",
+                        opacity: (isScanning() || isFolderLoading()) ? "0.35" : "1",
+                        "pointer-events": (isScanning() || isFolderLoading()) ? "none" : "auto",
+                        display: "flex",
+                        "align-items": "center",
+                        "justify-content": "center",
+                        color: "#b45309",
+                        "border-radius": "12px",
+                        transition: "opacity 0.28s ease, transform 0.28s ease"
+                      }}
+                    >
+                      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="2" y="3" width="20" height="14" rx="2" />
+                        <line x1="8" y1="21" x2="16" y2="21" />
+                        <line x1="12" y1="17" x2="12" y2="21" />
+                        <polyline points="7 10 10 13 13 8 17 11" />
+                      </svg>
+                    </button>
+                  </Show>
                 </div>
               </div>
 
@@ -5572,7 +5723,8 @@ export default function Home() {
                 "flex-wrap": "wrap",
                 opacity: hasAudited() ? 1 : 0,
                 transform: hasAudited() ? "translateY(0)" : "translateY(10px)",
-                "max-height": hasAudited() ? "140px" : "0px",
+                "max-height": hasAudited() ? "360px" : "0px",
+                padding: hasAudited() ? "4px 2px" : "0px",
                 overflow: "hidden",
                 transition: "all 0.28s cubic-bezier(0.16, 1, 0.3, 1)",
                 "pointer-events": hasAudited() ? "auto" : "none",
@@ -5627,14 +5779,14 @@ export default function Home() {
               {/* Executive Security Health & Actionable Recommendations Card */}
               <section style={{
                 ...themeCloudyGlassStyle(),
-                padding: "2rem 2.25rem",
+                padding: "clamp(1.25rem, 4vw, 2rem) clamp(1.1rem, 4vw, 2.25rem)",
                 "margin-top": "2.5rem",
                 "margin-bottom": "2rem",
                 isolation: "isolate",
                 contain: "paint",
                 animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
               }}>
-                <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.5rem" }}>
+                <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "flex-wrap": "wrap", gap: "1rem", "margin-bottom": "1.5rem" }}>
                   <div>
                     <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>Security Health Verdict</span>
                     <div style={{ display: "flex", "align-items": "center", gap: "1.25rem", "margin-top": "0.3rem" }}>
@@ -5796,7 +5948,7 @@ export default function Home() {
               </Show>
 
               {/* Diagnostic Results Grid */}
-              <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(360px, 1fr))", gap: "1.5rem", animation: "pq-report-entrance 0.65s cubic-bezier(0.16, 1, 0.3, 1) both" }}>
+              <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(min(100%, 340px), 1fr))", gap: "1.5rem", animation: "pq-report-entrance 0.65s cubic-bezier(0.16, 1, 0.3, 1) both" }}>
 
                 {/* Left Column: Security Findings, Remediation Patch, CBOM */}
                 <section style={{ display: "flex", "flex-direction": "column", gap: "1.5rem" }}>
@@ -5962,20 +6114,32 @@ export default function Home() {
                                             </div>
 
                                             <div>
-                                              <span style={{ "font-size": "0.7rem", color: "#10b981", "font-weight": "500" }}>After (Post-Quantum Compliant Fix):</span>
-                                              <pre style={{
-                                                margin: "0.25rem 0 0 0",
-                                                padding: "0.6rem 0.8rem",
-                                                background: isDarkMode() ? "rgba(0, 0, 0, 0.3)" : "rgba(255, 255, 255, 0.5)",
-                                                "backdrop-filter": "blur(12px)",
-                                                "-webkit-backdrop-filter": "blur(12px)",
-                                                border: isDarkMode() ? "1px solid rgba(16, 185, 129, 0.2)" : "1px solid rgba(16, 185, 129, 0.25)",
-                                                color: isDarkMode() ? "#34d399" : "#047857",
-                                                "border-radius": "10px",
-                                                "font-size": "0.72rem",
-                                                "font-family": "monospace",
-                                                "white-space": "pre-wrap"
-                                              }}>
+                                              <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center" }}>
+                                                <span style={{ "font-size": "0.7rem", color: "#10b981", "font-weight": "500" }}>After (Post-Quantum Compliant Fix):</span>
+                                                <CopyIconButton
+                                                  text={() => tutorial.afterCode}
+                                                  label="Copy compliant fix snippet"
+                                                  isDarkMode={isDarkMode()}
+                                                />
+                                              </div>
+                                              <pre
+                                                class="pq-clickable-code"
+                                                onClick={(e) => copyOnCodeClick(e, tutorial.afterCode)}
+                                                title="Click to copy code"
+                                                style={{
+                                                  margin: "0.25rem 0 0 0",
+                                                  padding: "0.6rem 0.8rem",
+                                                  background: isDarkMode() ? "rgba(0, 0, 0, 0.3)" : "rgba(255, 255, 255, 0.5)",
+                                                  "backdrop-filter": "blur(12px)",
+                                                  "-webkit-backdrop-filter": "blur(12px)",
+                                                  border: isDarkMode() ? "1px solid rgba(16, 185, 129, 0.2)" : "1px solid rgba(16, 185, 129, 0.25)",
+                                                  color: isDarkMode() ? "#34d399" : "#047857",
+                                                  "border-radius": "10px",
+                                                  "font-size": "0.72rem",
+                                                  "font-family": "monospace",
+                                                  "white-space": "pre-wrap"
+                                                }}
+                                              >
                                                 {tutorial.afterCode}
                                               </pre>
                                             </div>
@@ -6002,21 +6166,19 @@ export default function Home() {
                     </Show>
                   </div>
 
-                  {/* Relativistic Light-Cone & Pulsar Clock Report */}
-                  <Show when={relativityPulsarReport()}>
-                    <div>
-                      <h2 style={{ "font-size": "0.9rem", "margin-bottom": "0.5rem", "font-weight": "500", color: "#d97706", "font-family": "'Space Grotesk', sans-serif" }}>Relativistic Light-Cone & Pulsar Clock</h2>
-                      <div style={{ ...themeCloudyGlassStyle(), padding: "1.1rem 1.2rem", "font-family": "'Outfit', monospace", color: themeTextColor(), "white-space": "pre-wrap", "word-break": "break-all", "font-size": "0.82rem", "line-height": "1.6", "font-weight": "300" }}>
-                        {relativityPulsarReport()}
-                      </div>
-                    </div>
-                  </Show>
-
                   {/* Autonomous Remediation Patch Output */}
                   <Show when={patchDiff() && patchDiff() !== "(no changes)"}>
                     <div>
-                      <h2 style={{ "font-size": "0.9rem", "margin-bottom": "0.5rem", "font-weight": "500", color: "#10b981", "font-family": "'Space Grotesk', sans-serif" }}>Automated Remediation Patch</h2>
-                      <pre style={{ ...themeCloudyGlassStyle(), padding: "1.1rem 1.2rem", "font-family": "monospace", color: isDarkMode() ? "#34d399" : "#047857", "white-space": "pre-wrap", "word-break": "break-all", "font-size": "0.8rem", "font-weight": "300" }}>
+                      <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.5rem" }}>
+                        <h2 style={{ "font-size": "0.9rem", margin: 0, "font-weight": "500", color: "#10b981", "font-family": "'Space Grotesk', sans-serif" }}>Automated Remediation Patch</h2>
+                        <CopyIconButton text={() => patchDiff() || ""} label="Copy remediation patch" isDarkMode={isDarkMode()} />
+                      </div>
+                      <pre
+                        class="pq-clickable-code"
+                        onClick={(e) => copyOnCodeClick(e, patchDiff() || "")}
+                        title="Click to copy patch"
+                        style={{ ...themeCloudyGlassStyle(), padding: "1.1rem 1.2rem", "font-family": "monospace", color: isDarkMode() ? "#34d399" : "#047857", "white-space": "pre-wrap", "word-break": "break-all", "font-size": "0.8rem", "font-weight": "300" }}
+                      >
                         {patchDiff()}
                       </pre>
                     </div>
@@ -6025,8 +6187,16 @@ export default function Home() {
                   {/* CBOM Document Output */}
                   <Show when={cbomJson()}>
                     <div>
-                      <h2 style={{ "font-size": "0.9rem", "margin-bottom": "0.5rem", "font-weight": "500", color: "#0d9488", "font-family": "'Space Grotesk', sans-serif" }}>OWASP CycloneDX 1.7 CBOM</h2>
-                      <pre style={{ ...themeCloudyGlassStyle(), padding: "1.1rem 1.2rem", "font-family": "monospace", color: isDarkMode() ? "#2dd4bf" : "#0f766e", "white-space": "pre-wrap", "word-break": "break-all", "font-size": "0.78rem", "max-height": "280px", "overflow-y": "auto", "font-weight": "300" }}>
+                      <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.5rem" }}>
+                        <h2 style={{ "font-size": "0.9rem", margin: 0, "font-weight": "500", color: "#0d9488", "font-family": "'Space Grotesk', sans-serif" }}>OWASP CycloneDX 1.7 CBOM</h2>
+                        <CopyIconButton text={() => cbomJson() || ""} label="Copy CycloneDX CBOM JSON" isDarkMode={isDarkMode()} />
+                      </div>
+                      <pre
+                        class="pq-clickable-code"
+                        onClick={(e) => copyOnCodeClick(e, cbomJson() || "")}
+                        title="Click to copy CBOM JSON"
+                        style={{ ...themeCloudyGlassStyle(), padding: "1.1rem 1.2rem", "font-family": "monospace", color: isDarkMode() ? "#2dd4bf" : "#0f766e", "white-space": "pre-wrap", "word-break": "break-all", "font-size": "0.78rem", "max-height": "280px", "overflow-y": "auto", "font-weight": "300" }}
+                      >
                         {cbomJson()}
                       </pre>
                     </div>
@@ -6141,8 +6311,16 @@ export default function Home() {
 
                   <Show when={leanProof()}>
                     <div>
-                      <h2 style={{ "font-size": "0.9rem", "margin-bottom": "0.5rem", "font-weight": "500", color: "#10b981", "font-family": "'Space Grotesk', sans-serif" }}>Lean 4 Formal Proof</h2>
-                      <pre style={{ ...themeCloudyGlassStyle(), padding: "1.1rem 1.2rem", "font-family": "monospace", color: isDarkMode() ? "#34d399" : "#047857", "white-space": "pre-wrap", "word-break": "break-all", "font-size": "0.78rem", "max-height": "240px", "overflow-y": "auto", "font-weight": "300" }}>
+                      <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.5rem" }}>
+                        <h2 style={{ "font-size": "0.9rem", margin: 0, "font-weight": "500", color: "#10b981", "font-family": "'Space Grotesk', sans-serif" }}>Lean 4 Formal Proof</h2>
+                        <CopyIconButton text={() => leanProof() || ""} label="Copy Lean 4 formal proof" isDarkMode={isDarkMode()} />
+                      </div>
+                      <pre
+                        class="pq-clickable-code"
+                        onClick={(e) => copyOnCodeClick(e, leanProof() || "")}
+                        title="Click to copy Lean 4 proof"
+                        style={{ ...themeCloudyGlassStyle(), padding: "1.1rem 1.2rem", "font-family": "monospace", color: isDarkMode() ? "#34d399" : "#047857", "white-space": "pre-wrap", "word-break": "break-all", "font-size": "0.78rem", "max-height": "240px", "overflow-y": "auto", "font-weight": "300" }}
+                      >
                         {leanProof()}
                       </pre>
                     </div>
@@ -6159,8 +6337,16 @@ export default function Home() {
 
                   <Show when={qpuQasmReport()}>
                     <div>
-                      <h2 style={{ "font-size": "0.9rem", "margin-bottom": "0.5rem", "font-weight": "500", color: "#a855f7", "font-family": "'Space Grotesk', sans-serif" }}>OpenQASM 2.0 Quantum Circuit</h2>
-                      <pre style={{ ...themeCloudyGlassStyle(), padding: "1.1rem 1.2rem", "font-family": "monospace", color: isDarkMode() ? "#c084fc" : "#7e22ce", "white-space": "pre-wrap", "word-break": "break-all", "font-size": "0.78rem", "max-height": "200px", "overflow-y": "auto", "font-weight": "300" }}>
+                      <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.5rem" }}>
+                        <h2 style={{ "font-size": "0.9rem", margin: 0, "font-weight": "500", color: "#a855f7", "font-family": "'Space Grotesk', sans-serif" }}>OpenQASM 2.0 Quantum Circuit</h2>
+                        <CopyIconButton text={() => qpuQasmReport() || ""} label="Copy OpenQASM 2.0 quantum circuit" isDarkMode={isDarkMode()} />
+                      </div>
+                      <pre
+                        class="pq-clickable-code"
+                        onClick={(e) => copyOnCodeClick(e, qpuQasmReport() || "")}
+                        title="Click to copy OpenQASM 2.0 circuit"
+                        style={{ ...themeCloudyGlassStyle(), padding: "1.1rem 1.2rem", "font-family": "monospace", color: isDarkMode() ? "#c084fc" : "#7e22ce", "white-space": "pre-wrap", "word-break": "break-all", "font-size": "0.78rem", "max-height": "200px", "overflow-y": "auto", "font-weight": "300" }}
+                      >
                         {qpuQasmReport()}
                       </pre>
                     </div>
@@ -6168,8 +6354,16 @@ export default function Home() {
 
                   <Show when={bioPartsReport()}>
                     <div>
-                      <h2 style={{ "font-size": "0.9rem", "margin-bottom": "0.5rem", "font-weight": "500", color: "#22c55e", "font-family": "'Space Grotesk', sans-serif" }}>In Vivo BioBrick Genetic Parts</h2>
-                      <pre style={{ ...themeCloudyGlassStyle(), padding: "1.1rem 1.2rem", "font-family": "monospace", color: isDarkMode() ? "#4ade80" : "#15803d", "white-space": "pre-wrap", "word-break": "break-all", "font-size": "0.78rem", "max-height": "200px", "overflow-y": "auto", "font-weight": "300" }}>
+                      <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.5rem" }}>
+                        <h2 style={{ "font-size": "0.9rem", margin: 0, "font-weight": "500", color: "#22c55e", "font-family": "'Space Grotesk', sans-serif" }}>In Vivo BioBrick Genetic Parts</h2>
+                        <CopyIconButton text={() => bioPartsReport() || ""} label="Copy BioBrick genetic parts report" isDarkMode={isDarkMode()} />
+                      </div>
+                      <pre
+                        class="pq-clickable-code"
+                        onClick={(e) => copyOnCodeClick(e, bioPartsReport() || "")}
+                        title="Click to copy BioBrick genetic parts"
+                        style={{ ...themeCloudyGlassStyle(), padding: "1.1rem 1.2rem", "font-family": "monospace", color: isDarkMode() ? "#4ade80" : "#15803d", "white-space": "pre-wrap", "word-break": "break-all", "font-size": "0.78rem", "max-height": "200px", "overflow-y": "auto", "font-weight": "300" }}
+                      >
                         {bioPartsReport()}
                       </pre>
                     </div>
@@ -6548,19 +6742,27 @@ export default function Home() {
                           </div>
 
                           <Show when={k.remediation_snippet}>
-                            <div style={{
-                              "margin-top": "0.6rem",
-                              background: isDarkMode() ? "rgba(0, 0, 0, 0.4)" : "rgba(241, 245, 249, 0.8)",
-                              padding: "0.5rem 0.75rem",
-                              "border-radius": "6px",
-                              "font-family": "monospace",
-                              "font-size": "0.72rem",
-                              color: isDarkMode() ? "#34d399" : "#059669",
-                              display: "flex",
-                              "justify-content": "space-between",
-                              "align-items": "center"
-                            }}>
+                            <div
+                              class="pq-clickable-code"
+                              onClick={(e) => copyOnCodeClick(e, k.remediation_snippet)}
+                              title="Click to copy command"
+                              style={{
+                                "margin-top": "0.6rem",
+                                background: isDarkMode() ? "rgba(0, 0, 0, 0.4)" : "rgba(241, 245, 249, 0.8)",
+                                border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)",
+                                padding: "0.45rem 0.65rem 0.45rem 0.75rem",
+                                "border-radius": "6px",
+                                "font-family": "monospace",
+                                "font-size": "0.72rem",
+                                color: isDarkMode() ? "#34d399" : "#059669",
+                                display: "flex",
+                                "justify-content": "space-between",
+                                "align-items": "center",
+                                gap: "0.5rem"
+                              }}
+                            >
                               <span style={{ "word-break": "break-all" }}>{k.remediation_snippet}</span>
+                              <CopyIconButton text={() => k.remediation_snippet} label="Copy KMS remediation command" isDarkMode={isDarkMode()} />
                             </div>
                           </Show>
                         </div>
@@ -6670,7 +6872,7 @@ export default function Home() {
                     </div>
                   </Show>
 
-                  <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(320px, 1fr))", gap: "0.85rem" }}>
+                  <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(min(100%, 280px), 1fr))", gap: "0.85rem" }}>
                     <For each={runtimeProcessReport()!.processes}>
                       {(proc) => (
                         <div style={{
@@ -6804,7 +7006,7 @@ export default function Home() {
                     {binaryReport()!.summary}
                   </div>
 
-                  <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(360px, 1fr))", gap: "1.25rem" }}>
+                  <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(min(100%, 320px), 1fr))", gap: "1.25rem" }}>
                     {/* Imported Cryptographic Libraries (IAT) */}
                     <div style={{ ...themeSidebarCardStyle(), padding: "1.1rem 1.25rem" }}>
                       <h3 style={{ margin: "0 0 0.85rem 0", "font-size": "0.85rem", color: "#38bdf8", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
@@ -7065,46 +7267,46 @@ export default function Home() {
                           padding: "1.25rem 1.4rem",
                           position: "relative"
                         }}>
-                          <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.6rem" }}>
+                          <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", gap: "0.5rem", "margin-bottom": "0.6rem" }}>
                             <div>
                               <strong style={{ "font-size": "0.88rem", color: themeTextColor() }}>{currentPlaybook().target_technology}</strong>
                               <div style={{ "font-size": "0.72rem", color: themeSubTextColor(), "font-family": "monospace", "margin-top": "0.15rem" }}>
                                 Suggested Config File: {currentPlaybook().file_path_hint}
                               </div>
                             </div>
-                            <button
-                              onClick={() => copyPlaybookConfig(currentPlaybook().configuration_content, activePlaybookTab())}
-                              style={{
-                                padding: "0.35rem 0.85rem",
-                                "border-radius": "8px",
-                                "font-size": "0.72rem",
-                                cursor: "pointer",
-                                border: "none",
-                                background: copiedPlaybookIndex() === activePlaybookTab() ? "#10b981" : (isDarkMode() ? "rgba(255,255,255,0.1)" : "rgba(0,0,0,0.08)"),
-                                color: copiedPlaybookIndex() === activePlaybookTab() ? "#ffffff" : themeTextColor(),
-                                "font-weight": "500",
-                                transition: "all 0.2s ease"
-                              }}
-                            >
-                              {copiedPlaybookIndex() === activePlaybookTab() ? "Copied!" : "Copy Configuration"}
-                            </button>
+                            <CopyIconButton
+                              text={() => currentPlaybook().configuration_content}
+                              copied={copiedPlaybookIndex() === activePlaybookTab()}
+                              onCopy={() => copyPlaybookConfig(currentPlaybook().configuration_content, activePlaybookTab())}
+                              label="Copy playbook configuration"
+                              isDarkMode={isDarkMode()}
+                            />
                           </div>
                           <div style={{ "font-size": "0.75rem", color: themeSubTextColor(), "margin-bottom": "0.85rem" }}>
                             {currentPlaybook().description}
                           </div>
-                          <pre style={{
-                            margin: 0,
-                            padding: "1rem 1.15rem",
-                            "border-radius": "10px",
-                            background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
-                            border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
-                            color: isDarkMode() ? "#38bdf8" : "#0369a1",
-                            "font-family": "'JetBrains Mono', monospace",
-                            "font-size": "0.75rem",
-                            "line-height": "1.5",
-                            "white-space": "pre-wrap",
-                            "overflow-x": "auto"
-                          }}>
+                          <pre
+                            class="pq-clickable-code"
+                            onClick={(e) =>
+                              copyOnCodeClick(e, currentPlaybook().configuration_content, (v) =>
+                                setCopiedPlaybookIndex(v ? activePlaybookTab() : null)
+                              )
+                            }
+                            title="Click to copy configuration"
+                            style={{
+                              margin: 0,
+                              padding: "1rem 1.15rem",
+                              "border-radius": "10px",
+                              background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
+                              border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
+                              color: isDarkMode() ? "#38bdf8" : "#0369a1",
+                              "font-family": "'JetBrains Mono', monospace",
+                              "font-size": "0.75rem",
+                              "line-height": "1.5",
+                              "white-space": "pre-wrap",
+                              "overflow-x": "auto"
+                            }}
+                          >
                             {currentPlaybook().configuration_content}
                           </pre>
                         </div>
@@ -7232,7 +7434,7 @@ export default function Home() {
                   const physicalQubits = 2 * (d * d) * logicalQubits;
 
                   return (
-                    <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(340px, 1fr))", gap: "1.25rem" }}>
+                    <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(min(100%, 300px), 1fr))", gap: "1.25rem" }}>
                       {/* Classical Algorithm Breakdown */}
                       <div style={{
                         ...themeSidebarCardStyle(),
@@ -7773,7 +7975,7 @@ export default function Home() {
                     padding: "1.25rem 1.4rem",
                     position: "relative"
                   }}>
-                    <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.6rem" }}>
+                    <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", gap: "0.5rem", "margin-bottom": "0.6rem" }}>
                       <div>
                         <strong style={{ "font-size": "0.88rem", color: themeTextColor() }}>
                           {reencryptActivePhase() === 1 ? "Phase 1: Dual-Key KMS Infrastructure (Terraform HCL)" : reencryptActivePhase() === 2 ? "Phase 2: Online Cursor Batch Re-encryption Worker (Python 3)" : "Phase 3: Classical KEK Decommissioning & Audit (Terraform HCL)"}
@@ -7783,48 +7985,52 @@ export default function Home() {
                         </div>
                       </div>
 
-                      <button
-                        onClick={() => {
-                          const content = reencryptActivePhase() === 1
+                      <CopyIconButton
+                        text={() =>
+                          reencryptActivePhase() === 1
+                            ? reencryptPlaybook()!.phase1_dual_wrap_terraform
+                            : reencryptActivePhase() === 2
+                              ? reencryptPlaybook()!.phase2_batch_worker_script
+                              : reencryptPlaybook()!.phase3_cutover_terraform
+                        }
+                        copied={copiedPlaybookText() === `phase-${reencryptActivePhase()}`}
+                        onCopy={() => {
+                          setCopiedPlaybookText(`phase-${reencryptActivePhase()}`);
+                          setTimeout(() => setCopiedPlaybookText(null), 2000);
+                        }}
+                        label="Copy re-encryption script"
+                        isDarkMode={isDarkMode()}
+                      />
+                    </div>
+
+                    <pre
+                      class="pq-clickable-code"
+                      onClick={(e) => {
+                        const content =
+                          reencryptActivePhase() === 1
                             ? reencryptPlaybook()!.phase1_dual_wrap_terraform
                             : reencryptActivePhase() === 2
                               ? reencryptPlaybook()!.phase2_batch_worker_script
                               : reencryptPlaybook()!.phase3_cutover_terraform;
-                          if (typeof navigator !== "undefined" && navigator.clipboard) {
-                            copyTextSafe(content);
-                            setCopiedPlaybookText(`phase-${reencryptActivePhase()}`);
-                            setTimeout(() => setCopiedPlaybookText(null), 2000);
-                          }
-                        }}
-                        style={{
-                          padding: "0.35rem 0.85rem",
-                          "border-radius": "8px",
-                          "font-size": "0.72rem",
-                          cursor: "pointer",
-                          border: "none",
-                          background: copiedPlaybookText() === `phase-${reencryptActivePhase()}` ? "#10b981" : (isDarkMode() ? "rgba(255,255,255,0.1)" : "rgba(0,0,0,0.08)"),
-                          color: copiedPlaybookText() === `phase-${reencryptActivePhase()}` ? "#ffffff" : themeTextColor(),
-                          "font-weight": "500",
-                          transition: "all 0.2s ease"
-                        }}
-                      >
-                        {copiedPlaybookText() === `phase-${reencryptActivePhase()}` ? "Copied!" : "Copy Script"}
-                      </button>
-                    </div>
-
-                    <pre style={{
-                      margin: 0,
-                      padding: "1rem 1.15rem",
-                      "border-radius": "10px",
-                      background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
-                      border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
-                      color: isDarkMode() ? "#38bdf8" : "#0369a1",
-                      "font-family": "'JetBrains Mono', monospace",
-                      "font-size": "0.75rem",
-                      "line-height": "1.5",
-                      "white-space": "pre-wrap",
-                      "overflow-x": "auto"
-                    }}>
+                        copyOnCodeClick(e, content, (v) =>
+                          setCopiedPlaybookText(v ? `phase-${reencryptActivePhase()}` : null)
+                        );
+                      }}
+                      title="Click to copy script"
+                      style={{
+                        margin: 0,
+                        padding: "1rem 1.15rem",
+                        "border-radius": "10px",
+                        background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
+                        border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
+                        color: isDarkMode() ? "#38bdf8" : "#0369a1",
+                        "font-family": "'JetBrains Mono', monospace",
+                        "font-size": "0.75rem",
+                        "line-height": "1.5",
+                        "white-space": "pre-wrap",
+                        "overflow-x": "auto"
+                      }}
+                    >
                       {reencryptActivePhase() === 1
                         ? reencryptPlaybook()!.phase1_dual_wrap_terraform
                         : reencryptActivePhase() === 2
@@ -7909,53 +8115,65 @@ export default function Home() {
                         ))}
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (k8sRemediation()) {
-                            copyTextSafe(k8sRemediation()!.manifest_yaml);
-                            setCopiedK8sYaml(true);
-                            setTimeout(() => setCopiedK8sYaml(false), 2000);
-                          }
+                      <CopyIconButton
+                        text={() => k8sRemediation() ? k8sRemediation()!.manifest_yaml : ""}
+                        copied={copiedK8sYaml()}
+                        onCopy={() => {
+                          setCopiedK8sYaml(true);
+                          setTimeout(() => setCopiedK8sYaml(false), 2000);
                         }}
-                        style={{
-                          padding: "0.35rem 0.85rem",
-                          "border-radius": "6px",
-                          "font-size": "0.74rem",
-                          "font-weight": "600",
-                          cursor: "pointer",
-                          border: "1px solid rgba(56, 189, 248, 0.3)",
-                          background: "rgba(56, 189, 248, 0.15)",
-                          color: isDarkMode() ? "#38bdf8" : "#0284c7"
-                        }}
-                      >
-                        {copiedK8sYaml() ? "Manifest Copied!" : "Copy YAML Manifest"}
-                      </button>
+                        label="Copy Kubernetes YAML manifest"
+                        isDarkMode={isDarkMode()}
+                      />
                     </div>
 
-                    <pre style={{
-                      margin: 0,
-                      padding: "1rem 1.15rem",
-                      "border-radius": "10px",
-                      background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
-                      border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
-                      color: isDarkMode() ? "#38bdf8" : "#0369a1",
-                      "font-family": "'JetBrains Mono', monospace",
-                      "font-size": "0.75rem",
-                      "line-height": "1.5",
-                      "white-space": "pre-wrap",
-                      "overflow-x": "auto"
-                    }}>
+                    <pre
+                      class="pq-clickable-code"
+                      onClick={(e) =>
+                        k8sRemediation() &&
+                        copyOnCodeClick(e, k8sRemediation()!.manifest_yaml, setCopiedK8sYaml)
+                      }
+                      title="Click to copy YAML manifest"
+                      style={{
+                        margin: 0,
+                        padding: "1rem 1.15rem",
+                        "border-radius": "10px",
+                        background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
+                        border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
+                        color: isDarkMode() ? "#38bdf8" : "#0369a1",
+                        "font-family": "'JetBrains Mono', monospace",
+                        "font-size": "0.75rem",
+                        "line-height": "1.5",
+                        "white-space": "pre-wrap",
+                        "overflow-x": "auto"
+                      }}
+                    >
                       {k8sRemediation()!.manifest_yaml}
                     </pre>
 
-                    <div style={{ "margin-top": "0.85rem", display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(280px, 1fr))", gap: "0.75rem" }}>
-                      <div style={{ padding: "0.6rem 0.8rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)" }}>
-                        <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Apply Command</div>
+                    <div style={{ "margin-top": "0.85rem", display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "0.75rem" }}>
+                      <div
+                        class="pq-clickable-code"
+                        onClick={(e) => copyOnCodeClick(e, k8sRemediation()!.apply_command)}
+                        title="Click to copy apply command"
+                        style={{ padding: "0.6rem 0.8rem", "border-radius": "8px", border: isDarkMode() ? "1px solid rgba(255,255,255,0.05)" : "1px solid rgba(0,0,0,0.05)", background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)" }}
+                      >
+                        <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.2rem" }}>
+                          <span style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Apply Command</span>
+                          <CopyIconButton text={() => k8sRemediation()!.apply_command} label="Copy apply command" isDarkMode={isDarkMode()} size={13} style={{ width: "24px", height: "24px" }} />
+                        </div>
                         <code style={{ "font-size": "0.74rem", color: isDarkMode() ? "#a7f3d0" : "#047857" }}>{k8sRemediation()!.apply_command}</code>
                       </div>
-                      <div style={{ padding: "0.6rem 0.8rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)" }}>
-                        <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Wire Verification</div>
+                      <div
+                        class="pq-clickable-code"
+                        onClick={(e) => copyOnCodeClick(e, k8sRemediation()!.verification_probe_command)}
+                        title="Click to copy verification command"
+                        style={{ padding: "0.6rem 0.8rem", "border-radius": "8px", border: isDarkMode() ? "1px solid rgba(255,255,255,0.05)" : "1px solid rgba(0,0,0,0.05)", background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)" }}
+                      >
+                        <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.2rem" }}>
+                          <span style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Wire Verification</span>
+                          <CopyIconButton text={() => k8sRemediation()!.verification_probe_command} label="Copy verification command" isDarkMode={isDarkMode()} size={13} style={{ width: "24px", height: "24px" }} />
+                        </div>
                         <code style={{ "font-size": "0.74rem", color: isDarkMode() ? "#38bdf8" : "#0284c7" }}>{k8sRemediation()!.verification_probe_command}</code>
                       </div>
                     </div>
@@ -8181,46 +8399,41 @@ export default function Home() {
                     </div>
 
                     <Show when={ebpfCProbe()}>
-                      <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.5rem" }}>
+                      <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", gap: "0.5rem", "margin-bottom": "0.5rem" }}>
                         <span style={{ "font-size": "0.75rem", "font-weight": "600", color: themeTextColor() }}>
                           Kernel TC / XDP Socket Filter C Source:
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            copyTextSafe(ebpfCProbe()!);
+                        <CopyIconButton
+                          text={() => ebpfCProbe() || ""}
+                          copied={copiedEbpfProbe()}
+                          onCopy={() => {
                             setCopiedEbpfProbe(true);
                             setTimeout(() => setCopiedEbpfProbe(false), 2000);
                           }}
-                          style={{
-                            padding: "0.3rem 0.75rem",
-                            "border-radius": "6px",
-                            "font-size": "0.72rem",
-                            "font-weight": "600",
-                            cursor: "pointer",
-                            border: "1px solid rgba(56, 189, 248, 0.3)",
-                            background: "rgba(56, 189, 248, 0.15)",
-                            color: isDarkMode() ? "#38bdf8" : "#0284c7"
-                          }}
-                        >
-                          {copiedEbpfProbe() ? "C Source Copied!" : "Copy eBPF C Source"}
-                        </button>
+                          label="Copy eBPF C source"
+                          isDarkMode={isDarkMode()}
+                        />
                       </div>
 
-                      <pre style={{
-                        margin: 0,
-                        padding: "1rem 1.15rem",
-                        "border-radius": "10px",
-                        background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
-                        border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
-                        color: isDarkMode() ? "#38bdf8" : "#0369a1",
-                        "font-family": "'JetBrains Mono', monospace",
-                        "font-size": "0.72rem",
-                        "line-height": "1.45",
-                        "max-height": "220px",
-                        "overflow-y": "auto",
-                        "white-space": "pre-wrap"
-                      }}>
+                      <pre
+                        class="pq-clickable-code"
+                        onClick={(e) => ebpfCProbe() && copyOnCodeClick(e, ebpfCProbe()!, setCopiedEbpfProbe)}
+                        title="Click to copy eBPF C source"
+                        style={{
+                          margin: 0,
+                          padding: "1rem 1.15rem",
+                          "border-radius": "10px",
+                          background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
+                          border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
+                          color: isDarkMode() ? "#38bdf8" : "#0369a1",
+                          "font-family": "'JetBrains Mono', monospace",
+                          "font-size": "0.72rem",
+                          "line-height": "1.45",
+                          "max-height": "220px",
+                          "overflow-y": "auto",
+                          "white-space": "pre-wrap"
+                        }}
+                      >
                         {ebpfCProbe()}
                       </pre>
                     </Show>
@@ -8278,58 +8491,69 @@ export default function Home() {
                     border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)",
                     "margin-bottom": "1.5rem"
                   }}>
-                    <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.75rem" }}>
+                    <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", gap: "0.5rem", "margin-bottom": "0.75rem" }}>
                       <span style={{ "font-size": "0.75rem", "font-weight": "600", color: themeTextColor() }}>
                         Dynamic Interception C Source (libpqcanary_shim.c):
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          copyTextSafe(runtimeShimPayload()!.c_source);
+                      <CopyIconButton
+                        text={() => runtimeShimPayload()!.c_source}
+                        copied={copiedShimCode()}
+                        onCopy={() => {
                           setCopiedShimCode(true);
                           setTimeout(() => setCopiedShimCode(false), 2000);
                         }}
-                        style={{
-                          padding: "0.3rem 0.75rem",
-                          "border-radius": "6px",
-                          "font-size": "0.72rem",
-                          "font-weight": "600",
-                          cursor: "pointer",
-                          border: "1px solid rgba(56, 189, 248, 0.3)",
-                          background: "rgba(56, 189, 248, 0.15)",
-                          color: isDarkMode() ? "#38bdf8" : "#0284c7"
-                        }}
-                      >
-                        {copiedShimCode() ? "C Code Copied!" : "Copy C Shim Source"}
-                      </button>
+                        label="Copy C shim source"
+                        isDarkMode={isDarkMode()}
+                      />
                     </div>
 
-                    <pre style={{
-                      margin: 0,
-                      padding: "1rem 1.15rem",
-                      "border-radius": "10px",
-                      background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
-                      border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
-                      color: isDarkMode() ? "#38bdf8" : "#0369a1",
-                      "font-family": "'JetBrains Mono', monospace",
-                      "font-size": "0.72rem",
-                      "line-height": "1.45",
-                      "max-height": "220px",
-                      "overflow-y": "auto",
-                      "white-space": "pre-wrap"
-                    }}>
+                    <pre
+                      class="pq-clickable-code"
+                      onClick={(e) => copyOnCodeClick(e, runtimeShimPayload()!.c_source, setCopiedShimCode)}
+                      title="Click to copy C shim source"
+                      style={{
+                        margin: 0,
+                        padding: "1rem 1.15rem",
+                        "border-radius": "10px",
+                        background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
+                        border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
+                        color: isDarkMode() ? "#38bdf8" : "#0369a1",
+                        "font-family": "'JetBrains Mono', monospace",
+                        "font-size": "0.72rem",
+                        "line-height": "1.45",
+                        "max-height": "220px",
+                        "overflow-y": "auto",
+                        "white-space": "pre-wrap"
+                      }}
+                    >
                       {runtimeShimPayload()!.c_source}
                     </pre>
 
-                    <div style={{ "margin-top": "0.85rem", display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(280px, 1fr))", gap: "0.75rem" }}>
-                      <div style={{ padding: "0.6rem 0.8rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)" }}>
-                        <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Compilation Command</div>
+                    <div style={{ "margin-top": "0.85rem", display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "0.75rem" }}>
+                      <div
+                        class="pq-clickable-code"
+                        onClick={(e) => copyOnCodeClick(e, "gcc -fPIC -shared -O2 -o libpqcanary_shim.so libpqcanary_shim.c -ldl")}
+                        title="Click to copy compilation command"
+                        style={{ padding: "0.6rem 0.8rem", "border-radius": "8px", border: isDarkMode() ? "1px solid rgba(255,255,255,0.05)" : "1px solid rgba(0,0,0,0.05)", background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)" }}
+                      >
+                        <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.2rem" }}>
+                          <span style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Compilation Command</span>
+                          <CopyIconButton text={() => "gcc -fPIC -shared -O2 -o libpqcanary_shim.so libpqcanary_shim.c -ldl"} label="Copy compilation command" isDarkMode={isDarkMode()} size={13} style={{ width: "24px", height: "24px" }} />
+                        </div>
                         <code style={{ "font-size": "0.74rem", color: isDarkMode() ? "#a7f3d0" : "#047857" }}>
                           gcc -fPIC -shared -O2 -o libpqcanary_shim.so libpqcanary_shim.c -ldl
                         </code>
                       </div>
-                      <div style={{ padding: "0.6rem 0.8rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)" }}>
-                        <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Execution with Interceptor</div>
+                      <div
+                        class="pq-clickable-code"
+                        onClick={(e) => copyOnCodeClick(e, "LD_PRELOAD=./libpqcanary_shim.so ./legacy_application")}
+                        title="Click to copy LD_PRELOAD command"
+                        style={{ padding: "0.6rem 0.8rem", "border-radius": "8px", border: isDarkMode() ? "1px solid rgba(255,255,255,0.05)" : "1px solid rgba(0,0,0,0.05)", background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)" }}
+                      >
+                        <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.2rem" }}>
+                          <span style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Execution with Interceptor</span>
+                          <CopyIconButton text={() => "LD_PRELOAD=./libpqcanary_shim.so ./legacy_application"} label="Copy execution command" isDarkMode={isDarkMode()} size={13} style={{ width: "24px", height: "24px" }} />
+                        </div>
                         <code style={{ "font-size": "0.74rem", color: isDarkMode() ? "#38bdf8" : "#0284c7" }}>
                           LD_PRELOAD=./libpqcanary_shim.so ./legacy_application
                         </code>
@@ -8399,71 +8623,58 @@ export default function Home() {
                       </div>
                     </div>
 
-                    <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.5rem" }}>
+                    <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", gap: "0.5rem", "margin-bottom": "0.5rem" }}>
                       <span style={{ "font-size": "0.75rem", "font-weight": "600", color: themeTextColor() }}>
                         NIST FIPS 203/204 Unified Diff Patch:
                       </span>
-                      <div style={{ display: "flex", gap: "0.5rem" }}>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            copyTextSafe(autonomousPr()!.patch_diff);
-                            setCopiedPrDiff(true);
-                            setTimeout(() => setCopiedPrDiff(false), 2000);
-                          }}
-                          style={{
-                            padding: "0.3rem 0.75rem",
-                            "border-radius": "6px",
-                            "font-size": "0.72rem",
-                            "font-weight": "600",
-                            cursor: "pointer",
-                            border: "1px solid rgba(56, 189, 248, 0.3)",
-                            background: "rgba(56, 189, 248, 0.15)",
-                            color: isDarkMode() ? "#38bdf8" : "#0284c7"
-                          }}
-                        >
-                          {copiedPrDiff() ? "Patch Copied!" : "Copy Diff Patch"}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            copyTextSafe(autonomousPr()!.github_api_payload_json);
-                            setCopiedPrJson(true);
-                            setTimeout(() => setCopiedPrJson(false), 2000);
-                          }}
-                          style={{
-                            padding: "0.3rem 0.75rem",
-                            "border-radius": "6px",
-                            "font-size": "0.72rem",
-                            "font-weight": "600",
-                            cursor: "pointer",
-                            border: "1px solid rgba(16, 185, 129, 0.3)",
-                            background: "rgba(16, 185, 129, 0.15)",
-                            color: isDarkMode() ? "#10b981" : "#059669"
-                          }}
-                        >
-                          {copiedPrJson() ? "API JSON Copied!" : "Copy GitHub API JSON"}
-                        </button>
-                      </div>
+                      <CopyIconButton
+                        text={() => autonomousPr()!.patch_diff}
+                        copied={copiedPrDiff()}
+                        onCopy={() => {
+                          setCopiedPrDiff(true);
+                          setTimeout(() => setCopiedPrDiff(false), 2000);
+                        }}
+                        label="Copy unified diff patch"
+                        isDarkMode={isDarkMode()}
+                      />
                     </div>
 
-                    <pre style={{
-                      margin: 0,
-                      padding: "1rem 1.15rem",
-                      "border-radius": "10px",
-                      background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
-                      border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
-                      color: isDarkMode() ? "#a7f3d0" : "#047857",
-                      "font-family": "'JetBrains Mono', monospace",
-                      "font-size": "0.72rem",
-                      "line-height": "1.45",
-                      "max-height": "180px",
-                      "overflow-y": "auto",
-                      "white-space": "pre-wrap",
-                      "margin-bottom": "0.85rem"
-                    }}>
+                    <pre
+                      class="pq-clickable-code"
+                      onClick={(e) => copyOnCodeClick(e, autonomousPr()!.patch_diff, setCopiedPrDiff)}
+                      title="Click to copy diff patch"
+                      style={{
+                        margin: 0,
+                        padding: "1rem 1.15rem",
+                        "border-radius": "10px",
+                        background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
+                        border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
+                        color: isDarkMode() ? "#a7f3d0" : "#047857",
+                        "font-family": "'JetBrains Mono', monospace",
+                        "font-size": "0.72rem",
+                        "line-height": "1.45",
+                        "max-height": "180px",
+                        "overflow-y": "auto",
+                        "white-space": "pre-wrap",
+                        "margin-bottom": "0.75rem"
+                      }}
+                    >
                       {autonomousPr()!.patch_diff}
                     </pre>
+
+                    <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", gap: "0.5rem", padding: "0.5rem 0.75rem", "border-radius": "8px", "margin-bottom": "0.75rem", background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)" }}>
+                      <span style={{ "font-size": "0.72rem", color: themeSubTextColor() }}>GitHub Pull Request API Payload (JSON)</span>
+                      <CopyIconButton
+                        text={() => autonomousPr()!.github_api_payload_json}
+                        copied={copiedPrJson()}
+                        onCopy={() => {
+                          setCopiedPrJson(true);
+                          setTimeout(() => setCopiedPrJson(false), 2000);
+                        }}
+                        label="Copy GitHub API payload JSON"
+                        isDarkMode={isDarkMode()}
+                      />
+                    </div>
 
                     <div style={{ padding: "0.6rem 0.8rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)" }}>
                       <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Lean 4 HoTT Formal Mathematical Verification Proof</div>
@@ -8520,22 +8731,16 @@ export default function Home() {
                               : "DOWNGRADE ATTACK VULNERABLE"}
                       </span>
 
-                      <button
-                        type="button"
-                        onClick={() => copyTextSafe(JSON.stringify(downgradeReport(), null, 2), setCopiedDowngradeJson)}
-                        style={{
-                          padding: "0.3rem 0.75rem",
-                          "border-radius": "6px",
-                          "font-size": "0.72rem",
-                          "font-weight": "600",
-                          cursor: "pointer",
-                          border: "1px solid rgba(56, 189, 248, 0.3)",
-                          background: "rgba(56, 189, 248, 0.15)",
-                          color: isDarkMode() ? "#38bdf8" : "#0284c7"
+                      <CopyIconButton
+                        text={() => JSON.stringify(downgradeReport(), null, 2)}
+                        copied={copiedDowngradeJson()}
+                        onCopy={() => {
+                          setCopiedDowngradeJson(true);
+                          setTimeout(() => setCopiedDowngradeJson(false), 2000);
                         }}
-                      >
-                        {copiedDowngradeJson() ? "Report Copied!" : "Copy Report (JSON)"}
-                      </button>
+                        label="Copy downgrade simulation JSON"
+                        isDarkMode={isDarkMode()}
+                      />
                     </div>
                   </div>
 
@@ -8642,26 +8847,16 @@ export default function Home() {
                         {katReport()!.fips_status}
                       </span>
 
-                      <button
-                        type="button"
-                        onClick={() => {
-                          copyTextSafe(JSON.stringify(katReport(), null, 2));
+                      <CopyIconButton
+                        text={() => JSON.stringify(katReport(), null, 2)}
+                        copied={copiedKatJson()}
+                        onCopy={() => {
                           setCopiedKatJson(true);
                           setTimeout(() => setCopiedKatJson(false), 2000);
                         }}
-                        style={{
-                          padding: "0.3rem 0.75rem",
-                          "border-radius": "6px",
-                          "font-size": "0.72rem",
-                          "font-weight": "600",
-                          cursor: "pointer",
-                          border: "1px solid rgba(56, 189, 248, 0.3)",
-                          background: "rgba(56, 189, 248, 0.15)",
-                          color: isDarkMode() ? "#38bdf8" : "#0284c7"
-                        }}
-                      >
-                        {copiedKatJson() ? "Vectors Copied!" : "Copy Vectors (JSON)"}
-                      </button>
+                        label="Copy NIST ACVP KAT vectors JSON"
+                        isDarkMode={isDarkMode()}
+                      />
                     </div>
                   </div>
 
@@ -8765,26 +8960,16 @@ export default function Home() {
                         {compositeCertReport()!.overall_composite_readiness}
                       </span>
 
-                      <button
-                        type="button"
-                        onClick={() => {
-                          copyTextSafe(JSON.stringify(compositeCertReport(), null, 2));
+                      <CopyIconButton
+                        text={() => JSON.stringify(compositeCertReport(), null, 2)}
+                        copied={copiedCompositeCertJson()}
+                        onCopy={() => {
                           setCopiedCompositeCertJson(true);
                           setTimeout(() => setCopiedCompositeCertJson(false), 2000);
                         }}
-                        style={{
-                          padding: "0.3rem 0.75rem",
-                          "border-radius": "6px",
-                          "font-size": "0.72rem",
-                          "font-weight": "600",
-                          cursor: "pointer",
-                          border: "1px solid rgba(56, 189, 248, 0.3)",
-                          background: "rgba(56, 189, 248, 0.15)",
-                          color: isDarkMode() ? "#38bdf8" : "#0284c7"
-                        }}
-                      >
-                        {copiedCompositeCertJson() ? "Analysis Copied!" : "Copy Analysis (JSON)"}
-                      </button>
+                        label="Copy composite X.509 certificate analysis JSON"
+                        isDarkMode={isDarkMode()}
+                      />
                     </div>
                   </div>
 
@@ -8887,26 +9072,16 @@ export default function Home() {
                         OTLP PAYLOAD PREVIEW (LOCAL)
                       </span>
 
-                      <button
-                        type="button"
-                        onClick={() => {
-                          copyTextSafe(otelBatch()!.otlp_json);
+                      <CopyIconButton
+                        text={() => otelBatch()!.otlp_json}
+                        copied={copiedOtelJson()}
+                        onCopy={() => {
                           setCopiedOtelJson(true);
                           setTimeout(() => setCopiedOtelJson(false), 2000);
                         }}
-                        style={{
-                          padding: "0.3rem 0.75rem",
-                          "border-radius": "6px",
-                          "font-size": "0.72rem",
-                          "font-weight": "600",
-                          cursor: "pointer",
-                          border: "1px solid rgba(16, 185, 129, 0.3)",
-                          background: "rgba(16, 185, 129, 0.15)",
-                          color: isDarkMode() ? "#10b981" : "#059669"
-                        }}
-                      >
-                        {copiedOtelJson() ? "OTLP Batch Copied!" : "Copy OTLP JSON Batch"}
-                      </button>
+                        label="Copy OpenTelemetry OTLP JSON batch"
+                        isDarkMode={isDarkMode()}
+                      />
                     </div>
                   </div>
 
@@ -8935,20 +9110,25 @@ export default function Home() {
                     <div style={{ "font-size": "0.78rem", "font-weight": "600", color: themeTextColor(), "margin-bottom": "0.5rem" }}>
                       OpenTelemetry Cryptographic ResourceLogs Stream:
                     </div>
-                    <pre style={{
-                      margin: 0,
-                      padding: "1rem 1.15rem",
-                      "border-radius": "10px",
-                      background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
-                      border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
-                      color: isDarkMode() ? "#93c5fd" : "#1d4ed8",
-                      "font-family": "'JetBrains Mono', monospace",
-                      "font-size": "0.72rem",
-                      "line-height": "1.45",
-                      "max-height": "180px",
-                      "overflow-y": "auto",
-                      "white-space": "pre-wrap"
-                    }}>
+                    <pre
+                      class="pq-clickable-code"
+                      onClick={(e) => copyOnCodeClick(e, otelBatch()!.otlp_json, setCopiedOtelJson)}
+                      title="Click to copy OTLP JSON batch"
+                      style={{
+                        margin: 0,
+                        padding: "1rem 1.15rem",
+                        "border-radius": "10px",
+                        background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
+                        border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
+                        color: isDarkMode() ? "#93c5fd" : "#1d4ed8",
+                        "font-family": "'JetBrains Mono', monospace",
+                        "font-size": "0.72rem",
+                        "line-height": "1.45",
+                        "max-height": "180px",
+                        "overflow-y": "auto",
+                        "white-space": "pre-wrap"
+                      }}
+                    >
                       {otelBatch()!.otlp_json}
                     </pre>
                   </div>
@@ -9116,70 +9296,57 @@ export default function Home() {
                       </div>
                     </div>
 
-                    <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.5rem" }}>
+                    <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", gap: "0.5rem", "margin-bottom": "0.5rem" }}>
                       <span style={{ "font-size": "0.75rem", "font-weight": "600", color: themeTextColor() }}>
                         Sigstore Cosign Verification CLI:
                       </span>
-                      <div style={{ display: "flex", gap: "0.5rem" }}>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            copyTextSafe(cbomAttestEnvelope()!.cosign_verification_command);
-                            setCopiedCosignCmd(true);
-                            setTimeout(() => setCopiedCosignCmd(false), 2000);
-                          }}
-                          style={{
-                            padding: "0.3rem 0.75rem",
-                            "border-radius": "6px",
-                            "font-size": "0.72rem",
-                            "font-weight": "600",
-                            cursor: "pointer",
-                            border: "1px solid rgba(56, 189, 248, 0.3)",
-                            background: "rgba(56, 189, 248, 0.15)",
-                            color: isDarkMode() ? "#38bdf8" : "#0284c7"
-                          }}
-                        >
-                          {copiedCosignCmd() ? "Command Copied!" : "Copy Cosign Command"}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            copyTextSafe(cbomAttestEnvelope()!.dsse_envelope_json);
-                            setCopiedAttestJson(true);
-                            setTimeout(() => setCopiedAttestJson(false), 2000);
-                          }}
-                          style={{
-                            padding: "0.3rem 0.75rem",
-                            "border-radius": "6px",
-                            "font-size": "0.72rem",
-                            "font-weight": "600",
-                            cursor: "pointer",
-                            border: "1px solid rgba(16, 185, 129, 0.3)",
-                            background: "rgba(16, 185, 129, 0.15)",
-                            color: isDarkMode() ? "#10b981" : "#059669"
-                          }}
-                        >
-                          {copiedAttestJson() ? "Envelope Copied!" : "Copy DSSE Envelope (JSON)"}
-                        </button>
-                      </div>
+                      <CopyIconButton
+                        text={() => cbomAttestEnvelope()!.cosign_verification_command}
+                        copied={copiedCosignCmd()}
+                        onCopy={() => {
+                          setCopiedCosignCmd(true);
+                          setTimeout(() => setCopiedCosignCmd(false), 2000);
+                        }}
+                        label="Copy Cosign verification command"
+                        isDarkMode={isDarkMode()}
+                      />
                     </div>
 
-                    <pre style={{
-                      margin: 0,
-                      padding: "0.85rem 1rem",
-                      "border-radius": "8px",
-                      background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
-                      border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
-                      color: isDarkMode() ? "#38bdf8" : "#0284c7",
-                      "font-family": "'JetBrains Mono', monospace",
-                      "font-size": "0.72rem",
-                      "line-height": "1.45",
-                      "overflow-x": "auto",
-                      "white-space": "pre",
-                      "margin-bottom": "0.85rem"
-                    }}>
+                    <pre
+                      class="pq-clickable-code"
+                      onClick={(e) => copyOnCodeClick(e, cbomAttestEnvelope()!.cosign_verification_command, setCopiedCosignCmd)}
+                      title="Click to copy Cosign command"
+                      style={{
+                        margin: 0,
+                        padding: "0.85rem 1rem",
+                        "border-radius": "8px",
+                        background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
+                        border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
+                        color: isDarkMode() ? "#38bdf8" : "#0284c7",
+                        "font-family": "'JetBrains Mono', monospace",
+                        "font-size": "0.72rem",
+                        "line-height": "1.45",
+                        "overflow-x": "auto",
+                        "white-space": "pre",
+                        "margin-bottom": "0.75rem"
+                      }}
+                    >
                       {cbomAttestEnvelope()!.cosign_verification_command}
                     </pre>
+
+                    <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", gap: "0.5rem", padding: "0.5rem 0.75rem", "border-radius": "8px", "margin-bottom": "0.75rem", background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)" }}>
+                      <span style={{ "font-size": "0.72rem", color: themeSubTextColor() }}>DSSE Attestation Envelope (JSON)</span>
+                      <CopyIconButton
+                        text={() => cbomAttestEnvelope()!.dsse_envelope_json}
+                        copied={copiedAttestJson()}
+                        onCopy={() => {
+                          setCopiedAttestJson(true);
+                          setTimeout(() => setCopiedAttestJson(false), 2000);
+                        }}
+                        label="Copy DSSE attestation envelope JSON"
+                        isDarkMode={isDarkMode()}
+                      />
+                    </div>
 
                     <div style={{ padding: "0.6rem 0.8rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)" }}>
                       <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>SLSA In-Toto Provenance Summary</div>
@@ -9222,26 +9389,16 @@ export default function Home() {
                         {hbsReport()!.overall_hbs_safety_status}
                       </span>
 
-                      <button
-                        type="button"
-                        onClick={() => {
-                          copyTextSafe(JSON.stringify(hbsReport(), null, 2));
+                      <CopyIconButton
+                        text={() => JSON.stringify(hbsReport(), null, 2)}
+                        copied={copiedHbsJson()}
+                        onCopy={() => {
                           setCopiedHbsJson(true);
                           setTimeout(() => setCopiedHbsJson(false), 2000);
                         }}
-                        style={{
-                          padding: "0.3rem 0.75rem",
-                          "border-radius": "6px",
-                          "font-size": "0.72rem",
-                          "font-weight": "600",
-                          cursor: "pointer",
-                          border: "1px solid rgba(56, 189, 248, 0.3)",
-                          background: "rgba(56, 189, 248, 0.15)",
-                          color: isDarkMode() ? "#38bdf8" : "#0284c7"
-                        }}
-                      >
-                        {copiedHbsJson() ? "Report Copied!" : "Copy Report (JSON)"}
-                      </button>
+                        label="Copy HBS state audit report JSON"
+                        isDarkMode={isDarkMode()}
+                      />
                     </div>
                   </div>
 
@@ -9343,26 +9500,16 @@ export default function Home() {
                         {vpnReport()!.overall_vpn_readiness}
                       </span>
 
-                      <button
-                        type="button"
-                        onClick={() => {
-                          copyTextSafe(JSON.stringify(vpnReport(), null, 2));
+                      <CopyIconButton
+                        text={() => JSON.stringify(vpnReport(), null, 2)}
+                        copied={copiedVpnJson()}
+                        onCopy={() => {
                           setCopiedVpnJson(true);
                           setTimeout(() => setCopiedVpnJson(false), 2000);
                         }}
-                        style={{
-                          padding: "0.3rem 0.75rem",
-                          "border-radius": "6px",
-                          "font-size": "0.72rem",
-                          "font-weight": "600",
-                          cursor: "pointer",
-                          border: "1px solid rgba(56, 189, 248, 0.3)",
-                          background: "rgba(56, 189, 248, 0.15)",
-                          color: isDarkMode() ? "#38bdf8" : "#0284c7"
-                        }}
-                      >
-                        {copiedVpnJson() ? "Report Copied!" : "Copy Report (JSON)"}
-                      </button>
+                        label="Copy VPN configuration audit report JSON"
+                        isDarkMode={isDarkMode()}
+                      />
                     </div>
                   </div>
 
@@ -9447,48 +9594,6 @@ export default function Home() {
                       }}>
                         {dbEnvelopePlan()!.classical_vulnerable_columns_count === 0 ? "ALL COLUMNS QUANTUM-SAFE" : `${dbEnvelopePlan()!.classical_vulnerable_columns_count} VULNERABLE ASYMMETRIC KEKs`}
                       </span>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          copyTextSafe(dbEnvelopePlan()!.generated_sql_cursor_migration);
-                          setCopiedDbSql(true);
-                          setTimeout(() => setCopiedDbSql(false), 2000);
-                        }}
-                        style={{
-                          padding: "0.3rem 0.75rem",
-                          "border-radius": "6px",
-                          "font-size": "0.72rem",
-                          "font-weight": "600",
-                          cursor: "pointer",
-                          border: "1px solid rgba(56, 189, 248, 0.3)",
-                          background: "rgba(56, 189, 248, 0.15)",
-                          color: isDarkMode() ? "#38bdf8" : "#0284c7"
-                        }}
-                      >
-                        {copiedDbSql() ? "SQL Copied!" : "Copy SQL DDL"}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          copyTextSafe(dbEnvelopePlan()!.generated_python_worker_script);
-                          setCopiedDbPython(true);
-                          setTimeout(() => setCopiedDbPython(false), 2000);
-                        }}
-                        style={{
-                          padding: "0.3rem 0.75rem",
-                          "border-radius": "6px",
-                          "font-size": "0.72rem",
-                          "font-weight": "600",
-                          cursor: "pointer",
-                          border: "1px solid rgba(16, 185, 129, 0.3)",
-                          background: "rgba(16, 185, 129, 0.15)",
-                          color: isDarkMode() ? "#10b981" : "#059669"
-                        }}
-                      >
-                        {copiedDbPython() ? "Python Copied!" : "Copy Python Worker"}
-                      </button>
                     </div>
                   </div>
 
@@ -9503,7 +9608,7 @@ export default function Home() {
                       Estimated Migration Window: <strong>{dbEnvelopePlan()!.migration_timeline_hours.toFixed(2)} hours</strong> &bull; Columns Indexed: <strong>{dbEnvelopePlan()!.total_encrypted_columns}</strong>
                     </div>
 
-                    <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(260px, 1fr))", gap: "0.85rem", "margin-bottom": "1.25rem" }}>
+                    <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(min(100%, 240px), 1fr))", gap: "0.85rem", "margin-bottom": "1.25rem" }}>
                       <For each={dbEnvelopePlan()!.columns}>
                         {(col) => (
                           <div style={{
@@ -9527,22 +9632,56 @@ export default function Home() {
                       </For>
                     </div>
 
-                    <pre style={{
-                      margin: 0,
-                      padding: "0.85rem 1rem",
-                      "border-radius": "8px",
-                      background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
-                      border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
-                      color: isDarkMode() ? "#38bdf8" : "#0284c7",
-                      "font-family": "'JetBrains Mono', monospace",
-                      "font-size": "0.72rem",
-                      "line-height": "1.45",
-                      "max-height": "140px",
-                      "overflow-y": "auto",
-                      "white-space": "pre-wrap"
-                    }}>
+                    <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", gap: "0.5rem", "margin-bottom": "0.45rem" }}>
+                      <span style={{ "font-size": "0.75rem", "font-weight": "600", color: themeTextColor() }}>SQL Cursor Migration DDL:</span>
+                      <CopyIconButton
+                        text={() => dbEnvelopePlan()!.generated_sql_cursor_migration}
+                        copied={copiedDbSql()}
+                        onCopy={() => {
+                          setCopiedDbSql(true);
+                          setTimeout(() => setCopiedDbSql(false), 2000);
+                        }}
+                        label="Copy SQL DDL migration"
+                        isDarkMode={isDarkMode()}
+                      />
+                    </div>
+
+                    <pre
+                      class="pq-clickable-code"
+                      onClick={(e) => copyOnCodeClick(e, dbEnvelopePlan()!.generated_sql_cursor_migration, setCopiedDbSql)}
+                      title="Click to copy SQL DDL"
+                      style={{
+                        margin: 0,
+                        padding: "0.85rem 1rem",
+                        "border-radius": "8px",
+                        background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
+                        border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
+                        color: isDarkMode() ? "#38bdf8" : "#0284c7",
+                        "font-family": "'JetBrains Mono', monospace",
+                        "font-size": "0.72rem",
+                        "line-height": "1.45",
+                        "max-height": "140px",
+                        "overflow-y": "auto",
+                        "white-space": "pre-wrap",
+                        "margin-bottom": "0.75rem"
+                      }}
+                    >
                       {dbEnvelopePlan()!.generated_sql_cursor_migration}
                     </pre>
+
+                    <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", gap: "0.5rem", padding: "0.5rem 0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)" }}>
+                      <span style={{ "font-size": "0.72rem", color: themeSubTextColor() }}>Python Batch Re-encryption Worker Script</span>
+                      <CopyIconButton
+                        text={() => dbEnvelopePlan()!.generated_python_worker_script}
+                        copied={copiedDbPython()}
+                        onCopy={() => {
+                          setCopiedDbPython(true);
+                          setTimeout(() => setCopiedDbPython(false), 2000);
+                        }}
+                        label="Copy Python batch worker script"
+                        isDarkMode={isDarkMode()}
+                      />
+                    </div>
                   </div>
                 </section>
               </Show>
@@ -9571,2368 +9710,4 @@ export default function Home() {
                       "border-radius": "9999px",
                       "font-size": "0.72rem",
                       "font-weight": "600",
-                      background: watchDeltaReport()!.new_vulnerabilities_count === 0 ? "rgba(16, 185, 129, 0.15)" : "rgba(239, 68, 68, 0.15)",
-                      color: watchDeltaReport()!.new_vulnerabilities_count === 0 ? (isDarkMode() ? "#10b981" : "#059669") : (isDarkMode() ? "#ef4444" : "#dc2626")
-                    }}>
-                      {watchDeltaReport()!.new_vulnerabilities_count === 0 ? "ZERO NEW REGRESSIONS" : `${watchDeltaReport()!.new_vulnerabilities_count} NEW REGRESSIONS`}
-                    </span>
-                  </div>
-
-                  <div style={{
-                    padding: "1.25rem 1.4rem",
-                    "border-radius": "14px",
-                    background: isDarkMode() ? "rgba(0,0,0,0.35)" : "rgba(255,255,255,0.45)",
-                    border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)",
-                    "margin-bottom": "1rem"
-                  }}>
-                    <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(180px, 1fr))", gap: "1rem", "margin-bottom": "1.25rem" }}>
-                      <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                        <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Files Tracked</div>
-                        <div style={{ "font-size": "1rem", "font-weight": "600", color: themeTextColor() }}>{watchDeltaReport()!.watched_files_count} files</div>
-                      </div>
-                      <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                        <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Dirty Files Analyzed</div>
-                        <div style={{ "font-size": "1rem", "font-weight": "600", color: "#38bdf8" }}>{watchDeltaReport()!.dirty_files_detected.length} files</div>
-                      </div>
-                      <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                        <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Resolved Crypto Debt</div>
-                        <div style={{ "font-size": "1rem", "font-weight": "600", color: "#10b981" }}>{watchDeltaReport()!.resolved_vulnerabilities_count} debt resolved</div>
-                      </div>
-                    </div>
-
-                    <div style={{ "font-size": "0.75rem", color: themeTextColor(), "margin-bottom": "0.5rem" }}>
-                      <strong>Status:</strong> {watchDeltaReport()!.summary_message}
-                    </div>
-
-                    <Show when={watchDeltaReport()!.dirty_files_detected.length > 0}>
-                      <div style={{ "font-size": "0.74rem", "font-weight": "600", color: themeSubTextColor(), "margin-top": "0.85rem", "margin-bottom": "0.35rem" }}>
-                        Modified Files in Recent Cycle:
-                      </div>
-                      <For each={watchDeltaReport()!.dirty_files_detected}>
-                        {(f) => (
-                          <div style={{ "font-size": "0.72rem", color: "#38bdf8", "font-family": "'JetBrains Mono', monospace", "margin-bottom": "0.2rem" }}>
-                            &bull; {f}
-                          </div>
-                        )}
-                      </For>
-                    </Show>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Engine 22: Enterprise Identity, Kerberos PKINIT & Windows Credential Guard Auditor */}
-              <Show when={kerberosReport()}>
-                <section style={{
-                  ...themeCloudyGlassStyle(),
-                  padding: "2rem 2.25rem",
-                  "margin-top": "2rem",
-                  "margin-bottom": "2rem",
-                  animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
-                }}>
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.25rem", "flex-wrap": "wrap", gap: "1rem" }}>
-                    <div>
-                      <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        RFC 4556 PKINIT Ticket-Granting-Token (TGT) & Active Directory Security
-                      </span>
-                      <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
-                        Enterprise Identity, Kerberos PKINIT & Windows Credential Guard Auditor
-                      </h2>
-                    </div>
-
-                    <div style={{ display: "flex", "align-items": "center", gap: "0.75rem" }}>
-                      <span style={{
-                        padding: "0.3rem 0.75rem",
-                        "border-radius": "9999px",
-                        "font-size": "0.72rem",
-                        "font-weight": "600",
-                        background: kerberosReport()!.overall_identity_quantum_readiness.includes("CRITICAL") ? "rgba(239, 68, 68, 0.15)" : "rgba(245, 158, 11, 0.15)",
-                        color: kerberosReport()!.overall_identity_quantum_readiness.includes("CRITICAL") ? (isDarkMode() ? "#ef4444" : "#dc2626") : (isDarkMode() ? "#f59e0b" : "#d97706")
-                      }}>
-                        {kerberosReport()!.overall_identity_quantum_readiness}
-                      </span>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          copyTextSafe(kerberosReport()!.recommended_krb5_conf);
-                          setCopiedKerberosConf(true);
-                          setTimeout(() => setCopiedKerberosConf(false), 2000);
-                        }}
-                        style={{
-                          padding: "0.3rem 0.75rem",
-                          "border-radius": "6px",
-                          "font-size": "0.72rem",
-                          "font-weight": "600",
-                          cursor: "pointer",
-                          border: "1px solid rgba(56, 189, 248, 0.3)",
-                          background: "rgba(56, 189, 248, 0.15)",
-                          color: isDarkMode() ? "#38bdf8" : "#0284c7"
-                        }}
-                      >
-                        {copiedKerberosConf() ? "krb5.conf Copied!" : "Copy Hardened krb5.conf"}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div style={{
-                    padding: "1.25rem 1.4rem",
-                    "border-radius": "14px",
-                    background: isDarkMode() ? "rgba(0,0,0,0.35)" : "rgba(255,255,255,0.45)",
-                    border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)",
-                    "margin-bottom": "1rem"
-                  }}>
-                    <div style={{ "margin-bottom": "1rem", "font-size": "0.8rem", color: themeTextColor() }}>
-                      Target Realm: <strong>{kerberosReport()!.default_realm}</strong>
-                    </div>
-
-                    <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(220px, 1fr))", gap: "0.85rem", "margin-bottom": "1.25rem" }}>
-                      <For each={kerberosReport()!.evaluated_enctypes}>
-                        {(enc) => (
-                          <div style={{
-                            padding: "0.75rem 0.9rem",
-                            "border-radius": "8px",
-                            background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)",
-                            border: isDarkMode() ? "1px solid rgba(255,255,255,0.04)" : "1px solid rgba(0,0,0,0.04)"
-                          }}>
-                            <div style={{ "font-size": "0.75rem", "font-weight": "600", color: enc.is_deprecated_des_or_rc4 ? "#ef4444" : "#10b981" }}>
-                              {enc.enctype_name}
-                            </div>
-                            <div style={{ "font-size": "0.7rem", color: themeSubTextColor(), "margin-top": "0.2rem" }}>
-                              {enc.advisory}
-                            </div>
-                          </div>
-                        )}
-                      </For>
-                    </div>
-
-                    <pre style={{
-                      margin: 0,
-                      padding: "0.85rem 1rem",
-                      "border-radius": "8px",
-                      background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
-                      border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
-                      color: isDarkMode() ? "#38bdf8" : "#0284c7",
-                      "font-family": "'JetBrains Mono', monospace",
-                      "font-size": "0.72rem",
-                      "line-height": "1.45",
-                      "max-height": "140px",
-                      "overflow-y": "auto",
-                      "white-space": "pre-wrap"
-                    }}>
-                      {kerberosReport()!.recommended_krb5_conf}
-                    </pre>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Engine 23: Direct Binary IAT/GOT Import Table Post-Quantum Patcher */}
-              <Show when={binaryPatchReport()}>
-                <section style={{
-                  ...themeCloudyGlassStyle(),
-                  padding: "2rem 2.25rem",
-                  "margin-top": "2rem",
-                  "margin-bottom": "2rem",
-                  animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
-                }}>
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.25rem", "flex-wrap": "wrap", gap: "1rem" }}>
-                    <div>
-                      <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        Zero-Recompilation Safe PE64/ELF64 Import Table Rewriter
-                      </span>
-                      <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
-                        Direct Binary IAT/GOT Import Table Post-Quantum Patcher
-                      </h2>
-                    </div>
-
-                    <div style={{ display: "flex", "align-items": "center", gap: "0.75rem" }}>
-                      <span style={{
-                        padding: "0.3rem 0.75rem",
-                        "border-radius": "9999px",
-                        "font-size": "0.72rem",
-                        "font-weight": "600",
-                        background: binaryPatchReport()!.is_successful ? "rgba(16, 185, 129, 0.15)" : "rgba(239, 68, 68, 0.15)",
-                        color: binaryPatchReport()!.is_successful ? (isDarkMode() ? "#10b981" : "#059669") : (isDarkMode() ? "#ef4444" : "#dc2626")
-                      }}>
-                        {binaryPatchReport()!.is_successful ? "PATCH SUCCESSFUL" : "PATCH FAILED"}
-                      </span>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          copyTextSafe(binaryPatchReport()!.companion_forwarder_c_source);
-                          setCopiedBinaryPatchShim(true);
-                          setTimeout(() => setCopiedBinaryPatchShim(false), 2000);
-                        }}
-                        style={{
-                          padding: "0.3rem 0.75rem",
-                          "border-radius": "6px",
-                          "font-size": "0.72rem",
-                          "font-weight": "600",
-                          cursor: "pointer",
-                          border: "1px solid rgba(56, 189, 248, 0.3)",
-                          background: "rgba(56, 189, 248, 0.15)",
-                          color: isDarkMode() ? "#38bdf8" : "#0284c7"
-                        }}
-                      >
-                        {copiedBinaryPatchShim() ? "C Shim Copied!" : "Copy Companion C Shim"}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div style={{
-                    padding: "1.25rem 1.4rem",
-                    "border-radius": "14px",
-                    background: isDarkMode() ? "rgba(0,0,0,0.35)" : "rgba(255,255,255,0.45)",
-                    border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)",
-                    "margin-bottom": "1rem"
-                  }}>
-                    <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(200px, 1fr))", gap: "1rem", "margin-bottom": "1.25rem" }}>
-                      <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                        <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Target Binary & Format</div>
-                        <div style={{ "font-size": "0.85rem", "font-weight": "600", color: themeTextColor() }}>{binaryPatchReport()!.target_filename}</div>
-                        <div style={{ "font-size": "0.7rem", color: "#38bdf8", "margin-top": "0.2rem" }}>{binaryPatchReport()!.format}</div>
-                      </div>
-                      <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                        <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Patched Import Symbols</div>
-                        <div style={{ "font-size": "1rem", "font-weight": "600", color: "#10b981" }}>{binaryPatchReport()!.patched_symbols_count} symbols redirected</div>
-                      </div>
-                    </div>
-
-                    <div style={{ "font-size": "0.78rem", "font-weight": "600", color: themeTextColor(), "margin-bottom": "0.5rem" }}>
-                      Patched Import Descriptors:
-                    </div>
-                    <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(260px, 1fr))", gap: "0.75rem", "margin-bottom": "1rem" }}>
-                      <For each={binaryPatchReport()!.patched_symbols}>
-                        {(sym) => (
-                          <div style={{
-                            padding: "0.75rem 0.9rem",
-                            "border-radius": "8px",
-                            background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)",
-                            border: isDarkMode() ? "1px solid rgba(255,255,255,0.04)" : "1px solid rgba(0,0,0,0.04)"
-                          }}>
-                            <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Offset: {sym.file_offset_hex} &bull; {sym.original_dll_or_so}</div>
-                            <div style={{ "font-size": "0.78rem", "font-family": "'JetBrains Mono', monospace", color: "#ef4444", "margin-top": "0.2rem" }}>
-                              {sym.original_symbol}
-                            </div>
-                            <div style={{ "font-size": "0.78rem", "font-family": "'JetBrains Mono', monospace", color: "#10b981", "margin-top": "0.15rem" }}>
-                              -&gt; {sym.replacement_symbol} ({sym.replacement_dll_or_so})
-                            </div>
-                          </div>
-                        )}
-                      </For>
-                    </div>
-
-                    <pre style={{
-                      margin: 0,
-                      padding: "0.85rem 1rem",
-                      "border-radius": "8px",
-                      background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
-                      border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
-                      color: isDarkMode() ? "#38bdf8" : "#0284c7",
-                      "font-family": "'JetBrains Mono', monospace",
-                      "font-size": "0.72rem",
-                      "line-height": "1.45",
-                      "max-height": "140px",
-                      "overflow-y": "auto",
-                      "white-space": "pre-wrap"
-                    }}>
-                      {binaryPatchReport()!.companion_forwarder_c_source}
-                    </pre>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Engine 24: Live PKCS#11 / KMIP Physical HSM Interrogator */}
-              <Show when={pkcs11Report()}>
-                <section style={{
-                  background: themeCardBg(),
-                  border: themeBorder(),
-                  "border-radius": "12px",
-                  padding: "1.25rem",
-                  "backdrop-filter": "blur(12px)",
-                  display: "flex",
-                  "flex-direction": "column",
-                  gap: "0.85rem",
-                  transition: "all 0.2s ease"
-                }}>
-                  <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between", "flex-wrap": "wrap", gap: "0.5rem" }}>
-                    <div style={{ display: "flex", "align-items": "center", gap: "0.6rem" }}>
-                      <span style={{
-                        "font-size": "0.68rem",
-                        "font-weight": "700",
-                        padding: "0.2rem 0.55rem",
-                        "border-radius": "4px",
-                        background: "rgba(99, 102, 241, 0.15)",
-                        color: isDarkMode() ? "#818cf8" : "#4f46e5"
-                      }}>
-                        ENGINE 24
-                      </span>
-                      <h3 style={{ margin: 0, "font-size": "0.95rem", "font-weight": "600", color: themeTextColor() }}>
-                        Physical HSM PKCS#11 Interrogator
-                      </h3>
-                    </div>
-                    <div style={{ display: "flex", "align-items": "center", gap: "0.4rem" }}>
-                      <span style={{
-                        "font-size": "0.7rem",
-                        "font-weight": "600",
-                        padding: "0.2rem 0.5rem",
-                        "border-radius": "4px",
-                        background: pkcs11Report()!.is_cnsa20_compliant ? "rgba(16, 185, 129, 0.15)" : "rgba(239, 68, 68, 0.15)",
-                        color: pkcs11Report()!.is_cnsa20_compliant ? (isDarkMode() ? "#10b981" : "#059669") : (isDarkMode() ? "#ef4444" : "#dc2626")
-                      }}>
-                        {pkcs11Report()!.is_cnsa20_compliant ? "CNSA 2.0 HARDWARE ENFORCED" : "CLASSICAL / EMULATED"}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          copyTextSafe(JSON.stringify(pkcs11Report(), null, 2));
-                          setCopiedPkcs11Json(true);
-                          setTimeout(() => setCopiedPkcs11Json(false), 2000);
-                        }}
-                        style={{
-                          background: isDarkMode() ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.04)",
-                          border: isDarkMode() ? "1px solid rgba(255,255,255,0.1)" : "1px solid rgba(0,0,0,0.1)",
-                          color: themeTextColor(),
-                          padding: "0.25rem 0.6rem",
-                          "border-radius": "6px",
-                          "font-size": "0.72rem",
-                          cursor: "pointer"
-                        }}
-                      >
-                        {copiedPkcs11Json() ? "Copied" : "Copy JSON"}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div style={{ "font-size": "0.78rem", color: themeSubTextColor() }}>
-                    <div><strong>Driver:</strong> <code style={{ "font-family": "'JetBrains Mono', monospace" }}>{pkcs11Report()!.driver_module_path}</code> &bull; <strong>Vendor:</strong> {pkcs11Report()!.detected_vendor}</div>
-                    <div><strong>Cryptoki Version:</strong> {pkcs11Report()!.cryptoki_version} &bull; <strong>Total Mechanisms:</strong> {pkcs11Report()!.total_mechanisms_discovered} (PQC: {pkcs11Report()!.post_quantum_mechanisms_count})</div>
-                  </div>
-
-                  <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fill, minmax(280px, 1fr))", gap: "0.5rem" }}>
-                    <For each={pkcs11Report()!.mechanisms}>
-                      {(m) => (
-                        <div style={{
-                          padding: "0.6rem 0.75rem",
-                          "border-radius": "6px",
-                          background: isDarkMode() ? "rgba(0,0,0,0.25)" : "rgba(0,0,0,0.02)",
-                          border: isDarkMode() ? "1px solid rgba(255,255,255,0.04)" : "1px solid rgba(0,0,0,0.04)"
-                        }}>
-                          <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center" }}>
-                            <span style={{ "font-family": "'JetBrains Mono', monospace", "font-size": "0.75rem", "font-weight": "600", color: m.is_quantum_safe ? "#10b981" : "#ef4444" }}>
-                              {m.mechanism_name}
-                            </span>
-                            <span style={{ "font-size": "0.65rem", color: themeSubTextColor() }}>
-                              {m.is_hardware_enforced ? "Silicon HW" : "Software"}
-                            </span>
-                          </div>
-                          <div style={{ "font-size": "0.7rem", color: themeSubTextColor(), "margin-top": "0.2rem" }}>
-                            Keys: {m.min_key_size_bits}-{m.max_key_size_bits} bits &bull; {m.flags_summary.join(", ")}
-                          </div>
-                        </div>
-                      )}
-                    </For>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Engine 25: Fleet-Wide Central CBOM Data Lake & Distributed Analytics */}
-              <Show when={cbomDatalakePlan()}>
-                <section style={{
-                  background: themeCardBg(),
-                  border: themeBorder(),
-                  "border-radius": "12px",
-                  padding: "1.25rem",
-                  "backdrop-filter": "blur(12px)",
-                  display: "flex",
-                  "flex-direction": "column",
-                  gap: "0.85rem",
-                  transition: "all 0.2s ease"
-                }}>
-                  <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between", "flex-wrap": "wrap", gap: "0.5rem" }}>
-                    <div style={{ display: "flex", "align-items": "center", gap: "0.6rem" }}>
-                      <span style={{
-                        "font-size": "0.68rem",
-                        "font-weight": "700",
-                        padding: "0.2rem 0.55rem",
-                        "border-radius": "4px",
-                        background: "rgba(14, 165, 233, 0.15)",
-                        color: isDarkMode() ? "#38bdf8" : "#0284c7"
-                      }}>
-                        ENGINE 25
-                      </span>
-                      <h3 style={{ margin: 0, "font-size": "0.95rem", "font-weight": "600", color: themeTextColor() }}>
-                        Fleet CBOM Data Lake &amp; Distributed Analytics
-                      </h3>
-                    </div>
-                    <div style={{ display: "flex", "align-items": "center", gap: "0.4rem" }}>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          copyTextSafe(cbomDatalakePlan()!.postgresql_schema_ddl);
-                          setCopiedDatalakeSql(true);
-                          setTimeout(() => setCopiedDatalakeSql(false), 2000);
-                        }}
-                        style={{
-                          background: isDarkMode() ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.04)",
-                          border: isDarkMode() ? "1px solid rgba(255,255,255,0.1)" : "1px solid rgba(0,0,0,0.1)",
-                          color: themeTextColor(),
-                          padding: "0.25rem 0.6rem",
-                          "border-radius": "6px",
-                          "font-size": "0.72rem",
-                          cursor: "pointer"
-                        }}
-                      >
-                        {copiedDatalakeSql() ? "Copied DDL" : "Copy DDL (PostgreSQL/ClickHouse)"}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div style={{ "font-size": "0.78rem", color: themeSubTextColor() }}>
-                    <strong>Target:</strong> {cbomDatalakePlan()!.target_platform} &bull; <strong>Assets Batched:</strong> {cbomDatalakePlan()!.total_assets_batched}
-                  </div>
-
-                  <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(320px, 1fr))", gap: "0.75rem" }}>
-                    <div>
-                      <div style={{ "font-size": "0.75rem", "font-weight": "600", color: themeTextColor(), "margin-bottom": "0.3rem" }}>
-                        ClickHouse MergeTree Analytics DDL
-                      </div>
-                      <pre style={{
-                        margin: 0,
-                        padding: "0.75rem",
-                        "border-radius": "6px",
-                        background: isDarkMode() ? "rgba(0,0,0,0.4)" : "rgba(255,255,255,0.7)",
-                        border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
-                        color: isDarkMode() ? "#38bdf8" : "#0284c7",
-                        "font-family": "'JetBrains Mono', monospace",
-                        "font-size": "0.7rem",
-                        "line-height": "1.4",
-                        "max-height": "120px",
-                        "overflow-y": "auto",
-                        "white-space": "pre-wrap"
-                      }}>
-                        {cbomDatalakePlan()!.clickhouse_schema_ddl}
-                      </pre>
-                    </div>
-
-                    <div>
-                      <div style={{ "font-size": "0.75rem", "font-weight": "600", color: themeTextColor(), "margin-bottom": "0.3rem" }}>
-                        Fleet Cryptographic Agility Score (CAS) Query
-                      </div>
-                      <pre style={{
-                        margin: 0,
-                        padding: "0.75rem",
-                        "border-radius": "6px",
-                        background: isDarkMode() ? "rgba(0,0,0,0.4)" : "rgba(255,255,255,0.7)",
-                        border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
-                        color: isDarkMode() ? "#10b981" : "#059669",
-                        "font-family": "'JetBrains Mono', monospace",
-                        "font-size": "0.7rem",
-                        "line-height": "1.4",
-                        "max-height": "120px",
-                        "overflow-y": "auto",
-                        "white-space": "pre-wrap"
-                      }}>
-                        {cbomDatalakePlan()!.fleet_cas_aggregation_sql}
-                      </pre>
-                    </div>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Engine 26: Full In-Flight PQC TLS 1.3 / SSH Latency & Jitter Profiler */}
-              <Show when={pqcLatencyReport()}>
-                <section style={{
-                  background: themeCardBg(),
-                  border: themeBorder(),
-                  "border-radius": "12px",
-                  padding: "1.25rem",
-                  "backdrop-filter": "blur(12px)",
-                  display: "flex",
-                  "flex-direction": "column",
-                  gap: "0.85rem",
-                  transition: "all 0.2s ease"
-                }}>
-                  <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between", "flex-wrap": "wrap", gap: "0.5rem" }}>
-                    <div style={{ display: "flex", "align-items": "center", gap: "0.6rem" }}>
-                      <span style={{
-                        "font-size": "0.68rem",
-                        "font-weight": "700",
-                        padding: "0.2rem 0.55rem",
-                        "border-radius": "4px",
-                        background: "rgba(168, 85, 247, 0.15)",
-                        color: isDarkMode() ? "#c084fc" : "#9333ea"
-                      }}>
-                        ENGINE 26
-                      </span>
-                      <h3 style={{ margin: 0, "font-size": "0.95rem", "font-weight": "600", color: themeTextColor() }}>
-                        In-Flight PQC Network Latency &amp; Packet Profiler
-                      </h3>
-                    </div>
-                    <div style={{ display: "flex", "align-items": "center", gap: "0.4rem" }}>
-                      <span style={{
-                        "font-size": "0.7rem",
-                        "font-weight": "600",
-                        padding: "0.2rem 0.5rem",
-                        "border-radius": "4px",
-                        background: pqcLatencyReport()!.sla_breach_detected ? "rgba(239, 68, 68, 0.15)" : "rgba(16, 185, 129, 0.15)",
-                        color: pqcLatencyReport()!.sla_breach_detected ? (isDarkMode() ? "#ef4444" : "#dc2626") : (isDarkMode() ? "#10b981" : "#059669")
-                      }}>
-                        {pqcLatencyReport()!.sla_breach_detected ? "SLA BREACH DETECTED" : "SLA COMPLIANT (<100ms P99)"}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          copyTextSafe(JSON.stringify(pqcLatencyReport(), null, 2));
-                          setCopiedLatencyJson(true);
-                          setTimeout(() => setCopiedLatencyJson(false), 2000);
-                        }}
-                        style={{
-                          background: isDarkMode() ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.04)",
-                          border: isDarkMode() ? "1px solid rgba(255,255,255,0.1)" : "1px solid rgba(0,0,0,0.1)",
-                          color: themeTextColor(),
-                          padding: "0.25rem 0.6rem",
-                          "border-radius": "6px",
-                          "font-size": "0.72rem",
-                          cursor: "pointer"
-                        }}
-                      >
-                        {copiedLatencyJson() ? "Copied" : "Copy JSON"}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div style={{ "font-size": "0.78rem", color: themeSubTextColor() }}>
-                    Target: <code style={{ "font-family": "'JetBrains Mono', monospace" }}>{pqcLatencyReport()!.target_endpoint}</code> &bull; Base RTT: {pqcLatencyReport()!.base_network_rtt_ms.toFixed(1)}ms &bull; Inflation: +{pqcLatencyReport()!.latency_inflation_percent.toFixed(1)}%
-                  </div>
-
-                  <div style={{ display: "grid", "grid-template-columns": "repeat(3, 1fr)", gap: "0.5rem", "text-align": "center" }}>
-                    <div style={{ padding: "0.6rem", "border-radius": "6px", background: isDarkMode() ? "rgba(0,0,0,0.25)" : "rgba(0,0,0,0.02)" }}>
-                      <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Classical X25519</div>
-                      <div style={{ "font-size": "0.95rem", "font-weight": "700", color: "#10b981" }}>{pqcLatencyReport()!.classical_x25519_profile.median_p50_ms.toFixed(1)}ms</div>
-                      <div style={{ "font-size": "0.65rem", color: themeSubTextColor() }}>P99: {pqcLatencyReport()!.classical_x25519_profile.p99_ms.toFixed(1)}ms</div>
-                    </div>
-                    <div style={{ padding: "0.6rem", "border-radius": "6px", background: isDarkMode() ? "rgba(0,0,0,0.25)" : "rgba(0,0,0,0.02)" }}>
-                      <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Hybrid X25519MLKEM768</div>
-                      <div style={{ "font-size": "0.95rem", "font-weight": "700", color: "#38bdf8" }}>{pqcLatencyReport()!.hybrid_x25519_mlkem768_profile.median_p50_ms.toFixed(1)}ms</div>
-                      <div style={{ "font-size": "0.65rem", color: themeSubTextColor() }}>P99: {pqcLatencyReport()!.hybrid_x25519_mlkem768_profile.p99_ms.toFixed(1)}ms</div>
-                    </div>
-                    <div style={{ padding: "0.6rem", "border-radius": "6px", background: isDarkMode() ? "rgba(0,0,0,0.25)" : "rgba(0,0,0,0.02)" }}>
-                      <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Pure ML-KEM-1024</div>
-                      <div style={{ "font-size": "0.95rem", "font-weight": "700", color: "#c084fc" }}>{pqcLatencyReport()!.pure_mlkem1024_profile.median_p50_ms.toFixed(1)}ms</div>
-                      <div style={{ "font-size": "0.65rem", color: themeSubTextColor() }}>P99: {pqcLatencyReport()!.pure_mlkem1024_profile.p99_ms.toFixed(1)}ms</div>
-                    </div>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Engine 27: Formally Verified Binary Translation Equivalence */}
-              <Show when={translationReport()}>
-                <section style={{
-                  background: themeCardBg(),
-                  border: themeBorder(),
-                  "border-radius": "12px",
-                  padding: "1.25rem",
-                  "backdrop-filter": "blur(12px)",
-                  display: "flex",
-                  "flex-direction": "column",
-                  gap: "0.85rem",
-                  transition: "all 0.2s ease"
-                }}>
-                  <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between", "flex-wrap": "wrap", gap: "0.5rem" }}>
-                    <div style={{ display: "flex", "align-items": "center", gap: "0.6rem" }}>
-                      <span style={{
-                        "font-size": "0.68rem",
-                        "font-weight": "700",
-                        padding: "0.2rem 0.55rem",
-                        "border-radius": "4px",
-                        background: "rgba(245, 158, 11, 0.15)",
-                        color: isDarkMode() ? "#fbbf24" : "#d97706"
-                      }}>
-                        ENGINE 27
-                      </span>
-                      <h3 style={{ margin: 0, "font-size": "0.95rem", "font-weight": "600", color: themeTextColor() }}>
-                        Formally Verified Binary Translation Equivalence
-                      </h3>
-                    </div>
-                    <div style={{ display: "flex", "align-items": "center", gap: "0.4rem" }}>
-                      <span style={{
-                        "font-size": "0.7rem",
-                        "font-weight": "600",
-                        padding: "0.2rem 0.5rem",
-                        "border-radius": "4px",
-                        background: translationReport()!.is_translation_valid ? "rgba(16, 185, 129, 0.15)" : "rgba(239, 68, 68, 0.15)",
-                        color: translationReport()!.is_translation_valid ? (isDarkMode() ? "#10b981" : "#059669") : (isDarkMode() ? "#ef4444" : "#dc2626")
-                      }}>
-                        {translationReport()!.formal_verification_status.slice(0, 32)}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          copyTextSafe(translationReport()!.lean4_equivalence_theorem);
-                          setCopiedTranslationProof(true);
-                          setTimeout(() => setCopiedTranslationProof(false), 2000);
-                        }}
-                        style={{
-                          background: isDarkMode() ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.04)",
-                          border: isDarkMode() ? "1px solid rgba(255,255,255,0.1)" : "1px solid rgba(0,0,0,0.1)",
-                          color: themeTextColor(),
-                          padding: "0.25rem 0.6rem",
-                          "border-radius": "6px",
-                          "font-size": "0.72rem",
-                          cursor: "pointer"
-                        }}
-                      >
-                        {copiedTranslationProof() ? "Copied" : "Copy Lean 4 Proof"}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div style={{ "font-size": "0.78rem", color: themeSubTextColor() }}>
-                    <div><strong>Original:</strong> {translationReport()!.original_binary_name} &bull; <strong>Patched:</strong> {translationReport()!.patched_binary_name}</div>
-                    <div><strong>Mutated Bytes:</strong> {translationReport()!.total_mutated_bytes} B &bull; <strong>.text Invariant:</strong> {translationReport()!.text_section_invariant ? "Preserved" : "Violated"} &bull; <strong>Entry Point:</strong> {translationReport()!.entry_point_invariant ? "Preserved" : "Violated"}</div>
-                  </div>
-
-                  <pre style={{
-                    margin: 0,
-                    padding: "0.85rem 1rem",
-                    "border-radius": "8px",
-                    background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
-                    border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
-                    color: isDarkMode() ? "#fbbf24" : "#b45309",
-                    "font-family": "'JetBrains Mono', monospace",
-                    "font-size": "0.72rem",
-                    "line-height": "1.45",
-                    "max-height": "140px",
-                    "overflow-y": "auto",
-                    "white-space": "pre-wrap"
-                  }}>
-                    {translationReport()!.lean4_equivalence_theorem}
-                  </pre>
-                </section>
-              </Show>
-
-              {/* Engine 28: Dynamic Symbol Resolution AST Taint & Interceptor */}
-              <Show when={dynamicSymbolsReport()}>
-                <section style={{
-                  background: themeCardBg(),
-                  border: themeBorder(),
-                  "border-radius": "12px",
-                  padding: "1.25rem",
-                  "backdrop-filter": "blur(12px)",
-                  display: "flex",
-                  "flex-direction": "column",
-                  gap: "0.85rem",
-                  transition: "all 0.2s ease"
-                }}>
-                  <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between", "flex-wrap": "wrap", gap: "0.5rem" }}>
-                    <div style={{ display: "flex", "align-items": "center", gap: "0.6rem" }}>
-                      <span style={{
-                        "font-size": "0.68rem",
-                        "font-weight": "700",
-                        padding: "0.2rem 0.55rem",
-                        "border-radius": "4px",
-                        background: "rgba(239, 68, 68, 0.15)",
-                        color: isDarkMode() ? "#f87171" : "#dc2626"
-                      }}>
-                        ENGINE 28
-                      </span>
-                      <h3 style={{ margin: 0, "font-size": "0.95rem", "font-weight": "600", color: themeTextColor() }}>
-                        Dynamic Symbol Resolution AST Taint &amp; Interceptor
-                      </h3>
-                    </div>
-                    <div style={{ display: "flex", "align-items": "center", gap: "0.4rem" }}>
-                      <span style={{
-                        "font-size": "0.7rem",
-                        "font-weight": "600",
-                        padding: "0.2rem 0.5rem",
-                        "border-radius": "4px",
-                        background: dynamicSymbolsReport()!.vulnerable_symbols_count > 0 ? "rgba(239, 68, 68, 0.15)" : "rgba(16, 185, 129, 0.15)",
-                        color: dynamicSymbolsReport()!.vulnerable_symbols_count > 0 ? (isDarkMode() ? "#ef4444" : "#dc2626") : (isDarkMode() ? "#10b981" : "#059669")
-                      }}>
-                        {dynamicSymbolsReport()!.vulnerable_symbols_count > 0 ? `${dynamicSymbolsReport()!.vulnerable_symbols_count} DYNAMIC SYMBOLS TAINTED` : "CLEAN"}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          copyTextSafe(dynamicSymbolsReport()!.generated_ld_preload_c_hook);
-                          setCopiedDynamicSymbolsC(true);
-                          setTimeout(() => setCopiedDynamicSymbolsC(false), 2000);
-                        }}
-                        style={{
-                          background: isDarkMode() ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.04)",
-                          border: isDarkMode() ? "1px solid rgba(255,255,255,0.1)" : "1px solid rgba(0,0,0,0.1)",
-                          color: themeTextColor(),
-                          padding: "0.25rem 0.6rem",
-                          "border-radius": "6px",
-                          "font-size": "0.72rem",
-                          cursor: "pointer"
-                        }}
-                      >
-                        {copiedDynamicSymbolsC() ? "Copied" : "Copy Interceptor C Hook"}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div style={{ "font-size": "0.78rem", color: themeSubTextColor() }}>
-                    Target: <code style={{ "font-family": "'JetBrains Mono', monospace" }}>{dynamicSymbolsReport()!.target_name}</code> &bull; POSIX dlsym calls: {dynamicSymbolsReport()!.posix_dlsym_count} &bull; Win32 GetProcAddress calls: {dynamicSymbolsReport()!.win32_getprocaddress_count}
-                  </div>
-
-                  <Show when={dynamicSymbolsReport()!.occurrences.length > 0}>
-                    <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(280px, 1fr))", gap: "0.6rem" }}>
-                      <For each={dynamicSymbolsReport()!.occurrences}>
-                        {(occ) => (
-                          <div style={{
-                            padding: "0.6rem 0.75rem",
-                            "border-radius": "6px",
-                            background: isDarkMode() ? "rgba(0,0,0,0.25)" : "rgba(0,0,0,0.02)",
-                            border: isDarkMode() ? "1px solid rgba(255,255,255,0.04)" : "1px solid rgba(0,0,0,0.04)"
-                          }}>
-                            <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center" }}>
-                              <span style={{ "font-family": "'JetBrains Mono', monospace", "font-size": "0.74rem", "font-weight": "600", color: "#ef4444" }}>
-                                {occ.resolved_symbol}
-                              </span>
-                              <span style={{ "font-size": "0.65rem", color: themeSubTextColor() }}>
-                                Line {occ.line_number} &bull; {occ.loader_api}
-                              </span>
-                            </div>
-                            <div style={{ "font-size": "0.7rem", color: "#10b981", "margin-top": "0.2rem" }}>
-                              Redirect -&gt; {occ.replacement_pqc_symbol} ({occ.library_target})
-                            </div>
-                          </div>
-                        )}
-                      </For>
-                    </div>
-                  </Show>
-
-                  <pre style={{
-                    margin: 0,
-                    padding: "0.85rem 1rem",
-                    "border-radius": "8px",
-                    background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
-                    border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
-                    color: isDarkMode() ? "#38bdf8" : "#0284c7",
-                    "font-family": "'JetBrains Mono', monospace",
-                    "font-size": "0.72rem",
-                    "line-height": "1.45",
-                    "max-height": "140px",
-                    "overflow-y": "auto",
-                    "white-space": "pre-wrap"
-                  }}>
-                    {dynamicSymbolsReport()!.generated_ld_preload_c_hook}
-                  </pre>
-                </section>
-              </Show>
-
-              {/* Engine 29: Automated Post-Quantum ACME RFC 8555 & EST RFC 7030 */}
-              <Show when={pqcAcmePlan()}>
-                <section style={{
-                  background: themeCardBg(),
-                  border: themeBorder(),
-                  "border-radius": "12px",
-                  padding: "1.25rem",
-                  "backdrop-filter": "blur(12px)",
-                  display: "flex",
-                  "flex-direction": "column",
-                  gap: "0.85rem",
-                  transition: "all 0.2s ease"
-                }}>
-                  <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between", "flex-wrap": "wrap", gap: "0.5rem" }}>
-                    <div style={{ display: "flex", "align-items": "center", gap: "0.6rem" }}>
-                      <span style={{
-                        "font-size": "0.68rem",
-                        "font-weight": "700",
-                        padding: "0.2rem 0.55rem",
-                        "border-radius": "4px",
-                        background: "rgba(16, 185, 129, 0.15)",
-                        color: isDarkMode() ? "#34d399" : "#059669"
-                      }}>
-                        ENGINE 29
-                      </span>
-                      <h3 style={{ margin: 0, "font-size": "0.95rem", "font-weight": "600", color: themeTextColor() }}>
-                        Post-Quantum ACME (RFC 8555) &amp; EST (RFC 7030) PKI Enrollment
-                      </h3>
-                    </div>
-                    <div style={{ display: "flex", "align-items": "center", gap: "0.4rem" }}>
-                      <span style={{
-                        "font-size": "0.7rem",
-                        "font-weight": "600",
-                        padding: "0.2rem 0.5rem",
-                        "border-radius": "4px",
-                        background: "rgba(16, 185, 129, 0.15)",
-                        color: isDarkMode() ? "#10b981" : "#059669"
-                      }}>
-                        {pqcAcmePlan()!.cnsa20_compliance_status}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => copyTextSafe(pqcAcmePlan()!.generated_pkcs10_csr_pem, setCopiedPqcAcmeCsr)}
-                        style={{
-                          background: isDarkMode() ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.04)",
-                          border: isDarkMode() ? "1px solid rgba(255,255,255,0.1)" : "1px solid rgba(0,0,0,0.1)",
-                          color: themeTextColor(),
-                          padding: "0.25rem 0.6rem",
-                          "border-radius": "6px",
-                          "font-size": "0.72rem",
-                          cursor: "pointer"
-                        }}
-                      >
-                        {copiedPqcAcmeCsr() ? "Copied" : "Copy PKCS#10 CSR"}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div style={{ "font-size": "0.78rem", color: themeSubTextColor() }}>
-                    Domain: <code style={{ "font-family": "'JetBrains Mono', monospace" }}>{pqcAcmePlan()!.domain_name}</code> &bull; Primary PQC Algorithm: {pqcAcmePlan()!.primary_pqc_algorithm} &bull; Directory: {pqcAcmePlan()!.acme_directory_url}
-                  </div>
-
-                  <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(320px, 1fr))", gap: "0.75rem" }}>
-                    <div>
-                      <div style={{ "font-size": "0.75rem", "font-weight": "600", color: themeTextColor(), "margin-bottom": "0.3rem" }}>
-                        Kubernetes cert-manager ClusterIssuer &amp; Certificate CRD
-                      </div>
-                      <pre style={{
-                        margin: 0,
-                        padding: "0.75rem",
-                        "border-radius": "6px",
-                        background: isDarkMode() ? "rgba(0,0,0,0.4)" : "rgba(255,255,255,0.7)",
-                        border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
-                        color: isDarkMode() ? "#34d399" : "#059669",
-                        "font-family": "'JetBrains Mono', monospace",
-                        "font-size": "0.7rem",
-                        "line-height": "1.4",
-                        "max-height": "130px",
-                        "overflow-y": "auto",
-                        "white-space": "pre-wrap"
-                      }}>
-                        {pqcAcmePlan()!.generated_k8s_cert_manager_crd}
-                      </pre>
-                    </div>
-
-                    <div>
-                      <div style={{ "font-size": "0.75rem", "font-weight": "600", color: themeTextColor(), "margin-bottom": "0.3rem" }}>
-                        HashiCorp Vault Post-Quantum PKI Role HCL
-                      </div>
-                      <pre style={{
-                        margin: 0,
-                        padding: "0.75rem",
-                        "border-radius": "6px",
-                        background: isDarkMode() ? "rgba(0,0,0,0.4)" : "rgba(255,255,255,0.7)",
-                        border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
-                        color: isDarkMode() ? "#38bdf8" : "#0284c7",
-                        "font-family": "'JetBrains Mono', monospace",
-                        "font-size": "0.7rem",
-                        "line-height": "1.4",
-                        "max-height": "130px",
-                        "overflow-y": "auto",
-                        "white-space": "pre-wrap"
-                      }}>
-                        {pqcAcmePlan()!.generated_vault_acme_role_hcl}
-                      </pre>
-                    </div>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Engine 30: NIST SP 800-90B Physical Noise Source Entropy Evaluator */}
-              <Show when={qrngEntropyReport()}>
-                <section style={{
-                  background: themeCardBg(),
-                  border: themeBorder(),
-                  "border-radius": "12px",
-                  padding: "1.25rem",
-                  "backdrop-filter": "blur(12px)",
-                  display: "flex",
-                  "flex-direction": "column",
-                  gap: "0.85rem",
-                  transition: "all 0.2s ease"
-                }}>
-                  <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between", "flex-wrap": "wrap", gap: "0.5rem" }}>
-                    <div style={{ display: "flex", "align-items": "center", gap: "0.6rem" }}>
-                      <span style={{
-                        "font-size": "0.68rem",
-                        "font-weight": "700",
-                        padding: "0.2rem 0.55rem",
-                        "border-radius": "4px",
-                        background: "rgba(59, 130, 246, 0.15)",
-                        color: isDarkMode() ? "#60a5fa" : "#2563eb"
-                      }}>
-                        ENGINE 30
-                      </span>
-                      <h3 style={{ margin: 0, "font-size": "0.95rem", "font-weight": "600", color: themeTextColor() }}>
-                        NIST SP 800-90B &amp; AIS 31 Physical Noise Source Entropy Evaluator
-                      </h3>
-                    </div>
-                    <div style={{ display: "flex", "align-items": "center", gap: "0.4rem" }}>
-                      <span style={{
-                        "font-size": "0.7rem",
-                        "font-weight": "600",
-                        padding: "0.2rem 0.5rem",
-                        "border-radius": "4px",
-                        background: qrngEntropyReport()!.is_fips203_seed_safe ? "rgba(16, 185, 129, 0.15)" : "rgba(239, 68, 68, 0.15)",
-                        color: qrngEntropyReport()!.is_fips203_seed_safe ? (isDarkMode() ? "#10b981" : "#059669") : (isDarkMode() ? "#ef4444" : "#dc2626")
-                      }}>
-                        {qrngEntropyReport()!.is_fips203_seed_safe ? "FIPS 203 SEED RESILIENT" : "LOW ENTROPY SEED RISK"}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => copyTextSafe(JSON.stringify(qrngEntropyReport(), null, 2), setCopiedQrngReportJson)}
-                        style={{
-                          background: isDarkMode() ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.04)",
-                          border: isDarkMode() ? "1px solid rgba(255,255,255,0.1)" : "1px solid rgba(0,0,0,0.1)",
-                          color: themeTextColor(),
-                          padding: "0.25rem 0.6rem",
-                          "border-radius": "6px",
-                          "font-size": "0.72rem",
-                          cursor: "pointer"
-                        }}
-                      >
-                        {copiedQrngReportJson() ? "Copied" : "Copy JSON"}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div style={{ "font-size": "0.78rem", color: themeSubTextColor() }}>
-                    Source: <strong>{qrngEntropyReport()!.source_name}</strong> &bull; Samples: {qrngEntropyReport()!.sample_size_bytes} bytes &bull; Composite Min-Entropy: <strong>{(qrngEntropyReport()!.composite_min_entropy_h_inf * 8.0).toFixed(4)} bits/byte</strong>
-                  </div>
-
-                  <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(200px, 1fr))", gap: "0.5rem" }}>
-                    <div style={{ padding: "0.6rem", "border-radius": "6px", background: isDarkMode() ? "rgba(0,0,0,0.25)" : "rgba(0,0,0,0.02)" }}>
-                      <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Most Common Value (MCV)</div>
-                      <div style={{ "font-size": "0.85rem", "font-weight": "700", color: "#10b981" }}>{(qrngEntropyReport()!.mcv_min_entropy_per_bit * 8.0).toFixed(3)} bits</div>
-                    </div>
-                    <div style={{ padding: "0.6rem", "border-radius": "6px", background: isDarkMode() ? "rgba(0,0,0,0.25)" : "rgba(0,0,0,0.02)" }}>
-                      <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Collision Estimator</div>
-                      <div style={{ "font-size": "0.85rem", "font-weight": "700", color: "#38bdf8" }}>{(qrngEntropyReport()!.collision_min_entropy_per_bit * 8.0).toFixed(3)} bits</div>
-                    </div>
-                    <div style={{ padding: "0.6rem", "border-radius": "6px", background: isDarkMode() ? "rgba(0,0,0,0.25)" : "rgba(0,0,0,0.02)" }}>
-                      <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Markov Matrix</div>
-                      <div style={{ "font-size": "0.85rem", "font-weight": "700", color: "#a855f7" }}>{(qrngEntropyReport()!.markov_min_entropy_per_bit * 8.0).toFixed(3)} bits</div>
-                    </div>
-                    <div style={{ padding: "0.6rem", "border-radius": "6px", background: isDarkMode() ? "rgba(0,0,0,0.25)" : "rgba(0,0,0,0.02)" }}>
-                      <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Compression Rate</div>
-                      <div style={{ "font-size": "0.85rem", "font-weight": "700", color: "#f59e0b" }}>{(qrngEntropyReport()!.compression_min_entropy_per_bit * 8.0).toFixed(3)} bits</div>
-                    </div>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Engine 31: NIST CMVP FIPS 140-3 Hardware Module Attestation */}
-              <Show when={cmvpFirmwareReport()}>
-                <section style={{
-                  background: themeCardBg(),
-                  border: themeBorder(),
-                  "border-radius": "12px",
-                  padding: "1.25rem",
-                  "backdrop-filter": "blur(12px)",
-                  display: "flex",
-                  "flex-direction": "column",
-                  gap: "0.85rem",
-                  transition: "all 0.2s ease"
-                }}>
-                  <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between", "flex-wrap": "wrap", gap: "0.5rem" }}>
-                    <div style={{ display: "flex", "align-items": "center", gap: "0.6rem" }}>
-                      <span style={{
-                        "font-size": "0.68rem",
-                        "font-weight": "700",
-                        padding: "0.2rem 0.55rem",
-                        "border-radius": "4px",
-                        background: "rgba(234, 179, 8, 0.15)",
-                        color: isDarkMode() ? "#facc15" : "#ca8a04"
-                      }}>
-                        ENGINE 31
-                      </span>
-                      <h3 style={{ margin: 0, "font-size": "0.95rem", "font-weight": "600", color: themeTextColor() }}>
-                        NIST CMVP FIPS 140-3 Module &amp; Firmware Attestation
-                      </h3>
-                    </div>
-                    <div style={{ display: "flex", "align-items": "center", gap: "0.4rem" }}>
-                      <span style={{
-                        "font-size": "0.7rem",
-                        "font-weight": "600",
-                        padding: "0.2rem 0.5rem",
-                        "border-radius": "4px",
-                        background: cmvpFirmwareReport()!.is_cmvp_validated ? "rgba(16, 185, 129, 0.15)" : "rgba(245, 158, 11, 0.15)",
-                        color: cmvpFirmwareReport()!.is_cmvp_validated ? (isDarkMode() ? "#10b981" : "#059669") : (isDarkMode() ? "#f59e0b" : "#d97706")
-                      }}>
-                        {cmvpFirmwareReport()!.is_cmvp_validated ? "CMVP VALIDATED" : "FIRMWARE UNVALIDATED"}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => copyTextSafe(JSON.stringify(cmvpFirmwareReport(), null, 2), setCopiedCmvpReportJson)}
-                        style={{
-                          background: isDarkMode() ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.04)",
-                          border: isDarkMode() ? "1px solid rgba(255,255,255,0.1)" : "1px solid rgba(0,0,0,0.1)",
-                          color: themeTextColor(),
-                          padding: "0.25rem 0.6rem",
-                          "border-radius": "6px",
-                          "font-size": "0.72rem",
-                          cursor: "pointer"
-                        }}
-                      >
-                        {copiedCmvpReportJson() ? "Copied" : "Copy JSON"}
-                      </button>
-                    </div>
-                  </div>
-
-                  <Show when={cmvpFirmwareReport()!.matched_certificate}>
-                    <div style={{ "font-size": "0.78rem", color: themeSubTextColor() }}>
-                      <div>
-                        Certificate: <strong>#{cmvpFirmwareReport()!.matched_certificate!.certificate_number}</strong> &bull; Module: <strong>{cmvpFirmwareReport()!.matched_certificate!.module_name}</strong> ({cmvpFirmwareReport()!.matched_certificate!.vendor_name})
-                      </div>
-                      <div>
-                        Standard: <strong>{cmvpFirmwareReport()!.matched_certificate!.fips_standard}</strong> (Level {cmvpFirmwareReport()!.matched_certificate!.security_level}) &bull; Sunset Year: <strong>{cmvpFirmwareReport()!.matched_certificate!.classical_sunset_year}</strong> per NIST SP 800-131A
-                      </div>
-                      <div style={{ "margin-top": "0.3rem", color: "#10b981" }}>
-                        Approved PQC: {cmvpFirmwareReport()!.matched_certificate!.approved_pqc_algorithms.join(", ")}
-                      </div>
-                    </div>
-                  </Show>
-                </section>
-              </Show>
-
-              {/* Engine 32: OASIS KMIP 2.1 / 3.0 Post-Quantum Wire Protocol */}
-              <Show when={kmipWireResult()}>
-                <section style={{
-                  background: themeCardBg(),
-                  border: themeBorder(),
-                  "border-radius": "12px",
-                  padding: "1.25rem",
-                  "backdrop-filter": "blur(12px)",
-                  display: "flex",
-                  "flex-direction": "column",
-                  gap: "0.85rem",
-                  transition: "all 0.2s ease"
-                }}>
-                  <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between", "flex-wrap": "wrap", gap: "0.5rem" }}>
-                    <div style={{ display: "flex", "align-items": "center", gap: "0.6rem" }}>
-                      <span style={{
-                        "font-size": "0.68rem",
-                        "font-weight": "700",
-                        padding: "0.2rem 0.55rem",
-                        "border-radius": "4px",
-                        background: "rgba(147, 51, 234, 0.15)",
-                        color: isDarkMode() ? "#c084fc" : "#7e22ce"
-                      }}>
-                        ENGINE 32
-                      </span>
-                      <h3 style={{ margin: 0, "font-size": "0.95rem", "font-weight": "600", color: themeTextColor() }}>
-                        OASIS KMIP 2.1 / 3.0 Post-Quantum Wire Protocol Engine
-                      </h3>
-                    </div>
-                    <div style={{ display: "flex", "align-items": "center", gap: "0.4rem" }}>
-                      <span style={{
-                        "font-size": "0.7rem",
-                        "font-weight": "600",
-                        padding: "0.2rem 0.5rem",
-                        "border-radius": "4px",
-                        background: kmipWireResult()!.cnsa20_compliant ? "rgba(16, 185, 129, 0.15)" : "rgba(239, 68, 68, 0.15)",
-                        color: kmipWireResult()!.cnsa20_compliant ? (isDarkMode() ? "#10b981" : "#059669") : (isDarkMode() ? "#ef4444" : "#dc2626")
-                      }}>
-                        {kmipWireResult()!.cnsa20_compliant ? "CNSA 2.0 TTLV COMPLIANT" : "NON-COMPLIANT / CLASSICAL TTLV"}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => copyTextSafe(kmipWireResult()!.wire_frame_hex, setCopiedKmipWireHex)}
-                        style={{
-                          background: isDarkMode() ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.04)",
-                          border: isDarkMode() ? "1px solid rgba(255,255,255,0.1)" : "1px solid rgba(0,0,0,0.1)",
-                          color: themeTextColor(),
-                          padding: "0.25rem 0.6rem",
-                          "border-radius": "6px",
-                          "font-size": "0.72rem",
-                          cursor: "pointer"
-                        }}
-                      >
-                        {copiedKmipWireHex() ? "Copied" : "Copy TTLV Hex"}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div style={{ "font-size": "0.78rem", color: themeSubTextColor() }}>
-                    Operation: <strong>{kmipWireResult()!.operation_name}</strong> &bull; Status: <strong>{kmipWireResult()!.result_status}</strong> &bull; Algorithm: <strong>{kmipWireResult()!.cryptographic_algorithm}</strong> ({kmipWireResult()!.cryptographic_length_bits} bits)
-                  </div>
-
-                  <div style={{ "font-size": "0.75rem", color: themeSubTextColor() }}>
-                    Assigned Object UID: <code style={{ "font-family": "'JetBrains Mono', monospace", color: themeTextColor() }}>{kmipWireResult()!.unique_identifier}</code> ({kmipWireResult()!.wire_frame_bytes_count} wire bytes)
-                  </div>
-
-                  <pre style={{
-                    margin: 0,
-                    padding: "0.85rem 1rem",
-                    "border-radius": "8px",
-                    background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
-                    border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
-                    color: isDarkMode() ? "#c084fc" : "#7e22ce",
-                    "font-family": "'JetBrains Mono', monospace",
-                    "font-size": "0.72rem",
-                    "line-height": "1.45",
-                    "max-height": "100px",
-                    "overflow-y": "auto",
-                    "white-space": "pre-wrap",
-                    "word-break": "break-all"
-                  }}>
-                    {kmipWireResult()!.wire_frame_hex}
-                  </pre>
-                </section>
-              </Show>
-
-
-            </Show>
-          </div>
-          </div>
-          </div>
-        </div>
-      </main>
-
-      {/* Dual Navigation Arrows (Fixed at Bottom-Right for Scrollable Content) */}
-      <div
-        id="nav-arrows-container"
-        aria-label="Snippet navigation"
-        style={{
-          position: "fixed",
-          bottom: "clamp(1.25rem, 3.5vw, 2.25rem)",
-          right: "clamp(1rem, 3.5vw, 3.5rem)",
-          "z-index": 95,
-          display: "flex",
-          "flex-direction": "column",
-          gap: "0.4rem",
-          opacity: (!showLandingPage() && isPageScrollable()) ? 1 : 0,
-          "pointer-events": (!showLandingPage() && isPageScrollable()) ? "auto" : "none",
-          transition: "opacity 0.35s cubic-bezier(0.16, 1, 0.3, 1)"
-        }}
-      >
-        {/* Top Arrow: Scroll to Top of Page */}
-        <div style={{ width: "42px", height: "42px", display: "flex", "align-items": "center", "justify-content": "center" }}>
-          <button
-            id="btn-nav-scroll-top"
-            aria-label="Scroll to top of page"
-            title="Scroll to top"
-            onClick={scrollToTop}
-            class={`pq-nav-arrow-btn ${!isTopArrowVisible() ? "pq-arrow-hidden" : ""}`}
-            style={{
-              width: "42px",
-              height: "42px",
-              background: "transparent",
-              color: themeSubTextColor(),
-              border: "none",
-              padding: "0",
-              cursor: "pointer",
-              display: "flex",
-              "align-items": "center",
-              "justify-content": "center",
-              "border-radius": "12px",
-              outline: "none"
-            }}
-          >
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M18 15l-6-6-6 6" />
-            </svg>
-          </button>
-        </div>
-
-        {/* Bottom Arrow: Scroll to Analysis Section */}
-        <div style={{ width: "42px", height: "42px", display: "flex", "align-items": "center", "justify-content": "center" }}>
-          <button
-            id="btn-nav-scroll-analysis"
-            aria-label="Scroll to analysis section"
-            title="Scroll to analysis"
-            onClick={scrollToReport}
-            class={`pq-nav-arrow-btn ${!isBottomArrowVisible() ? "pq-arrow-hidden" : ""}`}
-            style={{
-              width: "42px",
-              height: "42px",
-              background: "transparent",
-              color: themeSubTextColor(),
-              border: "none",
-              padding: "0",
-              cursor: "pointer",
-              display: "flex",
-              "align-items": "center",
-              "justify-content": "center",
-              "border-radius": "12px",
-              outline: "none"
-            }}
-          >
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M6 9l6 6 6-6" />
-            </svg>
-          </button>
-        </div>
-      </div>
-
-      {/* Minimalist 2-Line Burger Menu Button (Fixed at Top-Right, Only visible in Scanner interface) */}
-      <button
-        id="btn-toggle-menu"
-        class={showLandingPage() ? "pq-btn-hidden" : ""}
-        onClick={(e) => {
-          e.stopPropagation();
-          setIsSidebarOpen(!isSidebarOpen());
-        }}
-        title={isSidebarOpen() ? "Close Menu" : "Open Menu (Settings, Rules & Fleet Mesh)"}
-        aria-label="Toggle navigation menu (Settings, Rules & Fleet Mesh)"
-        style={{
-          position: "fixed",
-          top: "clamp(1.25rem, 3.5vw, 2.25rem)",
-          right: "clamp(1rem, 3.5vw, 3.5rem)",
-          "z-index": 100,
-          width: "42px",
-          height: "42px",
-          background: "transparent",
-          color: isSidebarOpen() ? "#F59E0B" : themeSubTextColor(),
-          border: "none",
-          padding: "0",
-          cursor: "pointer",
-          display: showLandingPage() ? "none" : "flex",
-          "align-items": "center",
-          "justify-content": "center",
-          "border-radius": "12px",
-          outline: "none",
-          opacity: showLandingPage() ? 0 : 1,
-          "pointer-events": showLandingPage() ? "none" : "auto",
-          transition: "opacity 0.25s cubic-bezier(0.16, 1, 0.3, 1), color 0.2s ease"
-        }}
-      >
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-          <line x1="4" y1="8" x2="20" y2="8" />
-          <line x1="4" y1="16" x2="20" y2="16" />
-        </svg>
-      </button>
-
-      {/* Invisible Click-Outside Backdrop for Unified Sidebar (100% Transparent — Zero Darkening of the Website) */}
-      <div
-        id="sidebar-backdrop"
-        onClick={() => {
-          setIsSidebarOpen(false);
-          if (textareaRef) {
-            requestAnimationFrame(() => textareaRef.focus({ preventScroll: true }));
-          }
-        }}
-        style={{
-          position: "fixed",
-          top: 0,
-          left: 0,
-          right: 0,
-          bottom: 0,
-          background: "transparent",
-          "z-index": 999,
-          opacity: isSidebarOpen() ? 1 : 0,
-          "pointer-events": isSidebarOpen() ? "auto" : "none",
-          visibility: isSidebarOpen() ? "visible" : "hidden",
-          transition: "opacity 0.35s cubic-bezier(0.16, 1, 0.3, 1), visibility 0.35s"
-        }}
-      />
-
-      {/* Unified Slideout Sidebar (Settings & Rules Tabs) — Smooth Fade and Slide In */}
-      <div
-        id="sidebar-slideout-drawer"
-        data-unified-sidebar="true"
-        style={{
-          position: "fixed",
-          top: 0,
-          right: 0,
-          bottom: 0,
-          width: activeSidebarTab() === "rules" || activeSidebarTab() === "mesh" ? "640px" : "490px",
-          "max-width": "94vw",
-          background: themeDrawerBg(),
-          "background-color": isDarkMode() ? "#000000" : "#FFFFFF",
-          color: themeTextColor(),
-          border: "none",
-          "box-shadow": "none",
-          "backdrop-filter": "blur(32px)",
-          "-webkit-backdrop-filter": "blur(32px)",
-          ...themeDrawerMask(),
-          "z-index": 1000,
-          transform: isSidebarOpen() ? "translateX(0)" : "translateX(36px)",
-          opacity: isSidebarOpen() ? 1 : 0,
-          "pointer-events": isSidebarOpen() ? "auto" : "none",
-          visibility: isSidebarOpen() ? "visible" : "hidden",
-          transition: "transform 0.35s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.35s cubic-bezier(0.16, 1, 0.3, 1), width 0.3s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.28s cubic-bezier(0.16, 1, 0.3, 1), visibility 0.35s",
-          padding: "clamp(1.25rem, 3.5vw, 2.25rem) clamp(1rem, 3.5vw, 3.5rem) 0 3.5rem",
-          "box-sizing": "border-box",
-          display: "flex",
-          "flex-direction": "column",
-          overflow: "hidden"
-        }}
-      >
-        {/* Accessible Semantic h2 for 100% WCAG Heading Structure */}
-        <h2 style={{ position: "absolute", width: "1px", height: "1px", padding: "0", margin: "-1px", overflow: "hidden", clip: "rect(0, 0, 0, 0)", "white-space": "nowrap", border: "0" }}>
-          Settings, Rules and Fleet Mesh Catalog
-        </h2>
-
-        {/* Header Tab Bar — Smooth animated orange underscore */}
-        <div style={{
-          position: "relative",
-          "z-index": 1,
-          display: "flex",
-          "align-items": "center",
-          "justify-content": "space-between",
-          "margin-bottom": "1.25rem",
-          "padding-bottom": "0.35rem",
-          "flex-shrink": 0
-        }}>
-          <div style={{ display: "flex", gap: "2rem", position: "relative" }}>
-            {/* Settings Tab Button */}
-            <button
-              id="tab-btn-settings"
-              class={`pq-tab-btn ${activeSidebarTab() === "settings" ? "is-active" : ""}`}
-              onClick={() => setActiveSidebarTab("settings")}
-              style={{
-                "font-weight": activeSidebarTab() === "settings" ? "600" : "400",
-                color: activeSidebarTab() === "settings" ? (isDarkMode() ? "#FFFFFF" : "#1C1917") : themeSubTextColor()
-              }}
-            >
-              <span>Settings</span>
-              <span
-                class="pq-tab-indicator"
-                style={{
-                  position: "absolute",
-                  bottom: "-0.45rem",
-                  left: 0,
-                  right: 0,
-                  height: "2.5px",
-                  background: "#F59E0B",
-                  "border-radius": "9999px",
-                  opacity: activeSidebarTab() === "settings" ? 1 : 0,
-                  transform: activeSidebarTab() === "settings" ? "scaleX(1)" : "scaleX(0.2)",
-                  "transform-origin": "center",
-                  transition: "opacity 0.28s cubic-bezier(0.16, 1, 0.3, 1), transform 0.28s cubic-bezier(0.16, 1, 0.3, 1)"
-                }}
-              />
-            </button>
-
-            {/* Rules Tab Button */}
-            <button
-              id="tab-btn-rules"
-              class={`pq-tab-btn ${activeSidebarTab() === "rules" ? "is-active" : ""}`}
-              onClick={() => {
-                setActiveSidebarTab("rules");
-                if (rulesList().length === 0) loadRules();
-              }}
-              style={{
-                "font-weight": activeSidebarTab() === "rules" ? "600" : "400",
-                color: activeSidebarTab() === "rules" ? (isDarkMode() ? "#FFFFFF" : "#1C1917") : themeSubTextColor()
-              }}
-            >
-              <span>Rules</span>
-              <span
-                class="pq-tab-badge"
-                style={{
-                  "font-size": "0.78rem",
-                  "font-family": "'Space Grotesk', sans-serif",
-                  "font-weight": "500",
-                  padding: "0.15rem 0.5rem",
-                  "border-radius": "9999px",
-                  background: activeSidebarTab() === "rules" ? "rgba(245, 158, 11, 0.18)" : (isDarkMode() ? "rgba(255, 255, 255, 0.08)" : "rgba(0, 0, 0, 0.06)"),
-                  color: activeSidebarTab() === "rules" ? "#F59E0B" : themeSubTextColor()
-                }}
-              >
-                {rulesList().length}
-              </span>
-              <span
-                class="pq-tab-indicator"
-                style={{
-                  position: "absolute",
-                  bottom: "-0.45rem",
-                  left: 0,
-                  right: 0,
-                  height: "2.5px",
-                  background: "#F59E0B",
-                  "border-radius": "9999px",
-                  opacity: activeSidebarTab() === "rules" ? 1 : 0,
-                  transform: activeSidebarTab() === "rules" ? "scaleX(1)" : "scaleX(0.2)",
-                  "transform-origin": "center",
-                  transition: "opacity 0.28s cubic-bezier(0.16, 1, 0.3, 1), transform 0.28s cubic-bezier(0.16, 1, 0.3, 1)"
-                }}
-              />
-            </button>
-
-            {/* Fleet Mesh Tab Button */}
-            <button
-              id="tab-btn-mesh"
-              class={`pq-tab-btn ${activeSidebarTab() === "mesh" ? "is-active" : ""}`}
-              onClick={() => {
-                setActiveSidebarTab("mesh");
-                if (!fleetMeshSummary()) loadFleetMesh();
-              }}
-              style={{
-                "font-weight": activeSidebarTab() === "mesh" ? "600" : "400",
-                color: activeSidebarTab() === "mesh" ? (isDarkMode() ? "#FFFFFF" : "#1C1917") : themeSubTextColor()
-              }}
-            >
-              <span>Mesh</span>
-              <span
-                class="pq-tab-badge"
-                style={{
-                  "font-size": "0.78rem",
-                  "font-family": "'Space Grotesk', sans-serif",
-                  "font-weight": "500",
-                  padding: "0.15rem 0.5rem",
-                  "border-radius": "9999px",
-                  background: activeSidebarTab() === "mesh" ? "rgba(245, 158, 11, 0.18)" : (isDarkMode() ? "rgba(255, 255, 255, 0.08)" : "rgba(0, 0, 0, 0.06)"),
-                  color: activeSidebarTab() === "mesh" ? "#F59E0B" : themeSubTextColor()
-                }}
-              >
-                {fleetMeshSummary() ? fleetMeshSummary()!.active_nodes.length : 0}
-              </span>
-              <span
-                class="pq-tab-indicator"
-                style={{
-                  position: "absolute",
-                  bottom: "-0.45rem",
-                  left: 0,
-                  right: 0,
-                  height: "2.5px",
-                  background: "#F59E0B",
-                  "border-radius": "9999px",
-                  opacity: activeSidebarTab() === "mesh" ? 1 : 0,
-                  transform: activeSidebarTab() === "mesh" ? "scaleX(1)" : "scaleX(0.2)",
-                  "transform-origin": "center",
-                  transition: "opacity 0.28s cubic-bezier(0.16, 1, 0.3, 1), transform 0.28s cubic-bezier(0.16, 1, 0.3, 1)"
-                }}
-              />
-            </button>
-          </div>
-
-          {/* GitHub Repository Link (Aligned on the very right of the tab bar) */}
-          <a
-            id="sidebar-btn-github"
-            href="https://github.com/Iqumnov/PQCanary"
-            target="_blank"
-            rel="noopener noreferrer"
-            title="View PQCanary Source Code on GitHub"
-            aria-label="View PQCanary Source Code on GitHub"
-            style={{
-              display: "inline-flex",
-              "align-items": "center",
-              "justify-content": "center",
-              width: "30px",
-              height: "30px",
-              "border-radius": "50%",
-              color: isDarkMode() ? "rgba(255, 255, 255, 0.65)" : "rgba(0, 0, 0, 0.55)",
-              background: isDarkMode() ? "rgba(255, 255, 255, 0.05)" : "rgba(0, 0, 0, 0.04)",
-              border: isDarkMode() ? "1px solid rgba(255, 255, 255, 0.1)" : "1px solid rgba(0, 0, 0, 0.08)",
-              transition: "all 0.2s cubic-bezier(0.16, 1, 0.3, 1)",
-              "text-decoration": "none",
-              "flex-shrink": 0
-            }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.color = isDarkMode() ? "#FFFFFF" : "#1C1917";
-              e.currentTarget.style.transform = "scale(1.1)";
-              e.currentTarget.style.background = isDarkMode() ? "rgba(255, 255, 255, 0.12)" : "rgba(0, 0, 0, 0.08)";
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.color = isDarkMode() ? "rgba(255, 255, 255, 0.65)" : "rgba(0, 0, 0, 0.55)";
-              e.currentTarget.style.transform = "scale(1)";
-              e.currentTarget.style.background = isDarkMode() ? "rgba(255, 255, 255, 0.05)" : "rgba(0, 0, 0, 0.04)";
-            }}
-          >
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
-              <path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z" />
-            </svg>
-          </a>
-        </div>
-
-        {/* Tab 1: Settings Content */}
-        <Show when={activeSidebarTab() === "settings"}>
-          <div
-            ref={settingsScrollRef}
-            id="sidebar-settings-scroll"
-            class="pq-scroll-fade-mask"
-            data-lenis-prevent="true"
-            onScroll={scheduleSave}
-            style={{
-              position: "relative",
-              "z-index": 1,
-              flex: 1,
-              "overflow-y": "auto",
-              display: "flex",
-              "flex-direction": "column",
-              gap: "1.25rem",
-              margin: "0 -1.75rem",
-              padding: "0.75rem 1.75rem 3.5rem 1.75rem"
-            }}
-          >
-            {/* Dark Mode Toggle */}
-            <div style={{ ...themeSidebarCardStyle(), padding: "0.85rem 1rem" }}>
-              <ToggleSwitch label="Dark Mode Theme" checked={isDarkMode()} onChange={setIsDarkMode} textColor={themeTextColor()} />
-            </div>
-
-            {/* Server Connection Settings */}
-            <div style={{ ...themeSidebarCardStyle(), padding: "1rem" }}>
-              <h3 style={{ margin: "0 0 0.6rem 0", "font-size": "0.825rem", color: "#b45309", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>API Server Connection</h3>
-              <div style={{ display: "flex", "flex-direction": "column", gap: "0.75rem" }}>
-                <div>
-                  <label for="input-api-url" style={{ display: "block", "font-size": "0.75rem", color: themeSubTextColor(), "margin-bottom": "0.25rem", "font-weight": "300" }}>REST API Endpoint URL</label>
-                  <input
-                    id="input-api-url"
-                    type="text"
-                    value={apiUrl()}
-                    onInput={(e) => {
-                      setApiUrl(e.currentTarget.value);
-                      if (typeof window !== "undefined") {
-                        (window as any).__PQCANARY_API_URL__ = e.currentTarget.value;
-                      }
-                    }}
-                    style={{ ...themeSidebarFieldStyle() }}
-                  />
-                </div>
-                <div>
-                  <label for="input-api-token" style={{ display: "block", "font-size": "0.75rem", color: themeSubTextColor(), "margin-bottom": "0.25rem", "font-weight": "300" }}>Bearer Auth Token (Optional)</label>
-                  <input
-                    id="input-api-token"
-                    type="password"
-                    value={apiToken()}
-                    onInput={(e) => {
-                      setApiToken(e.currentTarget.value);
-                      if (typeof window !== "undefined") {
-                        (window as any).__PQCANARY_API_TOKEN__ = e.currentTarget.value;
-                      }
-                    }}
-                    placeholder="PQCANARY_API_TOKEN"
-                    style={{ ...themeSidebarFieldStyle() }}
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Guardrails & Remediation Fixes */}
-            <div style={{ ...themeSidebarCardStyle(), padding: "1rem" }}>
-              <h3 style={{ margin: "0 0 0.6rem 0", "font-size": "0.825rem", color: "#ef4444", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>Guardrails & Remediation Fixes</h3>
-              <div style={{ display: "flex", "flex-direction": "column", gap: "0.25rem" }}>
-                <ToggleSwitch label="Real-Time Dangerous PR & Commit Guardrail" checked={enablePrGuardrail()} onChange={setEnablePrGuardrail} textColor={themeTextColor()} />
-                <ToggleSwitch label="Automated Cryptographic Patch Generation" checked={enablePatchGen()} onChange={setEnablePatchGen} textColor={themeTextColor()} />
-                <ToggleSwitch label="Strict NIST FIPS 203/204 Enforcement" checked={strictNistMode()} onChange={setStrictNistMode} textColor={themeTextColor()} />
-              </div>
-            </div>
-
-            {/* Filtering & Export Options */}
-            <div style={{ ...themeSidebarCardStyle(), position: "relative", "z-index": 60, padding: "1rem" }}>
-              <h3 style={{ margin: "0 0 0.6rem 0", "font-size": "0.825rem", color: "#10b981", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>Filtering & Standards</h3>
-              <div style={{ display: "flex", "flex-direction": "column", gap: "0.75rem" }}>
-                <div>
-                  <label for="select-min-severity" style={{ display: "block", "font-size": "0.75rem", color: themeSubTextColor(), "margin-bottom": "0.35rem", "font-weight": "300" }}>Reporting Severity Floor</label>
-                  <SingleSelect
-                    id="select-min-severity"
-                    ariaLabel="Reporting Severity Floor"
-                    value={minSeverity()}
-                    onChange={setMinSeverity}
-                    options={[
-                      { value: "CRITICAL", label: "CRITICAL only" },
-                      { value: "HIGH", label: "HIGH and above" },
-                      { value: "MEDIUM", label: "MEDIUM and above" },
-                      { value: "LOW", label: "LOW and above (Default)" },
-                      { value: "INFO", label: "All findings (INFO)" },
-                    ]}
-                    isDarkMode={isDarkMode()}
-                    textColor={themeTextColor()}
-                    subTextColor={themeSubTextColor()}
-                  />
-                </div>
-                <div>
-                  <label for="select-export-format" style={{ display: "block", "font-size": "0.75rem", color: themeSubTextColor(), "margin-bottom": "0.35rem", "font-weight": "300" }}>CBOM Export Standard</label>
-                  <SingleSelect
-                    id="select-export-format"
-                    ariaLabel="CBOM Export Standard"
-                    value={exportFormat()}
-                    onChange={setExportFormat}
-                    options={[
-                      { value: "cyclonedx-json", label: "OWASP CycloneDX 1.7 JSON" },
-                      { value: "markdown", label: "Markdown Table Report" },
-                      { value: "sarif", label: "SARIF v2.1.0 (GitHub Security)" },
-                    ]}
-                    isDarkMode={isDarkMode()}
-                    textColor={themeTextColor()}
-                    subTextColor={themeSubTextColor()}
-                  />
-                </div>
-                <div>
-                  <label for="input-ignored-rules" style={{ display: "block", "font-size": "0.75rem", color: themeSubTextColor(), "margin-bottom": "0.25rem", "font-weight": "300" }}>Suppressed Rule IDs (comma-separated)</label>
-                  <input
-                    id="input-ignored-rules"
-                    type="text"
-                    placeholder="e.g. RSA-1024, MD5-HASH"
-                    value={ignoredRulesInput()}
-                    onInput={(e) => setIgnoredRulesInput(e.currentTarget.value)}
-                    style={{ ...themeSidebarFieldStyle() }}
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* All 16 Security Sub-Engine Toggles */}
-            <div style={{ ...themeSidebarCardStyle(), padding: "1rem" }}>
-              <h3 style={{ margin: "0 0 0.6rem 0", "font-size": "0.825rem", color: "#8b5cf6", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>All 16 Engine Switches</h3>
-              <div style={{ display: "flex", "flex-direction": "column", gap: "0.25rem" }}>
-                <ToggleSwitch label="1. Tree-sitter AST Parser Engine" checked={enableAst()} onChange={setEnableAst} textColor={themeTextColor()} />
-                <ToggleSwitch label="2. Shannon Entropy Secret Engine" checked={enableEntropy()} onChange={setEnableEntropy} textColor={themeTextColor()} />
-                <ToggleSwitch label="3. Z3 Concolic SMT Execution Engine" checked={enableConcolic()} onChange={setEnableConcolic} textColor={themeTextColor()} />
-                <ToggleSwitch label="4. Halstead Cognitive Security Engine" checked={enableCognitive()} onChange={setEnableCognitive} textColor={themeTextColor()} />
-                <ToggleSwitch label="5. McCabe Cyclomatic Complexity Engine" checked={enableCyclomatic()} onChange={setEnableCyclomatic} textColor={themeTextColor()} />
-                <ToggleSwitch label="6. Landauer Thermodynamics Heat Limit" checked={enableThermo()} onChange={setEnableThermo} textColor={themeTextColor()} />
-                <ToggleSwitch label="7. NIST PQC Classification Engine" checked={enableClassification()} onChange={setEnableClassification} textColor={themeTextColor()} />
-                <ToggleSwitch label="8. HoTT Lean 4 Formal Proof Engine" checked={enableHottProof()} onChange={setEnableHottProof} textColor={themeTextColor()} />
-                <ToggleSwitch label="9. Microarchitectural DPA Leakage Engine" checked={enableDpa()} onChange={setEnableDpa} textColor={themeTextColor()} />
-                <ToggleSwitch label="10. Wasm Linear Memory Safety Engine" checked={enableSandbox()} onChange={setEnableSandbox} textColor={themeTextColor()} />
-                <ToggleSwitch label="11. Native FFI Taint Tracker Engine" checked={enableFfiTaint()} onChange={setEnableFfiTaint} textColor={themeTextColor()} />
-                <ToggleSwitch label="12. Relativistic Light-Cone RTT Engine" checked={enableRelativistic()} onChange={setEnableRelativistic} textColor={themeTextColor()} />
-                <ToggleSwitch label="13. Cosmic Pulsar Radio Clock Engine" checked={enablePulsarClock()} onChange={setEnablePulsarClock} textColor={themeTextColor()} />
-                <ToggleSwitch label="14. BioBrick Genetic Parts Engine" checked={enableBioBrick()} onChange={setEnableBioBrick} textColor={themeTextColor()} />
-                <ToggleSwitch label="15. OpenQASM Grover QPU Engine" checked={enableQasmGrover()} onChange={setEnableQasmGrover} textColor={themeTextColor()} />
-                <ToggleSwitch label="16. OWASP CycloneDX 1.7 CBOM Engine" checked={enableCbom()} onChange={setEnableCbom} textColor={themeTextColor()} />
-              </div>
-            </div>
-
-            {/* Advanced Solver Settings */}
-            <div style={{ ...themeSidebarCardStyle(), padding: "1rem" }}>
-              <h3 style={{ margin: "0 0 0.6rem 0", "font-size": "0.825rem", color: "#d97706", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>Advanced Solver Settings</h3>
-              <div style={{ display: "flex", "flex-direction": "column", gap: "0.75rem" }}>
-                <div>
-                  <label for="input-z3-timeout" style={{ display: "block", "font-size": "0.75rem", color: themeSubTextColor(), "margin-bottom": "0.25rem", "font-weight": "300" }}>Z3 Timeout (seconds)</label>
-                  <input id="input-z3-timeout" type="number" min="1" max="300" value={z3TimeoutSec()} onInput={(e) => { const n = parseInt(e.currentTarget.value, 10); if (Number.isFinite(n)) setZ3TimeoutSec(Math.min(300, Math.max(1, n))); }} style={{ ...themeSidebarFieldStyle() }} />
-                </div>
-                <div>
-                  <label for="input-thermo-temp" style={{ display: "block", "font-size": "0.75rem", color: themeSubTextColor(), "margin-bottom": "0.25rem", "font-weight": "300" }}>Operating Temp (Kelvin)</label>
-                  <input id="input-thermo-temp" type="number" min="0.001" step="0.1" value={thermoTempKelvin()} onInput={(e) => { const n = parseFloat(e.currentTarget.value); if (Number.isFinite(n) && n > 0) setThermoTempKelvin(n); }} style={{ ...themeSidebarFieldStyle() }} />
-                </div>
-                <div>
-                  <label for="input-qpu-qubits" style={{ display: "block", "font-size": "0.75rem", color: themeSubTextColor(), "margin-bottom": "0.25rem", "font-weight": "300" }}>QPU Grover Qubits</label>
-                  <input id="input-qpu-qubits" type="number" min="1" max="12" value={qpuNumQubits()} onInput={(e) => { const n = parseInt(e.currentTarget.value, 10); if (Number.isFinite(n)) setQpuNumQubits(Math.min(12, Math.max(1, n))); }} style={{ ...themeSidebarFieldStyle() }} />
-                </div>
-                <div>
-                  <label for="input-qpu-target-bitstring" style={{ display: "block", "font-size": "0.75rem", color: themeSubTextColor(), "margin-bottom": "0.25rem", "font-weight": "300" }}>QPU Target Bitstring</label>
-                  <input id="input-qpu-target-bitstring" type="text" pattern="[01]+" value={qpuTargetBitstring()} onInput={(e) => { const bits = e.currentTarget.value.replace(/[^01]/g, ""); if (bits.length > 0) setQpuTargetBitstring(bits); }} style={{ ...themeSidebarFieldStyle() }} />
-                </div>
-              </div>
-            </div>
-
-            {/* Shift-Left Git Pre-Commit Hook Manager */}
-            <div style={{ ...themeSidebarCardStyle(), padding: "1rem" }}>
-              <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.6rem" }}>
-                <h3 style={{ margin: 0, "font-size": "0.825rem", color: "#10b981", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                  Shift-Left Git Pre-Commit Hook
-                </h3>
-                <span style={{ "font-size": "0.68rem", padding: "0.15rem 0.5rem", "border-radius": "9999px", background: "rgba(16, 185, 129, 0.15)", color: "#10b981", "font-weight": "600" }}>
-                  Sub-15ms Incremental AST
-                </span>
-              </div>
-
-              <p style={{ "font-size": "0.74rem", color: themeSubTextColor(), margin: "0 0 0.75rem 0", "line-height": "1.4" }}>
-                Intercept and block quantum-vulnerable commits before they reach remote repositories. Scans only staged changes (git diff --cached) with zero CI wait overhead.
-              </p>
-
-              <div style={{ display: "flex", "flex-direction": "column", gap: "0.65rem" }}>
-                <div>
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.25rem" }}>
-                    <span style={{ "font-size": "0.72rem", color: themeSubTextColor() }}>CLI Auto-Installer</span>
-                    <button
-                      onClick={() => {
-                        if (typeof navigator !== "undefined" && navigator.clipboard) {
-                          copyTextSafe("pqcanary hooks install");
-                          setCopiedHookInstallCmd(true);
-                          setTimeout(() => setCopiedHookInstallCmd(false), 2000);
-                        }
-                      }}
-                      style={{
-                        padding: "0.2rem 0.55rem",
-                        "border-radius": "6px",
-                        "font-size": "0.68rem",
-                        cursor: "pointer",
-                        border: "none",
-                        background: copiedHookInstallCmd() ? "#10b981" : (isDarkMode() ? "rgba(255,255,255,0.1)" : "rgba(0,0,0,0.08)"),
-                        color: copiedHookInstallCmd() ? "#ffffff" : themeTextColor()
-                      }}
-                    >
-                      {copiedHookInstallCmd() ? "Copied!" : "Copy Command"}
-                    </button>
-                  </div>
-                  <pre style={{
-                    margin: 0,
-                    padding: "0.55rem 0.75rem",
-                    "border-radius": "8px",
-                    background: isDarkMode() ? "rgba(0,0,0,0.4)" : "rgba(255,255,255,0.6)",
-                    border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
-                    color: isDarkMode() ? "#34d399" : "#059669",
-                    "font-family": "'JetBrains Mono', monospace",
-                    "font-size": "0.74rem"
-                  }}>
-                    pqcanary hooks install
-                  </pre>
-                </div>
-
-                <div>
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.25rem" }}>
-                    <span style={{ "font-size": "0.72rem", color: themeSubTextColor() }}>Direct .git/hooks/pre-commit Script</span>
-                    <button
-                      onClick={() => {
-                        const script = `#!/bin/sh\n# PQCanary Shift-Left Pre-Commit Hook\nif command -v pqcanary >/dev/null 2>&1; then\n  pqcanary hooks run\nelse\n  exit 0\nfi\n`;
-                        if (typeof navigator !== "undefined" && navigator.clipboard) {
-                          copyTextSafe(script);
-                          setCopiedPreCommitHook(true);
-                          setTimeout(() => setCopiedPreCommitHook(false), 2000);
-                        }
-                      }}
-                      style={{
-                        padding: "0.2rem 0.55rem",
-                        "border-radius": "6px",
-                        "font-size": "0.68rem",
-                        cursor: "pointer",
-                        border: "none",
-                        background: copiedPreCommitHook() ? "#10b981" : (isDarkMode() ? "rgba(255,255,255,0.1)" : "rgba(0,0,0,0.08)"),
-                        color: copiedPreCommitHook() ? "#ffffff" : themeTextColor()
-                      }}
-                    >
-                      {copiedPreCommitHook() ? "Copied Script!" : "Copy Hook Script"}
-                    </button>
-                  </div>
-                  <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>
-                    Uninstall anytime with: <code style={{ color: "#f59e0b" }}>pqcanary hooks uninstall</code>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </Show>
-
-        {/* Tab 2: Rules Catalog Content */}
-        <Show when={activeSidebarTab() === "rules"}>
-          <div
-            ref={rulesScrollRef}
-            id="sidebar-rules-scroll"
-            class="pq-scroll-fade-mask"
-            data-lenis-prevent="true"
-            onScroll={scheduleSave}
-            style={{
-              position: "relative",
-              "z-index": 1,
-              flex: 1,
-              "overflow-y": "auto",
-              display: "flex",
-              "flex-direction": "column",
-              gap: "1.25rem",
-              margin: "0 -1.75rem",
-              padding: "0.75rem 1.75rem 3.5rem 1.75rem"
-            }}
-          >
-            {/* Search & Filter Controls Card (with 100% Cloudy Glassmorphism) */}
-            <div style={{ ...themeSidebarCardStyle(), position: "relative", "z-index": 60, padding: "1rem", display: "flex", "flex-direction": "column", gap: "0.75rem" }}>
-              {/* Search Input with Search Icon and Clear X Button (inspired by artei-main /catalog) */}
-              <div style={{ position: "relative" }}>
-                <svg style={{ position: "absolute", left: "0.85rem", top: "50%", transform: "translateY(-50%)", color: themeSubTextColor(), "pointer-events": "none", "z-index": 2 }} width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <circle cx="11" cy="11" r="8"></circle>
-                  <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-                </svg>
-                <input
-                  id="input-rules-search"
-                  type="text"
-                  aria-label="Search cryptographic rules"
-                  placeholder="Search rule ID, name, CVE, description, tag..."
-                  value={rulesSearchQuery()}
-                  onInput={(e) => setRulesSearchQuery(e.currentTarget.value)}
-                  style={{
-                    ...themeSidebarFieldStyle(),
-                    "font-size": "0.825rem",
-                    "border-radius": "20px"
-                  }}
-                />
-                <Show when={rulesSearchQuery().length > 0}>
-                  <button
-                    type="button"
-                    onClick={() => setRulesSearchQuery("")}
-                    title="Clear search"
-                    aria-label="Clear search"
-                    style={{
-                      position: "absolute",
-                      right: "0.75rem",
-                      top: "50%",
-                      transform: "translateY(-50%)",
-                      background: "transparent",
-                      border: "none",
-                      color: themeSubTextColor(),
-                      cursor: "pointer",
-                      display: "flex",
-                      "align-items": "center",
-                      "justify-content": "center",
-                      padding: "2px",
-                      "border-radius": "50%",
-                      transition: "transform 150ms ease, color 150ms ease"
-                    }}
-                    onMouseEnter={(e) => {
-                      e.currentTarget.style.transform = "translateY(-50%) scale(1.15)";
-                      e.currentTarget.style.color = "#F59E0B";
-                    }}
-                    onMouseLeave={(e) => {
-                      e.currentTarget.style.transform = "translateY(-50%) scale(1)";
-                      e.currentTarget.style.color = themeSubTextColor();
-                    }}
-                  >
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                      <line x1="18" y1="6" x2="6" y2="18"></line>
-                      <line x1="6" y1="6" x2="18" y2="18"></line>
-                    </svg>
-                  </button>
-                </Show>
-              </div>
-
-              {/* Filter Dropdowns — 3 Multi-Select Dropdowns */}
-              <div style={{ display: "flex", gap: "0.5rem", "flex-wrap": "wrap" }}>
-                <MultiSelect
-                  id="select-rules-category"
-                  ariaLabel="Filter rules by category"
-                  selected={selectedRuleCategory()}
-                  onChange={setSelectedRuleCategory}
-                  options={ruleCategories()}
-                  allLabel="All Categories"
-                  isDarkMode={isDarkMode()}
-                  textColor={themeTextColor()}
-                  subTextColor={themeSubTextColor()}
-                  flex="1"
-                  minWidth="140px"
-                />
-
-                <MultiSelect
-                  id="select-rules-severity"
-                  ariaLabel="Filter rules by severity"
-                  selected={selectedRuleSeverity()}
-                  onChange={setSelectedRuleSeverity}
-                  options={["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]}
-                  allLabel="All Severities"
-                  isDarkMode={isDarkMode()}
-                  textColor={themeTextColor()}
-                  subTextColor={themeSubTextColor()}
-                  flex="1"
-                  minWidth="120px"
-                />
-
-                <MultiSelect
-                  id="select-rules-quantum-risk"
-                  ariaLabel="Filter rules by quantum risk"
-                  selected={selectedRuleQuantumRisk()}
-                  onChange={setSelectedRuleQuantumRisk}
-                  options={["VULNERABLE", "HYBRID", "PARTIAL", "SAFE"]}
-                  allLabel="All Quantum Risk"
-                  isDarkMode={isDarkMode()}
-                  textColor={themeTextColor()}
-                  subTextColor={themeSubTextColor()}
-                  flex="1"
-                  minWidth="130px"
-                />
-              </div>
-
-              {/* Counts & Reset */}
-              <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "font-size": "0.725rem", color: themeSubTextColor() }}>
-                <span>Showing {filteredRules().length} of {rulesList().length} rules</span>
-                <button
-                  id="btn-reset-rules-filter"
-                  type="button"
-                  onClick={() => {
-                    setRulesSearchQuery("");
-                    setSelectedRuleCategory([]);
-                    setSelectedRuleSeverity([]);
-                    setSelectedRuleQuantumRisk([]);
-                  }}
-                  style={{
-                    background: "none",
-                    border: "none",
-                    color: "#f59e0b",
-                    cursor: (rulesSearchQuery().length > 0 || selectedRuleCategory().length > 0 || selectedRuleSeverity().length > 0 || selectedRuleQuantumRisk().length > 0) ? "pointer" : "default",
-                    "font-size": "0.725rem",
-                    padding: 0,
-                    display: "inline-block",
-                    opacity: (rulesSearchQuery().length > 0 || selectedRuleCategory().length > 0 || selectedRuleSeverity().length > 0 || selectedRuleQuantumRisk().length > 0) ? 1 : 0,
-                    visibility: (rulesSearchQuery().length > 0 || selectedRuleCategory().length > 0 || selectedRuleSeverity().length > 0 || selectedRuleQuantumRisk().length > 0) ? "visible" : "hidden",
-                    "pointer-events": (rulesSearchQuery().length > 0 || selectedRuleCategory().length > 0 || selectedRuleSeverity().length > 0 || selectedRuleQuantumRisk().length > 0) ? "auto" : "none",
-                    transition: "opacity 0.28s cubic-bezier(0.16, 1, 0.3, 1), visibility 0.28s"
-                  }}
-                >
-                  Reset filters
-                </button>
-              </div>
-            </div>
-            <Show when={isLoadingRules()}>
-              <div style={{ "text-align": "center", padding: "3rem 1rem", color: themeSubTextColor() }}>
-                <span style={{ "font-size": "0.85rem" }}>Loading rule catalog from backend...</span>
-              </div>
-            </Show>
-
-            <Show when={!isLoadingRules() && filteredRules().length === 0}>
-              <div style={{ "text-align": "center", padding: "3rem 1rem", color: themeSubTextColor() }}>
-                <span style={{ "font-size": "0.85rem" }}>No rules match your search criteria.</span>
-              </div>
-            </Show>
-
-            <For each={filteredRules()}>
-              {(rule) => {
-                const isExpanded = () => expandedRuleId() === rule.id;
-                const sevColor = () => {
-                  switch (rule.severity.toUpperCase()) {
-                    case "CRITICAL": return "#ef4444";
-                    case "HIGH": return "#f97316";
-                    case "MEDIUM": return "#f59e0b";
-                    case "LOW": return "#10b981";
-                    default: return "#6b7280";
-                  }
-                };
-                const qrColor = () => {
-                  switch (rule.quantum_risk.toUpperCase()) {
-                    case "VULNERABLE": return "#ef4444";
-                    case "PARTIAL": return "#f59e0b";
-                    case "HYBRID": return "#8b5cf6";
-                    case "SAFE": return "#10b981";
-                    default: return "#6b7280";
-                  }
-                };
-
-                return (
-                  <div
-                    id={`rule-item-${rule.id}`}
-                    style={{
-                      ...themeSidebarCardStyle(),
-                      padding: "0.85rem 1rem",
-                      cursor: "pointer",
-                      transition: "all 0.25s cubic-bezier(0.16, 1, 0.3, 1)",
-                      border: isDarkMode() ? "1px solid rgba(0, 0, 0, 0.65)" : "1px solid rgba(255, 255, 255, 0.65)"
-                    }}
-                    onClick={() => setExpandedRuleId(isExpanded() ? null : rule.id)}
-                  >
-                    {/* Top Row: Name and Badges */}
-                    <div style={{ display: "flex", "align-items": "flex-start", "justify-content": "space-between", gap: "0.5rem" }}>
-                      <div>
-                        <div style={{ "font-size": "0.85rem", "font-weight": "500", color: themeTextColor() }}>
-                          {rule.name}
-                        </div>
-                        <div style={{ "font-size": "0.72rem", color: "#f59e0b", "font-family": "monospace", "margin-top": "0.15rem" }}>
-                          {rule.id}
-                        </div>
-                      </div>
-                      <div style={{ display: "flex", gap: "0.35rem", "flex-shrink": "0" }}>
-                        <span style={{ "font-size": "0.65rem", padding: "0.15rem 0.45rem", "border-radius": "9999px", background: `${sevColor()}22`, color: sevColor(), "font-weight": "600" }}>
-                          {rule.severity}
-                        </span>
-                        <span style={{ "font-size": "0.65rem", padding: "0.15rem 0.45rem", "border-radius": "9999px", background: `${qrColor()}22`, color: qrColor(), "font-weight": "600" }}>
-                          {rule.quantum_risk}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Category Pill */}
-                    <div style={{ "margin-top": "0.35rem" }}>
-                      <span style={{ "font-size": "0.68rem", color: themeSubTextColor(), background: isDarkMode() ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.04)", padding: "0.1rem 0.4rem", "border-radius": "4px", border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.05)" }}>
-                        {rule.category}
-                      </span>
-                    </div>
-
-                    {/* Description preview */}
-                    <p style={{ margin: "0.45rem 0 0 0", "font-size": "0.76rem", color: themeSubTextColor(), "line-height": "1.35" }}>
-                      {rule.description}
-                    </p>
-
-                    {/* Smooth Sliding & Fading Accordion for Rule Details */}
-                    <div style={{
-                      display: "grid",
-                      "grid-template-rows": isExpanded() ? "1fr" : "0fr",
-                      transition: "grid-template-rows 0.3s cubic-bezier(0.16, 1, 0.3, 1)",
-                      overflow: "hidden"
-                    }}>
-                      <div style={{
-                        "min-height": 0,
-                        opacity: isExpanded() ? 1 : 0,
-                        transform: isExpanded() ? "translateY(0)" : "translateY(-6px)",
-                        transition: "opacity 0.28s cubic-bezier(0.16, 1, 0.3, 1), transform 0.3s cubic-bezier(0.16, 1, 0.3, 1)"
-                      }}>
-                        <div style={{ "margin-top": "0.75rem", "padding-top": "0.75rem", "border-top": isDarkMode() ? "1px solid rgba(255, 255, 255, 0.08)" : "1px solid rgba(255, 255, 255, 0.5)", display: "flex", "flex-direction": "column", gap: "0.6rem" }}>
-                          {/* Recommended Remediation Container with Glassmorphism */}
-                          <div style={{
-                            background: isDarkMode() ? "rgba(0, 0, 0, 0.38)" : "rgba(255, 255, 255, 0.5)",
-                            "backdrop-filter": "blur(16px)",
-                            "-webkit-backdrop-filter": "blur(16px)",
-                            padding: "0.75rem 0.9rem",
-                            "border-radius": "12px",
-                            border: isDarkMode() ? "1px solid rgba(0, 0, 0, 0.6)" : "1px solid rgba(255, 255, 255, 0.6)",
-                            "box-shadow": "inset 0 1px 2px rgba(0, 0, 0, 0.03)"
-                          }}>
-                            <div style={{ "font-size": "0.7rem", "font-weight": "600", color: "#10b981", "margin-bottom": "0.2rem" }}>Recommended Remediation:</div>
-                            <div style={{ "font-size": "0.74rem", color: themeTextColor(), "line-height": "1.35" }}>
-                              {rule.remediation}
-                            </div>
-                          </div>
-
-                          {/* Regex Detection Pattern Container with Glassmorphism */}
-                          <div style={{
-                            background: isDarkMode() ? "rgba(0, 0, 0, 0.38)" : "rgba(255, 255, 255, 0.5)",
-                            "backdrop-filter": "blur(16px)",
-                            "-webkit-backdrop-filter": "blur(16px)",
-                            padding: "0.65rem 0.85rem",
-                            "border-radius": "12px",
-                            border: isDarkMode() ? "1px solid rgba(0, 0, 0, 0.6)" : "1px solid rgba(255, 255, 255, 0.6)",
-                            "box-shadow": "inset 0 1px 2px rgba(0, 0, 0, 0.03)"
-                          }}>
-                            <div style={{ "font-size": "0.7rem", "font-weight": "600", color: "#0284c7", "margin-bottom": "0.2rem" }}>Detection Pattern (Regex):</div>
-                            <pre style={{ margin: 0, padding: 0, background: "transparent", border: "none", "font-size": "0.7rem", "font-family": "monospace", color: isDarkMode() ? "#38bdf8" : "#0284c7", "white-space": "pre-wrap", "word-break": "break-all" }}>
-                              {rule.regex_pattern}
-                            </pre>
-                          </div>
-
-                          <Show when={rule.tags && rule.tags.length > 0}>
-                            <div>
-                              <div style={{ "font-size": "0.7rem", "font-weight": "600", color: themeSubTextColor(), "margin-bottom": "0.25rem" }}>Tags:</div>
-                              <div style={{ display: "flex", gap: "0.3rem", "flex-wrap": "wrap" }}>
-                                <For each={rule.tags}>
-                                  {(tag) => (
-                                    <span style={{ "font-size": "0.65rem", padding: "0.15rem 0.45rem", "border-radius": "9999px", background: isDarkMode() ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.06)", color: themeSubTextColor(), border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.05)" }}>
-                                      #{tag}
-                                    </span>
-                                  )}
-                                </For>
-                              </div>
-                            </div>
-                          </Show>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                );
-              }}
-            </For>
-          </div>
-        </Show>
-
-        {/* Tab 3: PQMesh Distributed Fleet Observability Content */}
-        <Show when={activeSidebarTab() === "mesh"}>
-          <div
-            ref={meshScrollRef}
-            id="sidebar-mesh-scroll"
-            class="pq-scroll-fade-mask"
-            data-lenis-prevent="true"
-            onScroll={scheduleSave}
-            style={{
-              position: "relative",
-              "z-index": 1,
-              flex: 1,
-              "overflow-y": "auto",
-              display: "flex",
-              "flex-direction": "column",
-              gap: "1.25rem",
-              margin: "0 -1.75rem",
-              padding: "0.75rem 1.75rem 3.5rem 1.75rem"
-            }}
-          >
-            {/* Mesh Overview & Quick Status Card */}
-            <div style={{ ...themeSidebarCardStyle(), padding: "1.25rem" }}>
-              <div style={{ display: "flex", "justify-content": "space-between", "align-items": "flex-start", "margin-bottom": "0.85rem", gap: "0.75rem", "flex-wrap": "wrap" }}>
-                <div>
-                  <div style={{ display: "flex", "align-items": "center", gap: "0.45rem", "margin-bottom": "0.25rem" }}>
-                    <span style={{ "font-size": "0.7rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.08em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                      PQMesh Fleet Observability
-                    </span>
-                    <span style={{
-                      padding: "0.12rem 0.5rem",
-                      "border-radius": "9999px",
-                      "font-size": "0.65rem",
-                      "font-weight": "600",
-                      background: "rgba(245, 158, 11, 0.15)",
-                      color: "#f59e0b"
-                    }}>
-                      Peer Bus
-                    </span>
-                  </div>
-                  <h3 style={{ margin: 0, "font-size": "0.95rem", color: themeTextColor(), "font-weight": "500" }}>
-                    Distributed Mesh Topology
-                  </h3>
-                  <p style={{ margin: "0.35rem 0 0 0", "font-size": "0.74rem", color: themeSubTextColor(), "line-height": "1.4" }}>
-                    Real-time peer synchronization across Kubernetes DaemonSets, IDEs, Browser extensions, and autonomous agents.
-                  </p>
-                </div>
-
-                <button
-                  id="btn-refresh-mesh"
-                  onClick={loadFleetMesh}
-                  disabled={isMeshLoading()}
-                  class="pq-export-btn"
-                  style={{
-                    ...themeCloudyGlassStyle(),
-                    padding: "0.42rem 0.85rem",
-                    "font-size": "0.72rem",
-                    "border-radius": "9999px",
-                    color: "#f59e0b",
-                    cursor: isMeshLoading() ? "not-allowed" : "pointer",
-                    display: "flex",
-                    "align-items": "center",
-                    gap: "0.4rem",
-                    "font-weight": "500"
-                  }}
-                >
-                  <svg class={isMeshLoading() ? "pq-spinner" : ""} width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <polyline points="23 4 23 10 17 10" />
-                    <polyline points="1 20 1 14 7 14" />
-                    <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
-                  </svg>
-                  {isMeshLoading() ? "Syncing..." : "Sync Mesh"}
-                </button>
-              </div>
-
-              {/* Status Metric Pills */}
-              <div style={{ display: "grid", "grid-template-columns": "repeat(3, 1fr)", gap: "0.65rem", "margin-top": "1rem" }}>
-                <div style={{
-                  background: isDarkMode() ? "rgba(0, 0, 0, 0.3)" : "rgba(255, 255, 255, 0.45)",
-                  border: isDarkMode() ? "1px solid rgba(0, 0, 0, 0.6)" : "1px solid rgba(255, 255, 255, 0.6)",
-                  "border-radius": "12px",
-                  padding: "0.65rem 0.75rem",
-                  "text-align": "center"
-                }}>
-                  <div style={{ "font-size": "1.1rem", "font-weight": "600", color: "#10b981", "font-family": "'Syne', sans-serif" }}>
-                    {fleetMeshSummary()?.total_nodes_online ?? 0}
-                  </div>
-                  <div style={{ "font-size": "0.68rem", color: themeSubTextColor(), "margin-top": "0.15rem" }}>Nodes Online</div>
-                </div>
-
-                <div style={{
-                  background: isDarkMode() ? "rgba(0, 0, 0, 0.3)" : "rgba(255, 255, 255, 0.45)",
-                  border: isDarkMode() ? "1px solid rgba(0, 0, 0, 0.6)" : "1px solid rgba(255, 255, 255, 0.6)",
-                  "border-radius": "12px",
-                  padding: "0.65rem 0.75rem",
-                  "text-align": "center"
-                }}>
-                  <div style={{ "font-size": "1.1rem", "font-weight": "600", color: "#38bdf8", "font-family": "'Syne', sans-serif" }}>
-                    {fleetMeshSummary() ? `${fleetMeshSummary()!.fleet_health_score}%` : "—"}
-                  </div>
-                  <div style={{ "font-size": "0.68rem", color: themeSubTextColor(), "margin-top": "0.15rem" }}>Fleet Health</div>
-                </div>
-
-                <div style={{
-                  background: isDarkMode() ? "rgba(0, 0, 0, 0.3)" : "rgba(255, 255, 255, 0.45)",
-                  border: isDarkMode() ? "1px solid rgba(0, 0, 0, 0.6)" : "1px solid rgba(255, 255, 255, 0.6)",
-                  "border-radius": "12px",
-                  padding: "0.65rem 0.75rem",
-                  "text-align": "center"
-                }}>
-                  <div style={{
-                    "font-size": "1.1rem",
-                    "font-weight": "600",
-                    color: (fleetMeshSummary()?.critical_findings_count ?? 0) > 0 ? "#ef4444" : "#10b981",
-                    "font-family": "'Syne', sans-serif"
-                  }}>
-                    {fleetMeshSummary()?.total_fleet_findings ?? 0}
-                  </div>
-                  <div style={{ "font-size": "0.68rem", color: themeSubTextColor(), "margin-top": "0.15rem" }}>Fleet Findings</div>
-                </div>
-              </div>
-            </div>
-
-            {/* Connected Operational Mediums Card */}
-            <div style={{ ...themeSidebarCardStyle(), padding: "1.25rem" }}>
-              <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.85rem" }}>
-                <h4 style={{ margin: 0, "font-size": "0.825rem", color: themeTextColor(), "font-weight": "500", "font-family": "'Space Grotesk', sans-serif", "text-transform": "uppercase", "letter-spacing": "0.05em" }}>
-                  Active Mediums ({fleetMeshSummary()?.active_nodes?.length ?? 0})
-                </h4>
-                <span style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>P2P Mesh</span>
-              </div>
-
-              <Show when={!fleetMeshSummary() && isMeshLoading()}>
-                <div style={{ padding: "1.5rem", "text-align": "center", color: themeSubTextColor(), "font-size": "0.78rem" }}>
-                  <div class="pq-spinner" style={{ width: "20px", height: "20px", "border-width": "2px", margin: "0 auto 0.5rem auto", "border-color": "#38bdf8", "border-top-color": "transparent" }} />
-                  Connecting to PQMesh peer bus...
-                </div>
-              </Show>
-
-              <Show when={fleetMeshSummary()}>
-                <div style={{ display: "flex", "flex-direction": "column", gap: "0.75rem" }}>
-                  <For each={fleetMeshSummary()!.active_nodes}>
-                    {(node) => (
-                      <div style={{
-                        background: isDarkMode() ? "rgba(0, 0, 0, 0.28)" : "rgba(255, 255, 255, 0.5)",
-                        border: isDarkMode() ? "1px solid rgba(0, 0, 0, 0.65)" : "1px solid rgba(255, 255, 255, 0.65)",
-                        "border-radius": "14px",
-                        padding: "0.85rem 1rem",
-                        display: "flex",
-                        "flex-direction": "column",
-                        gap: "0.45rem"
-                      }}>
-                        <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center" }}>
-                          <div style={{ display: "flex", "align-items": "center", gap: "0.45rem" }}>
-                            <span style={{
-                              width: "7px",
-                              height: "7px",
-                              "border-radius": "50%",
-                              background: node.status === "Online" ? "#10b981" : "#f59e0b",
-                              "box-shadow": node.status === "Online" ? "0 0 6px rgba(16, 185, 129, 0.7)" : "none",
-                              display: "inline-block"
-                            }} />
-                            <strong style={{ "font-size": "0.825rem", color: themeTextColor() }}>{node.medium}</strong>
-                          </div>
-                          <span style={{
-                            padding: "0.1rem 0.45rem",
-                            "border-radius": "4px",
-                            "font-size": "0.66rem",
-                            "font-family": "monospace",
-                            background: isDarkMode() ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.05)",
-                            color: themeSubTextColor()
-                          }}>
-                            v{node.version}
-                          </span>
-                        </div>
-
-                        <div style={{ "font-size": "0.76rem", color: isDarkMode() ? "#f3f4f6" : "#374151", "font-weight": "400" }}>
-                          {node.label}
-                        </div>
-
-                        <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>
-                          Context: <code style={{ color: "#f59e0b" }}>{node.active_context}</code>
-                        </div>
-
-                        <div style={{
-                          display: "flex",
-                          "justify-content": "space-between",
-                          "align-items": "center",
-                          "padding-top": "0.4rem",
-                          "margin-top": "0.15rem",
-                          "border-top": isDarkMode() ? "1px solid rgba(255,255,255,0.05)" : "1px solid rgba(0,0,0,0.05)",
-                          "font-size": "0.7rem",
-                          color: themeSubTextColor()
-                        }}>
-                          <span>Scans: <strong style={{ color: themeTextColor() }}>{node.scans_count}</strong></span>
-                          <span>Findings: <strong style={{ color: node.findings_count > 0 ? "#ef4444" : "#10b981" }}>{node.findings_count}</strong></span>
-                          <span>Patches: <strong style={{ color: "#34d399" }}>{node.patches_applied}</strong></span>
-                        </div>
-                      </div>
-                    )}
-                  </For>
-                </div>
-              </Show>
-            </div>
-
-            {/* Real-time Telemetry Event Log Card */}
-            <Show when={fleetMeshSummary()}>
-              <div style={{ ...themeSidebarCardStyle(), padding: "1.25rem" }}>
-                <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.85rem" }}>
-                  <h4 style={{ margin: 0, "font-size": "0.825rem", color: "#f59e0b", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                    Cross-Medium Telemetry ({fleetMeshSummary()!.recent_events.length})
-                  </h4>
-                  <span style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Live Peer Bus</span>
-                </div>
-
-                <div style={{ display: "flex", "flex-direction": "column", gap: "0.55rem", "max-height": "260px", "overflow-y": "auto" }}>
-                  <For each={fleetMeshSummary()!.recent_events}>
-                    {(evt) => (
-                      <div style={{
-                        padding: "0.6rem 0.8rem",
-                        "border-radius": "10px",
-                        background: isDarkMode() ? "rgba(0,0,0,0.28)" : "rgba(255,255,255,0.45)",
-                        border: isDarkMode() ? "1px solid rgba(255,255,255,0.05)" : "1px solid rgba(0,0,0,0.05)"
-                      }}>
-                        <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.25rem" }}>
-                          <span style={{
-                            "font-size": "0.64rem",
-                            padding: "0.1rem 0.4rem",
-                            "border-radius": "9999px",
-                            "font-weight": "600",
-                            background: evt.severity === "CRITICAL" ? "rgba(239, 68, 68, 0.15)" : evt.severity === "HIGH" ? "rgba(245, 158, 11, 0.15)" : evt.severity === "MEDIUM" ? "rgba(56, 189, 248, 0.15)" : "rgba(16, 185, 129, 0.15)",
-                            color: evt.severity === "CRITICAL" ? (isDarkMode() ? "#f87171" : "#b91c1c") : evt.severity === "HIGH" ? (isDarkMode() ? "#fbbf24" : "#b45309") : evt.severity === "MEDIUM" ? (isDarkMode() ? "#38bdf8" : "#0284c7") : (isDarkMode() ? "#34d399" : "#047857")
-                          }}>
-                            {evt.severity}
-                          </span>
-                          <span style={{ "font-size": "0.66rem", color: themeSubTextColor(), "font-family": "monospace" }}>
-                            {evt.source_medium}
-                          </span>
-                        </div>
-                        <div style={{ "font-size": "0.76rem", "font-weight": "500", color: themeTextColor() }}>
-                          {evt.title}
-                        </div>
-                        <div style={{ "font-size": "0.7rem", color: themeSubTextColor(), "margin-top": "0.15rem", "line-height": "1.3" }}>
-                          {evt.details}
-                        </div>
-                      </div>
-                    )}
-                  </For>
-                </div>
-              </div>
-            </Show>
-
-            {/* Broadcast Directive to Fleet Card */}
-            <div style={{ ...themeSidebarCardStyle(), position: "relative", "z-index": 60, padding: "1.25rem" }}>
-              <h4 style={{ margin: "0 0 0.35rem 0", "font-size": "0.825rem", color: "#f59e0b", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                Broadcast Directive to Active Fleet
-              </h4>
-              <p style={{ margin: "0 0 0.85rem 0", "font-size": "0.73rem", color: themeSubTextColor(), "line-height": "1.35" }}>
-                Publish cryptographic mandates, trigger automated AST remediation across IDEs, or initiate policy re-evaluations across Kubernetes nodes.
-              </p>
-
-              <div style={{ display: "flex", "flex-direction": "column", gap: "0.75rem" }}>
-                <div>
-                  <label for="select-broadcast-severity" style={{ display: "block", "font-size": "0.75rem", color: themeSubTextColor(), "margin-bottom": "0.35rem", "font-weight": "300" }}>
-                    Directive Severity
-                  </label>
-                  <SingleSelect
-                    id="select-broadcast-severity"
-                    ariaLabel="Directive Severity"
-                    value={broadcastSeverity()}
-                    onChange={(val) => setBroadcastSeverity(val as any)}
-                    options={[
-                      { value: "INFO", label: "INFO: Operational Sync Notification" },
-                      { value: "MEDIUM", label: "MEDIUM: Cryptographic Migration Advisory" },
-                      { value: "HIGH", label: "HIGH: Immediate Algorithm Deprecation Warning" },
-                      { value: "CRITICAL", label: "CRITICAL: Emergency Fleet Key Rotation Mandate" }
-                    ]}
-                    isDarkMode={isDarkMode()}
-                    textColor={themeTextColor()}
-                    subTextColor={themeSubTextColor()}
-                  />
-                </div>
-
-                <div>
-                  <label for="input-broadcast-message" style={{ display: "block", "font-size": "0.75rem", color: themeSubTextColor(), "margin-bottom": "0.35rem", "font-weight": "300" }}>
-                    Broadcast Payload / Mitigation Directive
-                  </label>
-                  <input
-                    id="input-broadcast-message"
-                    type="text"
-                    placeholder="e.g. Mandate ML-KEM-768 for all TLS v1.3 handshakes"
-                    value={broadcastMessageInput()}
-                    onInput={(e) => setBroadcastMessageInput(e.currentTarget.value)}
-                    onKeyDown={(e) => { if (e.key === "Enter") handleBroadcastSubmit(); }}
-                    style={{ ...themeSidebarFieldStyle() }}
-                  />
-                </div>
-
-                <Show when={broadcastFeedback()}>
-                  <div style={{
-                    padding: "0.45rem 0.75rem",
-                    "border-radius": "10px",
-                    "font-size": "0.72rem",
-                    background: broadcastFeedback()!.toLowerCase().includes("error") ? "rgba(239, 68, 68, 0.15)" : "rgba(16, 185, 129, 0.15)",
-                    color: broadcastFeedback()!.toLowerCase().includes("error") ? "#ef4444" : "#10b981",
-                    border: broadcastFeedback()!.toLowerCase().includes("error") ? "1px solid rgba(239, 68, 68, 0.2)" : "1px solid rgba(16, 185, 129, 0.2)"
-                  }}>
-                    {broadcastFeedback()}
-                  </div>
-                </Show>
-
-                <button
-                  id="btn-broadcast-fleet"
-                  onClick={handleBroadcastSubmit}
-                  disabled={!broadcastMessageInput().trim()}
-                  class="pq-export-btn"
-                  style={{
-                    width: "100%",
-                    padding: "0.6rem 1.25rem",
-                    "border-radius": "20px",
-                    border: "none",
-                    background: broadcastMessageInput().trim() ? "linear-gradient(135deg, #F59E0B 0%, #D97706 100%)" : (isDarkMode() ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.06)"),
-                    color: broadcastMessageInput().trim() ? "#ffffff" : themeSubTextColor(),
-                    cursor: broadcastMessageInput().trim() ? "pointer" : "not-allowed",
-                    "font-weight": "600",
-                    "font-size": "0.78rem",
-                    transition: "all 0.2s cubic-bezier(0.16, 1, 0.3, 1)",
-                    "box-shadow": broadcastMessageInput().trim() ? "0 4px 14px rgba(245, 158, 11, 0.3)" : "none"
-                  }}
-                >
-                  Publish Directive to Fleet Bus
-                </button>
-              </div>
-            </div>
-          </div>
-        </Show>
-      </div>
-    </div>
-  );
-}
+... [truncated for diff preview]

@@ -34,8 +34,6 @@ export default function App() {
           <Title>PQCanary | Enterprise Post-Quantum Cryptographic Scanner</Title>
           
           {/* Progressive Web App (PWA) Standards Compliance */}
-          <Meta name="theme-color" content="#F59E0B" />
-          <Meta name="color-scheme" content="dark light" />
           <Meta name="application-name" content="PQCanary" />
           <Meta name="description" content="Enterprise post-quantum cryptographic auditor, CBOM generator, and NIST FIPS 203/204 migration guardrail." />
           

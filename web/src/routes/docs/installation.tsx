@@ -1,9 +1,10 @@
 import { Title, Meta, Link } from "@solidjs/meta";
+import { DocCodeBlock } from "../../lib/copyUi";
 
 export default function InstallationDoc() {
   return (
-    <div style={{ "min-height": "100vh", width: "100%", background: "#0C0A09" }}>
-    <main style={{ "max-width": "860px", margin: "0 auto", padding: "4rem 1.5rem", "font-family": "system-ui, -apple-system, sans-serif", color: "#F5F5F4", "line-height": "1.7" }}>
+    <div style={{ "min-height": "100dvh", width: "100%", "overflow-x": "hidden", background: "#0C0A09" }}>
+    <main style={{ "max-width": "860px", margin: "0 auto", padding: "max(2.5rem, calc(env(safe-area-inset-top, 0px) + 1.5rem)) max(1.25rem, env(safe-area-inset-right, 0px)) max(3rem, calc(env(safe-area-inset-bottom, 0px) + 2rem)) max(1.25rem, env(safe-area-inset-left, 0px))", "font-family": "system-ui, -apple-system, sans-serif", color: "#F5F5F4", "line-height": "1.7" }}>
       <Title>Installation &amp; Standalone Binaries | PQCanary Documentation</Title>
       <Meta name="description" content="Install PQCanary across Linux (glibc & Void/Alpine musl), macOS, Windows, Cargo, and Docker. Zero external dependencies required." />
       <Meta property="og:title" content="Installation &amp; Standalone Binaries | PQCanary Documentation" />
@@ -20,10 +21,10 @@ export default function InstallationDoc() {
       </nav>
 
       <header style={{ "margin-bottom": "2.5rem" }}>
-        <h1 style={{ "font-size": "2.5rem", "font-weight": "800", color: "#FFFFFF", "margin-bottom": "0.5rem" }}>
+        <h1 style={{ "font-size": "clamp(1.75rem, 6vw, 2.5rem)", "line-height": "1.2", "font-weight": "800", color: "#FFFFFF", "margin-bottom": "0.5rem" }}>
           Installation &amp; Pre-Compiled Binaries
         </h1>
-        <p style={{ "font-size": "1.1rem", color: "#A8A29E" }}>
+        <p style={{ "font-size": "clamp(0.98rem, 3.2vw, 1.1rem)", color: "#A8A29E" }}>
           Get PQCanary running in seconds with universal binary installers, distribution packages, container images, or source compilation.
         </p>
       </header>
@@ -49,20 +50,21 @@ export default function InstallationDoc() {
         <p style={{ color: "#D6D3D1", "margin-bottom": "1rem" }}>
           The official shell installer automatically detects your operating system (<code>uname -s</code>), CPU architecture (<code>uname -m</code>), and C standard library (<code>glibc</code> vs <code>musl</code>), verifies the release SHA-256 checksum, installs both <code>pqcanary</code> and <code>pqcanary-mcp</code>, and confirms execution:
         </p>
-        <pre style={{ background: "#141210", padding: "1.25rem", "border-radius": "10px", border: "1px solid rgba(255,255,255,0.1)", overflow: "auto", "font-family": "'JetBrains Mono', monospace", color: "#FDE68A", "font-size": "0.9rem" }}>
-curl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/install-bin.sh | sh
-        </pre>
+        <DocCodeBlock
+          code="curl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/install-bin.sh | sh"
+          color="#FDE68A"
+          label="Copy shell installer command"
+        />
         <h3 style={{ "font-size": "1.1rem", color: "#E7E5E4", "margin-top": "1rem", "margin-bottom": "0.5rem" }}>Custom Installer Flags (Environment Variables)</h3>
         <p style={{ color: "#A8A29E", "font-size": "0.9rem", "margin-bottom": "0.5rem" }}>
           For non-interactive CI/CD runners or restricted permission environments:
         </p>
-        <pre style={{ background: "#141210", padding: "1rem", "border-radius": "8px", border: "1px solid rgba(255,255,255,0.06)", overflow: "auto", "font-family": "'JetBrains Mono', monospace", color: "#D6D3D1", "font-size": "0.85rem" }}>
-# Install to custom directory without sudo
-curl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/install-bin.sh | PQCANARY_INSTALL_DIR="$HOME/bin" PQCANARY_NO_SUDO=1 sh
-
-# Pin a specific release version
-curl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/install-bin.sh | PQCANARY_VERSION="v0.1.2" sh
-        </pre>
+        <DocCodeBlock
+          code={`# Install to custom directory without sudo\ncurl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/install-bin.sh | PQCANARY_INSTALL_DIR="$HOME/bin" PQCANARY_NO_SUDO=1 sh\n\n# Pin a specific release version\ncurl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/install-bin.sh | PQCANARY_VERSION="v0.1.2" sh`}
+          color="#D6D3D1"
+          fontSize="0.85rem"
+          label="Copy custom installer flags"
+        />
       </section>
 
       {/* 2. Homebrew */}
@@ -71,14 +73,11 @@ curl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/instal
         <p style={{ color: "#D6D3D1", "margin-bottom": "1rem" }}>
           Install via Homebrew on Apple Silicon (M1/M2/M3/M4), Intel Macs, or Linux:
         </p>
-        <pre style={{ background: "#141210", padding: "1.25rem", "border-radius": "10px", border: "1px solid rgba(255,255,255,0.1)", overflow: "auto", "font-family": "'JetBrains Mono', monospace", color: "#60A5FA", "font-size": "0.9rem" }}>
-# Install via the SHA-256-verified Homebrew formula attached to each GitHub Release
-curl -LO https://github.com/Iqumnov/PQCanary/releases/download/v0.1.2/pqcanary.rb
-brew install ./pqcanary.rb
-
-# Verify installation
-pqcanary --version
-        </pre>
+        <DocCodeBlock
+          code={`# Install via the SHA-256-verified Homebrew formula attached to each GitHub Release\ncurl -LO https://github.com/Iqumnov/PQCanary/releases/download/v0.1.2/pqcanary.rb\nbrew install ./pqcanary.rb\n\n# Verify installation\npqcanary --version`}
+          color="#60A5FA"
+          label="Copy Homebrew commands"
+        />
       </section>
 
       {/* 3. Arch Linux AUR */}
@@ -87,10 +86,11 @@ pqcanary --version
         <p style={{ color: "#D6D3D1", "margin-bottom": "1rem" }}>
           Arch Linux users can build and install via <code>makepkg</code> or an AUR helper:
         </p>
-        <pre style={{ background: "#141210", padding: "1.25rem", "border-radius": "10px", border: "1px solid rgba(255,255,255,0.1)", overflow: "auto", "font-family": "'JetBrains Mono', monospace", color: "#C084FC", "font-size": "0.9rem" }}>
-cd packaging/arch-linux
-makepkg -si
-        </pre>
+        <DocCodeBlock
+          code={`cd packaging/arch-linux\nmakepkg -si`}
+          color="#C084FC"
+          label="Copy Arch Linux makepkg commands"
+        />
       </section>
 
       {/* 4. Void Linux & Alpine Linux (Static musl) */}
@@ -99,14 +99,11 @@ makepkg -si
         <p style={{ color: "#D6D3D1", "margin-bottom": "1rem" }}>
           PQCanary officially provides 100% static musl binaries compiled against <code>x86_64-unknown-linux-musl</code> and <code>aarch64-unknown-linux-musl</code> with zero dynamic runtime dependencies:
         </p>
-        <pre style={{ background: "#141210", padding: "1.25rem", "border-radius": "10px", border: "1px solid rgba(255,255,255,0.1)", overflow: "auto", "font-family": "'JetBrains Mono', monospace", color: "#A7F3D0", "font-size": "0.9rem" }}>
-# Direct static musl binary download with SHA-256 verification
-curl -LO https://github.com/Iqumnov/PQCanary/releases/download/v0.1.2/pqcanary-v0.1.2-x86_64-unknown-linux-musl.tar.gz
-curl -LO https://github.com/Iqumnov/PQCanary/releases/download/v0.1.2/SHA256SUMS.txt
-sha256sum -c --ignore-missing SHA256SUMS.txt
-tar -xzf pqcanary-v0.1.2-x86_64-unknown-linux-musl.tar.gz
-sudo install -m 755 pqcanary /usr/local/bin/
-        </pre>
+        <DocCodeBlock
+          code={`# Direct static musl binary download with SHA-256 verification\ncurl -LO https://github.com/Iqumnov/PQCanary/releases/download/v0.1.2/pqcanary-v0.1.2-x86_64-unknown-linux-musl.tar.gz\ncurl -LO https://github.com/Iqumnov/PQCanary/releases/download/v0.1.2/SHA256SUMS.txt\nsha256sum -c --ignore-missing SHA256SUMS.txt\ntar -xzf pqcanary-v0.1.2-x86_64-unknown-linux-musl.tar.gz\nsudo install -m 755 pqcanary /usr/local/bin/`}
+          color="#A7F3D0"
+          label="Copy static musl installation commands"
+        />
       </section>
 
       {/* 5. Docker Container */}
@@ -115,10 +112,11 @@ sudo install -m 755 pqcanary /usr/local/bin/
         <p style={{ color: "#D6D3D1", "margin-bottom": "1rem" }}>
           Run zero-installation containerized scans across any local directory:
         </p>
-        <pre style={{ background: "#141210", padding: "1.25rem", "border-radius": "10px", border: "1px solid rgba(255,255,255,0.1)", overflow: "auto", "font-family": "'JetBrains Mono', monospace", color: "#38BDF8", "font-size": "0.9rem" }}>
-# Pull and scan current directory read-only in Docker
-docker run --rm -v "$(pwd):/workspace:ro" ghcr.io/iqumnov/pqcanary:0.1.2 scan /workspace
-        </pre>
+        <DocCodeBlock
+          code={`# Pull and scan current directory read-only in Docker\ndocker run --rm -v "$(pwd):/workspace:ro" ghcr.io/iqumnov/pqcanary:0.1.2 scan /workspace`}
+          color="#38BDF8"
+          label="Copy Docker command"
+        />
       </section>
 
       {/* 6. Cargo Source Compilation */}
@@ -127,10 +125,11 @@ docker run --rm -v "$(pwd):/workspace:ro" ghcr.io/iqumnov/pqcanary:0.1.2 scan /w
         <p style={{ color: "#D6D3D1", "margin-bottom": "1rem" }}>
           If you have a standard Rust toolchain (1.88.0+), install directly from source:
         </p>
-        <pre style={{ background: "#141210", padding: "1.25rem", "border-radius": "10px", border: "1px solid rgba(255,255,255,0.1)", overflow: "auto", "font-family": "'JetBrains Mono', monospace", color: "#BAE6FD", "font-size": "0.9rem" }}>
-cargo install --git https://github.com/Iqumnov/PQCanary.git pqcanary-cli
-cargo install --git https://github.com/Iqumnov/PQCanary.git pqcanary-mcp
-        </pre>
+        <DocCodeBlock
+          code={`cargo install --git https://github.com/Iqumnov/PQCanary.git pqcanary-cli\ncargo install --git https://github.com/Iqumnov/PQCanary.git pqcanary-mcp`}
+          color="#BAE6FD"
+          label="Copy Cargo install commands"
+        />
       </section>
     </main>
     </div>

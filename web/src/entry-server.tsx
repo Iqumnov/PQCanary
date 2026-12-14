@@ -6,15 +6,14 @@ export default createHandler(() => (
       <html lang="en">
         <head>
           <meta charset="utf-8" />
-          <meta name="viewport" content="width=device-width, initial-scale=1" />
+          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
           <title>PQCanary | Enterprise Post-Quantum Cryptographic Security Platform</title>
           <meta name="description" content="Enterprise post-quantum cryptographic auditor, CBOM generator, and NIST FIPS 203/204/205 migration guardrail." />
           <meta name="keywords" content="post-quantum, cryptography, PQC, NIST FIPS 203, FIPS 204, FIPS 205, ML-KEM, ML-DSA, CBOM, CycloneDX, cybersecurity" />
           <meta name="author" content="Matvei Igumnov" />
           <meta name="robots" content="index, follow" />
           <link rel="canonical" href="https://pqcanary.iqumnov.com/" />
-          <meta name="theme-color" content="#F59E0B" />
-          <meta name="color-scheme" content="dark light" />
+          <meta name="color-scheme" content="light dark" />
 
           {/* Open Graph & Social Card SEO */}
           <meta property="og:type" content="website" />

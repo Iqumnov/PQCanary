@@ -1,4 +1,6 @@
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { CopyIconButton, copyOnCodeClick, copyToClipboardSafe } from "./copyUi";
+import { detectMobileBrowser, isIosBrowser, isStandalonePwa } from "./tauri";
 
 export interface LandingPageProps {
   isDarkMode: boolean;
@@ -36,15 +38,63 @@ export function LandingPage(props: LandingPageProps) {
   const [activeCategory, setActiveCategory] = createSignal<DocCategory>("getting-started");
   const [activeSubDocId, setActiveSubDocId] = createSignal<string>("installation");
   const [copiedSnippet, setCopiedSnippet] = createSignal<string | null>(null);
+  const [isMobile, setIsMobile] = createSignal(false);
+  const [isIos, setIsIos] = createSignal(false);
+  const [isInstalledPwa, setIsInstalledPwa] = createSignal(false);
+  const [deferredPwaPrompt, setDeferredPwaPrompt] = createSignal<any>(null);
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
 
   const copyToClipboard = (text: string, id: string) => {
-    if (typeof navigator !== "undefined" && navigator.clipboard) {
-      navigator.clipboard.writeText(text).then(() => {
-        setCopiedSnippet(id);
-        setTimeout(() => {
-          setCopiedSnippet(null);
-        }, 2000);
-      }).catch(() => {});
+    void copyToClipboardSafe(text).then((ok) => {
+      if (!ok) return;
+      setCopiedSnippet(id);
+      if (copyTimer) clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => {
+        setCopiedSnippet(null);
+      }, 2000);
+    });
+  };
+
+  onMount(() => {
+    const mobile = detectMobileBrowser();
+    setIsMobile(mobile);
+    setIsIos(isIosBrowser());
+    setIsInstalledPwa(isStandalonePwa());
+    if (mobile) {
+      setActiveSubDocId("quickstart");
+    }
+
+    const handleBeforeInstallPrompt = (e: Event) => {
+      e.preventDefault();
+      setDeferredPwaPrompt(e);
+    };
+    const handleAppInstalled = () => {
+      setIsInstalledPwa(true);
+      setDeferredPwaPrompt(null);
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
+      window.addEventListener("appinstalled", handleAppInstalled);
+      onCleanup(() => {
+        window.removeEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
+        window.removeEventListener("appinstalled", handleAppInstalled);
+      });
+    }
+  });
+
+  const triggerPwaInstall = async () => {
+    const promptEvt = deferredPwaPrompt();
+    if (!promptEvt) return;
+    try {
+      await promptEvt.prompt();
+      const choice = await promptEvt.userChoice;
+      if (choice?.outcome === "accepted") {
+        setIsInstalledPwa(true);
+      }
+    } catch {
+      // User dismissed native install dialog
+    } finally {
+      setDeferredPwaPrompt(null);
     }
   };
 
@@ -1013,6 +1063,20 @@ pqcanary scan ./src/crypto.rs --fail-on high`
           transform: scale(0.96) !important;
           transition: transform 0.08s ease-out !important;
         }
+
+        .pq-clickable-code {
+          cursor: pointer;
+          transition: border-color 0.2s ease, box-shadow 0.2s ease;
+        }
+        .pq-clickable-code:hover {
+          border-color: rgba(245, 158, 11, 0.45) !important;
+        }
+
+        @media (max-width: 768px), (hover: none) and (pointer: coarse) {
+          .pq-desktop-install-pill {
+            display: none !important;
+          }
+        }
       `}</style>
 
       {/* Hero Header Section */}
@@ -1131,69 +1195,140 @@ pqcanary scan ./src/crypto.rs --fail-on high`
           </a>
         </div>
 
-        {/* Installation Commands Box (Positioned Directly Below the Launch Buttons) */}
-        <div
-          style={{
-            display: "flex",
-            "align-items": "center",
-            "justify-content": "center",
-            gap: "0.75rem",
-            "flex-wrap": "wrap",
-            "margin-top": "0.35rem"
-          }}
-        >
+        {/* Installation / Mobile PWA Row (Desktop CLI installer on desktop; Offline PWA action/badge on iOS & Android) */}
+        <Show when={!isMobile()}>
           <div
+            class="pq-desktop-install-pill"
             style={{
-              ...props.themeCloudyGlassStyle(),
-              display: "inline-flex",
+              display: "flex",
               "align-items": "center",
-              gap: "0.65rem",
-              padding: "0.48rem 0.95rem 0.48rem 1.15rem",
-              "border-radius": "9999px",
-              "font-family": "'JetBrains Mono', monospace",
-              "font-size": "0.78rem",
-              color: props.isDarkMode ? "#34d399" : "#047857"
+              "justify-content": "center",
+              width: "100%",
+              "max-width": "100%",
+              "margin-top": "0.35rem"
             }}
           >
-            <span>$ curl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/install-bin.sh | sh</span>
-            <button
-              type="button"
-              class="pq-landing-action-btn"
-              onClick={() => copyToClipboard("curl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/install-bin.sh | sh", "hero-cli")}
-              title="Copy install command"
-              aria-label="Copy install command"
+            <div
+              class="pq-clickable-code"
+              onClick={(e) =>
+                copyOnCodeClick(
+                  e,
+                  "curl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/install-bin.sh | sh",
+                  (v) => setCopiedSnippet(v ? "hero-cli" : null)
+                )
+              }
+              title="Click to copy install command"
               style={{
-                background: "transparent",
-                border: "none",
-                cursor: "pointer",
-                padding: "3px 6px",
-                color: props.themeSubTextColor(),
-                display: "flex",
+                ...props.themeCloudyGlassStyle(),
+                display: "inline-flex",
                 "align-items": "center",
-                "border-radius": "6px",
-                outline: "none"
+                gap: "0.65rem",
+                padding: "0.42rem 0.65rem 0.42rem 1.1rem",
+                "border-radius": "9999px",
+                "font-family": "'JetBrains Mono', monospace",
+                "font-size": "0.78rem",
+                color: props.isDarkMode ? "#34d399" : "#047857",
+                "max-width": "100%",
+                overflow: "hidden",
+                cursor: "pointer"
               }}
             >
-              <Show
-                when={copiedSnippet() === "hero-cli"}
-                fallback={
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-                  </svg>
-                }
+              <span
+                style={{
+                  "overflow-x": "auto",
+                  "white-space": "nowrap",
+                  "min-width": 0
+                }}
               >
-                <span style={{ "font-size": "0.7rem", color: "#10b981", "font-weight": "600" }}>Copied!</span>
-              </Show>
-            </button>
+                $ curl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/install-bin.sh | sh
+              </span>
+              <CopyIconButton
+                text={() => "curl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/install-bin.sh | sh"}
+                copied={copiedSnippet() === "hero-cli"}
+                onCopy={() => copyToClipboard("curl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/install-bin.sh | sh", "hero-cli")}
+                label="Copy install command"
+                isDarkMode={props.isDarkMode}
+                style={{ "border-radius": "9999px" }}
+              />
+            </div>
           </div>
-        </div>
+        </Show>
+
+        <Show when={isMobile() && !isInstalledPwa()}>
+          <div
+            style={{
+              display: "flex",
+              "align-items": "center",
+              "justify-content": "center",
+              width: "100%",
+              "max-width": "100%",
+              "margin-top": "0.25rem"
+            }}
+          >
+            <Show
+              when={deferredPwaPrompt()}
+              fallback={
+                <Show when={isIos()}>
+                  <div
+                    style={{
+                      ...props.themeCloudyGlassStyle(),
+                      display: "inline-flex",
+                      "align-items": "center",
+                      gap: "0.45rem",
+                      padding: "0.38rem 0.9rem",
+                      "border-radius": "9999px",
+                      "font-size": "0.74rem",
+                      color: props.themeSubTextColor(),
+                      "max-width": "100%"
+                    }}
+                  >
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#F59E0B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style={{ "flex-shrink": "0" }}>
+                      <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" />
+                      <polyline points="16 6 12 2 8 6" />
+                      <line x1="12" y1="2" x2="12" y2="15" />
+                    </svg>
+                    <span style={{ "white-space": "nowrap", overflow: "hidden", "text-overflow": "ellipsis" }}>
+                      Offline PWA: Share &rarr; Add to Home Screen
+                    </span>
+                  </div>
+                </Show>
+              }
+            >
+              <button
+                type="button"
+                class="pq-landing-action-btn"
+                onClick={triggerPwaInstall}
+                style={{
+                  ...props.themeCloudyGlassStyle(),
+                  display: "inline-flex",
+                  "align-items": "center",
+                  gap: "0.5rem",
+                  height: "38px",
+                  padding: "0 1.15rem",
+                  "border-radius": "9999px",
+                  color: "#F59E0B",
+                  "font-size": "0.8rem",
+                  "font-weight": "500",
+                  cursor: "pointer",
+                  outline: "none"
+                }}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+                <span>Install Offline Web App</span>
+              </button>
+            </Show>
+          </div>
+        </Show>
 
         {/* Feature Highlights Grid — Zero Emojis */}
         <div
           style={{
             display: "grid",
-            "grid-template-columns": "repeat(auto-fit, minmax(220px, 1fr))",
+            "grid-template-columns": "repeat(auto-fit, minmax(min(100%, 220px), 1fr))",
             gap: "0.85rem",
             width: "100%",
             "max-width": "1020px",
@@ -1285,13 +1420,15 @@ pqcanary scan ./src/crypto.rs --fail-on high`
         <div
           style={{
             display: "grid",
-            "grid-template-columns": "repeat(auto-fit, minmax(290px, 1fr))",
+            "grid-template-columns": "repeat(auto-fit, minmax(min(100%, 290px), 1fr))",
             gap: "1.25rem",
-            "align-items": "start"
+            "align-items": "start",
+            width: "100%",
+            "max-width": "100%"
           }}
         >
           {/* Sub-document Navigator Column */}
-          <div style={{ display: "flex", "flex-direction": "column", gap: "0.65rem" }}>
+          <div style={{ display: "flex", "flex-direction": "column", gap: "0.65rem", "min-width": 0 }}>
             <For each={currentDocs()}>
               {(sub) => {
                 const isSelected = () => activeSubDocId() === sub.id;
@@ -1331,7 +1468,7 @@ pqcanary scan ./src/crypto.rs --fail-on high`
           </div>
 
           {/* Active Documentation Document Display */}
-          <div style={{ ...props.themeCloudyGlassStyle(), padding: "1.75rem 2rem" }}>
+          <div style={{ ...props.themeCloudyGlassStyle(), padding: "clamp(1.15rem, 4vw, 1.75rem) clamp(1rem, 4vw, 2rem)", "min-width": 0, "max-width": "100%", overflow: "hidden" }}>
             <Show when={currentSubDoc()}>
               {(doc) => (
                 <div style={{ display: "flex", "flex-direction": "column", gap: "1.5rem" }}>
@@ -1374,19 +1511,25 @@ pqcanary scan ./src/crypto.rs --fail-on high`
 
                         {/* Code Snippet */}
                         <Show when={sec.codeSnippet}>
-                          <div style={{ position: "relative", "margin-top": "0.35rem" }}>
-                            <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", padding: "0.4rem 0.85rem", "border-radius": "10px 10px 0 0", background: props.isDarkMode ? "rgba(0,0,0,0.6)" : "rgba(0,0,0,0.06)", "font-size": "0.7rem", color: props.themeSubTextColor(), "font-family": "monospace" }}>
+                          <div style={{ position: "relative", "margin-top": "0.35rem", "min-width": 0, "max-width": "100%" }}>
+                            <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", padding: "0.35rem 0.65rem 0.35rem 0.85rem", "border-radius": "10px 10px 0 0", background: props.isDarkMode ? "rgba(0,0,0,0.6)" : "rgba(0,0,0,0.06)", "font-size": "0.7rem", color: props.themeSubTextColor(), "font-family": "monospace" }}>
                               <span>{sec.codeSnippet!.lang}</span>
-                              <button
-                                type="button"
-                                class="pq-landing-action-btn"
-                                onClick={() => copyToClipboard(sec.codeSnippet!.code, `code-${sec.heading}`)}
-                                style={{ background: "transparent", border: "none", color: "#F59E0B", cursor: "pointer", "font-size": "0.7rem", "font-family": "'Space Grotesk', sans-serif" }}
-                              >
-                                {copiedSnippet() === `code-${sec.heading}` ? "Copied!" : "Copy"}
-                              </button>
+                              <CopyIconButton
+                                text={() => sec.codeSnippet!.code}
+                                copied={copiedSnippet() === `code-${sec.heading}`}
+                                onCopy={() => copyToClipboard(sec.codeSnippet!.code, `code-${sec.heading}`)}
+                                label={`Copy ${sec.heading} snippet`}
+                                isDarkMode={props.isDarkMode}
+                              />
                             </div>
                             <pre
+                              class="pq-clickable-code"
+                              onClick={(e) =>
+                                copyOnCodeClick(e, sec.codeSnippet!.code, (v) =>
+                                  setCopiedSnippet(v ? `code-${sec.heading}` : null)
+                                )
+                              }
+                              title="Click to copy command"
                               style={{
                                 margin: 0,
                                 padding: "0.85rem 1rem",
@@ -1399,7 +1542,8 @@ pqcanary scan ./src/crypto.rs --fail-on high`
                                 color: props.isDarkMode ? "#34d399" : "#047857",
                                 "line-height": "1.55",
                                 "overflow-x": "auto",
-                                "white-space": "pre"
+                                "white-space": "pre",
+                                "max-width": "100%"
                               }}
                             >
                               <code>{sec.codeSnippet!.code}</code>

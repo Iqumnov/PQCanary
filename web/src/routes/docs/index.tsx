@@ -2,8 +2,8 @@ import { Title, Meta, Link } from "@solidjs/meta";
 
 export default function DocsIndex() {
   return (
-    <div style={{ "min-height": "100vh", width: "100%", background: "#0C0A09" }}>
-    <main style={{ "max-width": "900px", margin: "0 auto", padding: "4rem 1.5rem", "font-family": "system-ui, -apple-system, sans-serif", color: "#F5F5F4", "line-height": "1.7" }}>
+    <div style={{ "min-height": "100dvh", width: "100%", "overflow-x": "hidden", background: "#0C0A09" }}>
+    <main style={{ "max-width": "900px", margin: "0 auto", padding: "max(2.5rem, calc(env(safe-area-inset-top, 0px) + 1.5rem)) max(1.25rem, env(safe-area-inset-right, 0px)) max(3rem, calc(env(safe-area-inset-bottom, 0px) + 2rem)) max(1.25rem, env(safe-area-inset-left, 0px))", "font-family": "system-ui, -apple-system, sans-serif", color: "#F5F5F4", "line-height": "1.7" }}>
       <Title>PQCanary Documentation & Architectural Manual | Post-Quantum Security</Title>
       <Meta name="description" content="Official documentation for PQCanary: NIST FIPS 203/204 cryptographic scanning, universal binary installation, CBOM generation, and concolic SMT verification." />
       <Meta property="og:title" content="PQCanary Documentation & Architectural Manual" />
@@ -20,15 +20,15 @@ export default function DocsIndex() {
       </nav>
 
       <header style={{ "margin-bottom": "3rem", "border-bottom": "1px solid rgba(255,255,255,0.1)", "padding-bottom": "2rem" }}>
-        <h1 style={{ "font-size": "2.75rem", "font-weight": "800", "letter-spacing": "-0.03em", color: "#FFFFFF", "margin-bottom": "0.75rem" }}>
+        <h1 style={{ "font-size": "clamp(1.85rem, 6vw, 2.75rem)", "line-height": "1.2", "font-weight": "800", "letter-spacing": "-0.03em", color: "#FFFFFF", "margin-bottom": "0.75rem" }}>
           PQCanary Documentation
         </h1>
-        <p style={{ "font-size": "1.2rem", color: "#A8A29E", "max-width": "750px" }}>
+        <p style={{ "font-size": "clamp(1rem, 3.4vw, 1.2rem)", color: "#A8A29E", "max-width": "750px" }}>
           Comprehensive architectural guides, compliance specifications, and CLI references for post-quantum cryptographic security.
         </p>
       </header>
 
-      <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(280px, 1fr))", gap: "1.5rem" }}>
+      <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(min(100%, 280px), 1fr))", gap: "1.5rem" }}>
         <a href="/docs/installation" style={{ display: "block", padding: "1.75rem", background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.08)", "border-radius": "14px", "text-decoration": "none", color: "inherit", transition: "border-color 0.2s, transform 0.2s" }}>
           <span style={{ display: "inline-block", padding: "0.2rem 0.6rem", background: "rgba(245,158,11,0.15)", color: "#F59E0B", "border-radius": "9999px", "font-size": "0.75rem", "font-weight": "600", "margin-bottom": "0.75rem" }}>v0.1.2</span>
           <h2 style={{ "font-size": "1.35rem", "font-weight": "700", color: "#FFFFFF", "margin-bottom": "0.5rem" }}>Installation &amp; Binaries</h2>
