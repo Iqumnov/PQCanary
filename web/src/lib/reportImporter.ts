@@ -4,8 +4,7 @@ import {
   type RuntimeProcessAuditReport,
   type QrammScore,
   type HndlEvaluationReport,
-  type DecoherenceReport,
-  type RunningCryptoProcess
+  type DecoherenceReport
 } from './tauri';
 
 export interface ImportedReportBundle {

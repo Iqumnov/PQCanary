@@ -1,3 +1,4 @@
+/* Global PQCanary Stylesheet — Extracted & Modularized for Zero Runtime Rebuilds */
 * {
   box-sizing: border-box;
 }
@@ -12,52 +13,36 @@ html {
 }
 
 html[data-theme="dark"] {
-  background-color: #000000;
-  color-scheme: dark;
+  background-color: #000000 !important;
+  color-scheme: dark !important;
 }
 
 html[data-theme="light"] {
-  background-color: #FFFFFF;
-  color-scheme: light;
-}
-
-@media (max-width: 640px) {
-  html {
-    font-size: 15px;
-  }
-}
-
-html, body, #root, #app {
-  margin: 0 !important;
-  padding: 0 !important;
-  width: 100% !important;
-  min-height: 100vh !important;
-  min-height: 100dvh !important;
-  overscroll-behavior: none;
-  font-family: 'Outfit', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-  color: #292524;
+  background-color: #FFFFFF !important;
+  color-scheme: light !important;
 }
 
 html[data-theme="dark"] body,
 html[data-theme="dark"] #root,
 html[data-theme="dark"] #app {
-  background-color: #000000;
+  background-color: #000000 !important;
+  color-scheme: dark !important;
 }
 
 html[data-theme="light"] body,
 html[data-theme="light"] #root,
 html[data-theme="light"] #app {
-  background-color: #FFFFFF;
+  background-color: #FFFFFF !important;
+  color-scheme: light !important;
+}
+
+html[data-theme="dark"] .pq-tumbler-track {
+  background-color: rgba(255, 255, 255, 0.16);
 }
 
 main {
   width: 100%;
   margin: 0 auto;
-}
-
-button {
-  font-family: inherit;
-  cursor: pointer;
 }
 
 button:focus:not(:focus-visible) {
@@ -69,16 +54,709 @@ button:focus:not(:focus-visible) {
   outline-offset: 2px;
 }
 
-.pq-dropdown-btn:focus,
-.pq-dropdown-btn:focus-visible,
-.pq-dropdown-option-btn:focus,
-.pq-dropdown-option-btn:focus-visible,
 [id^="btn-tutorial-toggle-"]:focus,
 [id^="btn-tutorial-toggle-"]:focus-visible,
 [id^="rule-item-"]:focus,
 [id^="rule-item-"]:focus-visible {
   outline: none !important;
 }
+
+html {
+  font-size: 16px;
+}
+@media (max-width: 640px) {
+  html {
+    font-size: 15px;
+  }
+}
+
+html, body, #root, #app {
+  margin: 0 !important;
+  padding: 0 !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-height: 100vh !important;
+  min-height: 100dvh !important;
+  overscroll-behavior: none !important;
+  
+  
+  box-sizing: border-box !important;
+  transition: background-color 0.28s cubic-bezier(0.16, 1, 0.3, 1), color 0.28s cubic-bezier(0.16, 1, 0.3, 1) !important;
+  user-select: text !important;
+  -webkit-user-select: text !important;
+  overflow-anchor: none !important;
+}
+.pq-copy-icon-btn:hover {
+  transform: scale(1.08);
+  border-color: rgba(245, 158, 11, 0.45) !important;
+}
+.pq-copy-icon-btn:active {
+  transform: scale(0.93);
+}
+.pq-clickable-code {
+  cursor: pointer !important;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease !important;
+}
+.pq-clickable-code:hover {
+  border-color: rgba(245, 158, 11, 0.42) !important;
+}
+@media (hover: none) and (pointer: coarse) {
+  .pq-desktop-only-control {
+    display: none !important;
+  }
+}
+[data-unified-sidebar] input,
+[data-unified-sidebar] select {
+  font-family: inherit !important;
+  font-size: 0.85rem !important;
+}
+@media (max-width: 640px) {
+  [data-unified-sidebar] input,
+  [data-unified-sidebar] select {
+    font-size: 0.8rem !important;
+  }
+}
+#universal-audit-input,
+#primary-input-container {
+  font-size: clamp(1rem, 2.2vw, 1.25rem) !important;
+  overflow-anchor: none !important;
+}
+input[type=number]::-webkit-inner-spin-button,
+input[type=number]::-webkit-outer-spin-button {
+  -webkit-appearance: none !important;
+  margin: 0 !important;
+}
+input[type=number] {
+  -moz-appearance: textfield !important;
+  appearance: textfield !important;
+}
+::selection {
+  background: rgba(245, 158, 11, 0.35) !important;
+  color: inherit !important;
+}
+::-webkit-scrollbar {
+  width: 0px !important;
+  height: 0px !important;
+  background: transparent !important;
+  display: none !important;
+}
+::-webkit-scrollbar-button {
+  width: 0px !important;
+  height: 0px !important;
+  background: transparent !important;
+  display: none !important;
+}
+::-webkit-scrollbar-track {
+  background: transparent !important;
+}
+::-webkit-scrollbar-corner {
+  background: transparent !important;
+}
+::-webkit-scrollbar-thumb {
+  background: transparent !important;
+}
+* {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+}
+*, *::before, *::after {
+  box-sizing: border-box;
+  transition: background-color 0.28s cubic-bezier(0.16, 1, 0.3, 1), color 0.28s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+}
+button {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+/* Dedicated Tab Buttons in Unified Sidebar: rock-solid stability, zero scale on hover/active, buttery smooth color transitions */
+.pq-tab-btn {
+  background: transparent !important;
+  border: none !important;
+  cursor: pointer !important;
+  padding: 0.4rem 0.2rem 0.65rem 0.2rem !important;
+  font-family: 'Syne', sans-serif !important;
+  font-size: clamp(1.05rem, 2.5vw, 1.25rem) !important;
+  position: relative !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 0.45rem !important;
+  outline: none !important;
+  transform: none !important;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: color 0.35s ease !important;
+}
+.pq-tab-btn,
+.pq-tab-btn span:not(.pq-tab-indicator),
+.pq-tab-badge {
+  transition: color 0.35s ease, background-color 0.35s ease !important;
+}
+.pq-tab-btn,
+.pq-tab-btn:hover,
+.pq-tab-btn:active,
+.pq-tab-btn:focus {
+  transform: none !important;
+}
+.pq-tab-btn.is-active {
+  cursor: default !important;
+  transform: none !important;
+}
+.pq-tab-btn.is-active:hover,
+.pq-tab-btn.is-active:active {
+  transform: none !important;
+}
+.pq-tab-badge {
+  display: inline-flex !important;
+  align-items: center !important;
+}
+.pq-tab-btn:not(.is-active):hover,
+.pq-tab-btn:not(.is-active):hover span:not(.pq-tab-indicator) {
+  color: #F59E0B !important;
+  transition: color 0.25s ease, background-color 0.25s ease !important;
+}
+.pq-tab-btn:not(.is-active):hover .pq-tab-badge {
+  background-color: rgba(245, 158, 11, 0.18) !important;
+  color: #F59E0B !important;
+  transition: color 0.25s ease, background-color 0.25s ease !important;
+}
+
+/* Interactive Scale Effects for Logo, Burger, Picker, and Navigation Buttons */
+#btn-logo-toggle,
+#btn-toggle-menu,
+#btn-folder-picker,
+#btn-file-picker,
+#btn-binary-picker,
+#btn-audit-system,
+#btn-audit-host,
+#btn-runtime-processes,
+#btn-hndl-advisor,
+#btn-fleet-mesh,
+#btn-compare-baseline,
+.pq-nav-arrow-btn {
+  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+              opacity 0.35s cubic-bezier(0.16, 1, 0.3, 1),
+              box-shadow 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+              filter 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+              color 0.2s ease !important;
+  will-change: transform, opacity;
+  transform-origin: center;
+}
+
+#btn-logo-toggle:hover,
+#btn-toggle-menu:not(.pq-btn-hidden):hover,
+#btn-folder-picker:not(:disabled):hover,
+#btn-file-picker:not(:disabled):hover,
+#btn-binary-picker:not(:disabled):hover,
+#btn-audit-system:not(:disabled):hover,
+#btn-audit-host:not(:disabled):hover,
+#btn-runtime-processes:not(:disabled):hover,
+#btn-hndl-advisor:not(:disabled):hover,
+#btn-fleet-mesh:not(:disabled):hover,
+#btn-compare-baseline:not(:disabled):hover,
+.pq-nav-arrow-btn:not(.pq-arrow-hidden):hover {
+  transform: scale(1.06) !important;
+}
+
+#btn-logo-toggle:hover {
+  filter: drop-shadow(0 0 16px rgba(245, 158, 11, 0.45)) !important;
+}
+
+#btn-logo-toggle:active,
+#btn-toggle-menu:not(.pq-btn-hidden):active,
+#btn-folder-picker:not(:disabled):active,
+#btn-file-picker:not(:disabled):active,
+#btn-binary-picker:not(:disabled):active,
+#btn-audit-system:not(:disabled):active,
+#btn-audit-host:not(:disabled):active,
+#btn-runtime-processes:not(:disabled):active,
+#btn-hndl-advisor:not(:disabled):active,
+#btn-fleet-mesh:not(:disabled):active,
+#btn-compare-baseline:not(:disabled):active,
+.pq-nav-arrow-btn:not(.pq-arrow-hidden):active {
+  transform: scale(0.94) !important;
+  transition: transform 0.08s ease-out !important;
+}
+
+/* Smooth Hide / Show Transitions for Navigation Arrows */
+.pq-nav-arrow-btn.pq-arrow-hidden {
+  opacity: 0 !important;
+  transform: scale(0.8) !important;
+  pointer-events: none !important;
+}
+
+/* Smooth Hide / Show Transitions for Burger Menu (Hidden on Landing Page) */
+#btn-toggle-menu.pq-btn-hidden {
+  opacity: 0 !important;
+  transform: scale(0.8) !important;
+  pointer-events: none !important;
+  display: none !important;
+}
+
+/* Morphing Views Stack Layout */
+.pq-views-container {
+  display: grid;
+  grid-template-columns: 100%;
+  grid-template-rows: auto;
+  width: 100%;
+}
+.pq-views-container > * {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+/* Reset & Export Buttons (Retain Standard Inward Depress Animation) */
+#btn-reset-audit,
+.pq-export-btn {
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s cubic-bezier(0.16, 1, 0.3, 1) !important;
+  will-change: transform;
+  transform-origin: center;
+}
+#btn-reset-audit:not(:disabled):hover,
+.pq-export-btn:not(:disabled):hover {
+  transform: scale(1.06) !important;
+}
+#btn-reset-audit:not(:disabled):active,
+.pq-export-btn:not(:disabled):active {
+  transform: scale(0.94) !important;
+  transition: transform 0.08s ease-out !important;
+}
+#btn-toggle-menu,
+#btn-toggle-menu:hover,
+#btn-toggle-menu:active,
+#btn-toggle-menu:focus,
+#btn-toggle-menu:focus-visible,
+#btn-folder-picker,
+#btn-folder-picker:hover,
+#btn-folder-picker:active,
+#btn-folder-picker:focus,
+#btn-folder-picker:focus-visible,
+#btn-file-picker,
+#btn-file-picker:hover,
+#btn-file-picker:active,
+#btn-file-picker:focus,
+#btn-file-picker:focus-visible,
+#btn-binary-picker,
+#btn-binary-picker:hover,
+#btn-binary-picker:active,
+#btn-binary-picker:focus,
+#btn-binary-picker:focus-visible,
+#btn-audit-system,
+#btn-audit-system:hover,
+#btn-audit-system:active,
+#btn-audit-system:focus,
+#btn-audit-system:focus-visible,
+#btn-audit-host,
+#btn-audit-host:hover,
+#btn-audit-host:active,
+#btn-audit-host:focus,
+#btn-audit-host:focus-visible,
+#btn-runtime-processes,
+#btn-runtime-processes:hover,
+#btn-runtime-processes:active,
+#btn-runtime-processes:focus,
+#btn-runtime-processes:focus-visible,
+#btn-hndl-advisor,
+#btn-hndl-advisor:hover,
+#btn-hndl-advisor:active,
+#btn-hndl-advisor:focus,
+#btn-hndl-advisor:focus-visible,
+#btn-fleet-mesh,
+#btn-fleet-mesh:hover,
+#btn-fleet-mesh:active,
+#btn-fleet-mesh:focus,
+#btn-fleet-mesh:focus-visible,
+#btn-compare-baseline,
+#btn-compare-baseline:hover,
+#btn-compare-baseline:active,
+#btn-compare-baseline:focus,
+#btn-compare-baseline:focus-visible {
+  background: transparent !important;
+}
+
+#input-rules-search {
+  padding-left: 2.6rem !important;
+  padding-right: 2.6rem !important;
+}
+
+/* Top and Bottom Scroll Fade Mask for Scrollable Containers (Sidebar) */
+.pq-scroll-fade-mask {
+  mask-image: linear-gradient(to bottom, transparent 0px, black 36px, black calc(100% - 36px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0px, black 36px, black calc(100% - 36px), transparent 100%);
+}
+
+/* Viewport Dynamic Scroll Fade Masks for Main Content Scroller */
+.pq-main-scroll-mask-none {
+  mask-image: none !important;
+  -webkit-mask-image: none !important;
+}
+
+.pq-main-scroll-mask {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
+    rgba(0, 0, 0, 0.08) 10px,
+    rgba(0, 0, 0, 0.35) 24px,
+    rgba(0, 0, 0, 0.8) 38px,
+    black 50px,
+    black calc(100% - 50px),
+    rgba(0, 0, 0, 0.8) calc(100% - 38px),
+    rgba(0, 0, 0, 0.35) calc(100% - 24px),
+    rgba(0, 0, 0, 0.08) calc(100% - 10px),
+    transparent 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
+    rgba(0, 0, 0, 0.08) 10px,
+    rgba(0, 0, 0, 0.35) 24px,
+    rgba(0, 0, 0, 0.8) 38px,
+    black 50px,
+    black calc(100% - 50px),
+    rgba(0, 0, 0, 0.8) calc(100% - 38px),
+    rgba(0, 0, 0, 0.35) calc(100% - 24px),
+    rgba(0, 0, 0, 0.08) calc(100% - 10px),
+    transparent 100%
+  );
+}
+
+.pq-main-scroll-mask-top-solid {
+  mask-image: linear-gradient(
+    to bottom,
+    black 0px,
+    black calc(100% - 50px),
+    rgba(0, 0, 0, 0.8) calc(100% - 38px),
+    rgba(0, 0, 0, 0.35) calc(100% - 24px),
+    rgba(0, 0, 0, 0.08) calc(100% - 10px),
+    transparent 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    black 0px,
+    black calc(100% - 50px),
+    rgba(0, 0, 0, 0.8) calc(100% - 38px),
+    rgba(0, 0, 0, 0.35) calc(100% - 24px),
+    rgba(0, 0, 0, 0.08) calc(100% - 10px),
+    transparent 100%
+  );
+}
+
+.pq-main-scroll-mask-bottom-solid {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
+    rgba(0, 0, 0, 0.08) 10px,
+    rgba(0, 0, 0, 0.35) 24px,
+    rgba(0, 0, 0, 0.8) 38px,
+    black 50px,
+    black 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
+    rgba(0, 0, 0, 0.08) 10px,
+    rgba(0, 0, 0, 0.35) 24px,
+    rgba(0, 0, 0, 0.8) 38px,
+    black 50px,
+    black 100%
+  );
+}
+
+/* Sleek subtle scrollbar for universal audit input when large multiline text is entered */
+#universal-audit-input::-webkit-scrollbar {
+  width: 5px;
+}
+#universal-audit-input::-webkit-scrollbar-track {
+  background: transparent;
+}
+#universal-audit-input::-webkit-scrollbar-thumb {
+  background: rgba(245, 158, 11, 0.28);
+  border-radius: 9999px;
+}
+#universal-audit-input::-webkit-scrollbar-thumb:hover {
+  background: rgba(245, 158, 11, 0.55);
+}
+
+/* Dropdown Button smooth transitions & focus reset */
+.pq-dropdown-btn {
+  outline: none !important;
+  transition: background-color 220ms cubic-bezier(0.16, 1, 0.3, 1),
+              border-color 220ms cubic-bezier(0.16, 1, 0.3, 1),
+              border-bottom-left-radius 220ms cubic-bezier(0.16, 1, 0.3, 1),
+              border-bottom-right-radius 220ms cubic-bezier(0.16, 1, 0.3, 1),
+              box-shadow 220ms cubic-bezier(0.16, 1, 0.3, 1) !important;
+}
+
+.pq-dropdown-btn:focus,
+.pq-dropdown-btn:focus-visible {
+  outline: none !important;
+}
+
+.pq-dropdown-option-btn:focus,
+.pq-dropdown-option-btn:focus-visible {
+  outline: none !important;
+}
+
+.pq-dropdown-container {
+  height: 36px;
+  line-height: 1;
+}
+
+/* Field extension utilities for corner morphing — top corners NEVER change, only bottom corners unround */
+.field-extension-closed {
+  border-top-left-radius: 20px !important;
+  border-top-right-radius: 20px !important;
+  border-bottom-left-radius: 20px !important;
+  border-bottom-right-radius: 20px !important;
+}
+
+.field-extension-open {
+  border-top-left-radius: 20px !important;
+  border-top-right-radius: 20px !important;
+  border-bottom-left-radius: 0px !important;
+  border-bottom-right-radius: 0px !important;
+  border-bottom-color: transparent !important;
+}
+
+.pq-dropdown-panel {
+  border-top-left-radius: 0px !important;
+  border-top-right-radius: 0px !important;
+  border-bottom-left-radius: 20px !important;
+  border-bottom-right-radius: 20px !important;
+  border-top: none !important;
+}
+
+/* Dropdown option hover: Background color MUST NOT change; only text label scales smoothly */
+.pq-dropdown-option-btn:not(.is-selected):hover {
+  background-color: transparent !important;
+}
+.pq-dropdown-option-btn:hover .pq-dropdown-option-label {
+  transform: scale(1.04);
+  transform-origin: left;
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.pq-dropdown-option-btn:hover .pq-dropdown-option-count {
+  transform: scale(1.04);
+  transform-origin: right;
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Smooth pure opacity fade for reset filters button */
+#btn-reset-rules-filter {
+  transition: opacity 0.28s cubic-bezier(0.16, 1, 0.3, 1), visibility 0.28s !important;
+}
+#btn-reset-rules-filter:hover {
+  text-decoration: underline;
+}
+
+/* Solid Amber Text Caret on ALL inputs and textareas (100% Native, Pixel-Perfect Alignment) */
+textarea,
+input[type="text"],
+input[type="password"],
+input[type="number"],
+input[type="search"] {
+  caret-color: #F59E0B !important;
+}
+
+/* Non-blocking Visual Feedback Spinner */
+@keyframes pq-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.pq-spinner {
+  animation: pq-spin 0.8s linear infinite;
+}
+
+/* Fluid Pill Entrance Animation for Selecting / Loading */
+@keyframes pq-pill-entrance {
+  0% {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Fluid Scale Entrance Animation for Flyout Popover */
+@keyframes pqFadeInScale {
+  0% {
+    opacity: 0;
+    transform: translateX(-50%) translateY(6px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+}
+
+/* Fluid Report Entrance Animation (Sliding and Fading In) */
+@keyframes pq-report-entrance {
+  0% {
+    opacity: 0;
+    transform: translateY(28px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes pq-fade-slide-in {
+  0% {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Launch Audit Button: unclipped scale & smooth blooming amber glow */
+#btn-launch-audit {
+  box-shadow: 0 2px 10px rgba(245, 158, 11, 0.28) !important;
+  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.22s cubic-bezier(0.16, 1, 0.3, 1), filter 0.2s ease !important;
+  will-change: transform, box-shadow;
+  transform-origin: center;
+}
+#btn-launch-audit:not(:disabled):hover {
+  transform: scale(1.05) !important;
+  box-shadow: 0 6px 22px rgba(245, 158, 11, 0.45) !important;
+}
+#btn-launch-audit:not(:disabled):active {
+  transform: scale(0.95) !important;
+  box-shadow: 0 2px 8px rgba(245, 158, 11, 0.3) !important;
+  transition: transform 0.08s ease-out, box-shadow 0.08s ease-out !important;
+}
+
+/* Ultra-Smooth Native Tumbler Switch Animation (100% GPU Composite, Zero Reflow) */
+.pq-tumbler-label {
+  position: relative;
+  display: inline-block;
+  width: 42px;
+  height: 24px;
+  cursor: pointer;
+  flex-shrink: 0;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1) !important;
+  will-change: transform;
+  transform-origin: center;
+}
+.pq-tumbler-label:hover {
+  transform: scale(1.06) !important;
+}
+.pq-tumbler-label:active {
+  transform: scale(0.95) !important;
+}
+.pq-tumbler-input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+  margin: 0;
+  pointer-events: none;
+}
+.pq-tumbler-track {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background-color: rgba(0, 0, 0, 0.14);
+  transition: background-color 0.28s cubic-bezier(0.16, 1, 0.3, 1) !important;
+  will-change: background-color;
+  pointer-events: none;
+}
+.pq-tumbler-input:checked + .pq-tumbler-track {
+  background-color: #F59E0B !important;
+}
+.pq-tumbler-knob {
+  position: absolute;
+  height: 20px;
+  width: 20px;
+  left: 2px;
+  top: 1.9px;
+  background-color: #ffffff;
+  border-radius: 50%;
+  box-shadow: 0 0.5px 2px rgba(0, 0, 0, 0.2), 0 0 1px rgba(0, 0, 0, 0.15);
+  transform: translate3d(0, 0, 0);
+  transform-origin: center;
+  transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1) !important;
+  will-change: transform;
+  pointer-events: none;
+}
+.pq-tumbler-input:checked + .pq-tumbler-track .pq-tumbler-knob {
+  transform: translate3d(18px, 0, 0) !important;
+}
+.pq-tumbler-label:active .pq-tumbler-knob {
+  transform: translate3d(0, 0, 0) scale(0.92) !important;
+}
+.pq-tumbler-label:active .pq-tumbler-input:checked + .pq-tumbler-track .pq-tumbler-knob {
+  transform: translate3d(18px, 0, 0) scale(0.92) !important;
+}
+
+/* Mobile Responsive Sizing: Tumblers, Buttons & Icons */
+@media (max-width: 640px) {
+  .pq-tumbler-label {
+    width: 36px !important;
+    height: 20px !important;
+  }
+  .pq-tumbler-knob {
+    height: 16px !important;
+    width: 16px !important;
+    left: 2px !important;
+    top: 1.8px !important;
+  }
+  .pq-tumbler-input:checked + .pq-tumbler-track .pq-tumbler-knob {
+    transform: translate3d(16px, 0, 0) !important;
+  }
+  .pq-tumbler-label:active .pq-tumbler-knob {
+    transform: translate3d(0, 0, 0) scale(0.92) !important;
+  }
+  .pq-tumbler-label:active .pq-tumbler-input:checked + .pq-tumbler-track .pq-tumbler-knob {
+    transform: translate3d(16px, 0, 0) scale(0.92) !important;
+  }
+
+  #btn-toggle-menu {
+    width: 36px !important;
+    height: 36px !important;
+  }
+  #btn-toggle-menu svg {
+    width: 18px !important;
+    height: 18px !important;
+  }
+  #btn-folder-picker {
+    width: 38px !important;
+    height: 38px !important;
+  }
+  #btn-launch-audit {
+    height: 38px !important;
+    padding: 0 1.4rem !important;
+    font-size: 0.85rem !important;
+  }
+}
+
+textarea {
+  resize: none !important;
+  tab-size: 2 !important;
+  -moz-tab-size: 2 !important;
+  white-space: pre-wrap !important;
+  word-break: break-word !important;
+  user-select: text !important;
+  -webkit-user-select: text !important;
+  cursor: text !important;
+}
+
+pre, code, div, p, span, li, h1, h2, h3 {
+  user-select: text !important;
+  -webkit-user-select: text !important;
+}
+pre, code {
+  white-space: pre-wrap !important;
+  word-break: break-all !important;
+}
+
 
 @media print {
   html, body, #root, #app {
@@ -88,11 +766,15 @@ button:focus:not(:focus-visible) {
     min-height: auto !important;
   }
 
-  /* Hide interactive controls, sidebar, inputs, and animations during PDF export */
   nav,
   aside,
   header,
   footer,
+  #bg-gradient-light,
+  #bg-gradient-dark,
+  [data-unified-sidebar],
+  #action-controls-row,
+  .skip-link,
   .pq-export-btn,
   #btn-audit-system,
   #btn-file-picker,
@@ -101,12 +783,12 @@ button:focus:not(:focus-visible) {
   .universal-input-container,
   textarea,
   input,
+  select,
   button,
   .pq-spinner {
     display: none !important;
   }
 
-  /* Expand and cleanly render audit dashboard and report panels */
   main,
   #audit-results-dashboard,
   #report-card-container,
@@ -143,4 +825,3 @@ button:focus:not(:focus-visible) {
     print-color-adjust: exact !important;
   }
 }
-

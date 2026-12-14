@@ -258,7 +258,6 @@ export function generateInteractiveHtmlReport(
   const criticalCount = findings.filter(f => f.severity.toUpperCase() === 'CRITICAL').length;
   const highCount = findings.filter(f => f.severity.toUpperCase() === 'HIGH').length;
   const mediumCount = findings.filter(f => f.severity.toUpperCase() === 'MEDIUM').length;
-  const lowCount = findings.filter(f => f.severity.toUpperCase() === 'LOW').length;
   const complianceSubtitle =
     criticalCount > 0
       ? `NON-COMPLIANT: ${criticalCount} critical quantum/classical exposure(s) require immediate remediation`

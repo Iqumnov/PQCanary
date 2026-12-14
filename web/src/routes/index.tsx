@@ -1,20 +1,17 @@
 import { Title, Meta, Link } from "@solidjs/meta";
-import { createSignal, createEffect, For, Show, onMount, onCleanup, lazy, Suspense } from "solid-js";
+import { createSignal, createEffect, Show, onMount, onCleanup, lazy, Suspense } from "solid-js";
 import Lenis from "lenis";
 import "lenis/dist/lenis.css";
-import { CopyIconButton, copyOnCodeClick, copyToClipboardSafe } from "../lib/copyUi";
 import {
   detectMobileBrowser,
   isIosBrowser,
   isStandalonePwa,
   executeNativeScan,
   scanDirectoryWithBrowserPicker,
-  pickSingleFile,
   pickFilesWithBrowser,
   readDroppedEntries,
   scanFileEntries,
   scanFilesClientSide,
-  isSupportedCodeFile,
   testConcolic,
   runMemorySandbox,
   testCognitiveSecurity,
@@ -40,38 +37,13 @@ import {
   broadcastMeshEvent,
   auditCloudKms,
   BUILTIN_RULES,
-  type ComprehensiveFinding,
-  type RuleDefinition,
-  type FileEntry,
-  type PolicyEvaluationReport,
-  type QrammScore,
-  type HostCryptoAuditReport,
-  type QuantumSimulationReport,
-  type TlsProbeResult,
-  type SshProbeResult,
-  type BaselineComparisonReport,
-  type DecoherenceReport,
-  type BinaryInspectionReport,
-  type HndlEvaluationReport,
-  type RuntimeProcessAuditReport,
-  type CloudKmsReport,
-  type KmsKeyAudit,
-  type MigrationPlaybook,
-  type DataCategoryRisk,
-  type RegulatoryTimeline,
-  type RunningCryptoProcess,
-  type FleetMeshSummaryInfo,
-  type MeshNodeInfo,
-  type MeshEventInfo,
   isBinaryFileName,
   ensureWasmScannerLoaded,
-  diffCbom,
   analyzePqcMtu,
   auditCryptoAgilityClient,
   generateMigrationRoadmap,
   generateReencryptPlaybookClient,
   generateK8sMeshRemediationClient,
-  auditHsmDeviceClient,
   exportOscalComplianceClient,
   analyzeEbpfHandshakeClient,
   generateEbpfProbeClient,
@@ -98,7 +70,21 @@ import {
   evaluateQrngEntropyClient,
   attestCmvpFirmwareClient,
   processKmipWireFrameClient,
-  type CbomDriftReport,
+  type ComprehensiveFinding,
+  type RuleDefinition,
+  type PolicyEvaluationReport,
+  type QrammScore,
+  type HostCryptoAuditReport,
+  type QuantumSimulationReport,
+  type TlsProbeResult,
+  type SshProbeResult,
+  type BaselineComparisonReport,
+  type DecoherenceReport,
+  type BinaryInspectionReport,
+  type HndlEvaluationReport,
+  type RuntimeProcessAuditReport,
+  type CloudKmsReport,
+  type FleetMeshSummaryInfo,
   type MtuAnalysisResult,
   type AgilityReport,
   type MigrationRoadmap,
@@ -129,7 +115,7 @@ import {
   type PqcAcmeEnrollmentPlan,
   type QrngEntropyReport,
   type FirmwareAttestationReport,
-  type KmipBatchOperationResult
+  type KmipBatchOperationResult,
 } from "../lib/tauri";
 import {
   generateInteractiveHtmlReport,
@@ -137,482 +123,27 @@ import {
   generateMarkdownReport,
   generateFullAuditJson,
   triggerFileDownload,
-  type FullAuditReportBundle
+  type FullAuditReportBundle,
 } from "../lib/exportGenerators";
 import {
   parseReportFile,
   isReportContent,
-  type ImportedReportBundle
+  type ImportedReportBundle,
 } from "../lib/reportImporter";
-const LandingPage = lazy(() => import("../lib/LandingPage").then(m => ({ default: m.LandingPage })));
+import {
+  analyzeInputType,
+  extractAlgorithmName,
+  calculateGradeFromFindings,
+  DEFAULT_SECURITY_GRADE,
+  type SecurityGradeState,
+} from "../lib/auditHelpers";
+import { UnifiedSidebar } from "../components/UnifiedSidebar";
 
-// Single Unified Smooth Toggle Switch Component (SolidJS fine-grained reactive component with zero reflow & GPU-accelerated spring ease)
-function ToggleSwitch(props: {
-  label: string;
-  checked: boolean;
-  onChange: (val: boolean) => void;
-  textColor?: string;
-  id?: string;
-}) {
-  const inputId = () => props.id || `toggle-${props.label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
-  return (
-    <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", padding: "0.35rem 0" }}>
-      <label
-        for={inputId()}
-        style={{ "font-size": "0.825rem", color: props.textColor || "inherit", "font-weight": "300", cursor: "pointer", flex: 1, "margin-right": "1rem" }}
-      >
-        {props.label}
-      </label>
-      <label class="pq-tumbler-label" for={inputId()}>
-        <input
-          id={inputId()}
-          class="pq-tumbler-input"
-          type="checkbox"
-          aria-label={props.label}
-          checked={props.checked}
-          onChange={(e) => props.onChange(e.currentTarget.checked)}
-        />
-        <span class="pq-tumbler-track">
-          <span class="pq-tumbler-knob" />
-        </span>
-      </label>
-    </div>
-  );
-}
-
-interface SingleSelectOption {
-  value: string;
-  label: string;
-  count?: number;
-}
-
-// Dropdown styling helpers for unified glassmorphic closed state and seamless solid open state
-const getDropdownBtnStyle = (open: boolean, isDarkMode: boolean, textColor?: string) => ({
-  width: "100%",
-  height: "36px",
-  "background-color": open
-    ? (isDarkMode ? "#000000" : "#ffffff")
-    : (isDarkMode ? "rgba(0, 0, 0, 0.55)" : "rgba(255, 255, 255, 0.55)"),
-  "backdrop-filter": open ? "none" : "blur(12px)",
-  "-webkit-backdrop-filter": open ? "none" : "blur(12px)",
-  color: textColor || (isDarkMode ? "#f5f5f4" : "#1c1917"),
-  border: isDarkMode ? "1px solid rgba(0, 0, 0, 0.65)" : "1px solid rgba(255, 255, 255, 0.65)",
-  "border-bottom-color": open ? "transparent" : (isDarkMode ? "rgba(0, 0, 0, 0.65)" : "rgba(255, 255, 255, 0.65)"),
-  padding: "0.52rem 2.2rem 0.52rem 0.85rem",
-  "font-size": "0.78rem",
-  "box-sizing": "border-box" as const,
-  cursor: "pointer",
-  outline: "none",
-  display: "flex",
-  "align-items": "center",
-  "justify-content": "space-between",
-  "text-align": "left" as const,
-  "box-shadow": open
-    ? (isDarkMode
-      ? "inset 0 1px 2px rgba(0, 0, 0, 0.8), 0 1px 1px rgba(0, 0, 0, 0.4)"
-      : "inset 0 1px 2px rgba(0, 0, 0, 0.04), inset 0 1px 2px rgba(255, 255, 255, 0.8), 0 2px 8px rgba(0, 0, 0, 0.02)")
-    : (isDarkMode
-      ? "inset 0 1px 2px rgba(0, 0, 0, 0.8), 0 1px 1px rgba(0, 0, 0, 0.4)"
-      : "inset 0 1px 2px rgba(0, 0, 0, 0.04), inset 0 -1px 1px rgba(255, 255, 255, 0.6), 0 2px 8px rgba(0, 0, 0, 0.02)")
-});
-
-const getDropdownPanelStyle = (open: boolean, isDarkMode: boolean) => ({
-  position: "absolute" as const,
-  top: "calc(100% - 1px)",
-  left: "0",
-  right: "0",
-  "z-index": 10000,
-  "background-color": isDarkMode ? "#000000" : "#ffffff",
-  border: isDarkMode ? "1px solid rgba(0, 0, 0, 0.65)" : "1px solid rgba(255, 255, 255, 0.65)",
-  "border-top": "none",
-  "border-radius": "0 0 20px 20px",
-  "box-shadow": isDarkMode
-    ? "inset 0 -1px 1px rgba(0, 0, 0, 0.8), 0 20px 40px -15px rgba(0, 0, 0, 0.8)"
-    : "inset 0 -1px 1px rgba(255, 255, 255, 0.6), 0 20px 45px -15px rgba(245, 158, 11, 0.12)",
-  "max-height": "190px",
-  "overflow-y": "auto" as const,
-  padding: "4px 0 8px 0",
-  opacity: open ? 1 : 0,
-  transform: open ? "translateY(0)" : "translateY(-6px)",
-  visibility: open ? ("visible" as const) : ("hidden" as const),
-  "pointer-events": open ? ("auto" as const) : ("none" as const),
-  transition: "opacity 0.2s cubic-bezier(0.16, 1, 0.3, 1), transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), visibility 0.2s, background-color 0.22s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.22s cubic-bezier(0.16, 1, 0.3, 1)"
-});
-
-// Custom Morphing Glassmorphic SingleSelect Component (inspired by artei-main)
-function SingleSelect(props: {
-  id?: string;
-  value: string;
-  onChange: (val: string) => void;
-  options: (string | SingleSelectOption)[];
-  placeholder?: string;
-  ariaLabel?: string;
-  isDarkMode: boolean;
-  textColor?: string;
-  subTextColor?: string;
-  minWidth?: string;
-  flex?: string;
-}) {
-  const [open, setOpen] = createSignal(false);
-  let containerRef!: HTMLDivElement;
-
-  const normalizedOptions = () =>
-    props.options.map((opt) =>
-      typeof opt === "string" ? { value: opt, label: opt } : opt
-    );
-
-  const selectedOption = () =>
-    normalizedOptions().find((opt) => opt.value === props.value);
-
-  const displayText = () => {
-    const opt = selectedOption();
-    if (opt) return opt.label;
-    if (props.value) return props.value;
-    return props.placeholder || "Select...";
-  };
-
-  createEffect(() => {
-    if (open() && typeof document !== "undefined") {
-      const handleClickOutside = (e: MouseEvent) => {
-        if (containerRef && !containerRef.contains(e.target as Node)) {
-          setOpen(false);
-        }
-      };
-      const handleKeyDown = (e: KeyboardEvent) => {
-        if (e.key === "Escape") setOpen(false);
-      };
-      document.addEventListener("mousedown", handleClickOutside);
-      window.addEventListener("keydown", handleKeyDown);
-      onCleanup(() => {
-        document.removeEventListener("mousedown", handleClickOutside);
-        window.removeEventListener("keydown", handleKeyDown);
-      });
-    }
-  });
-
-  const handleSelect = (e: MouseEvent, val: string) => {
-    e.stopPropagation();
-    props.onChange(val);
-    setOpen(false);
-  };
-
-  return (
-    <div
-      ref={containerRef}
-      class="pq-dropdown-container"
-      onMouseDown={(e) => e.stopPropagation()}
-      onClick={(e) => e.stopPropagation()}
-      style={{
-        position: "relative",
-        "z-index": open() ? 9999 : 1,
-        width: props.flex ? undefined : "100%",
-        flex: props.flex,
-        "min-width": props.minWidth || "120px",
-        height: "36px"
-      }}
-    >
-      <button
-        id={props.id}
-        type="button"
-        role="combobox"
-        aria-expanded={open()}
-        aria-label={props.ariaLabel || props.placeholder || "Select option"}
-        onClick={(e) => {
-          e.stopPropagation();
-          setOpen(!open());
-        }}
-        class={`pq-dropdown-btn ${open() ? "field-extension-open" : "field-extension-closed"}`}
-        style={getDropdownBtnStyle(open(), props.isDarkMode, props.textColor)}
-      >
-        <span style={{ "white-space": "nowrap", overflow: "hidden", "text-overflow": "ellipsis", flex: 1, "margin-right": "0.5rem" }}>
-          {displayText()}
-        </span>
-        <svg
-          width="14"
-          height="14"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2.2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          style={{
-            position: "absolute",
-            right: "0.85rem",
-            top: "50%",
-            transform: open() ? "translateY(-50%) rotate(180deg)" : "translateY(-50%) rotate(0deg)",
-            transition: "transform 250ms cubic-bezier(0.16, 1, 0.3, 1), color 200ms ease",
-            color: open()
-              ? (props.textColor || (props.isDarkMode ? "#f5f5f4" : "#1c1917"))
-              : (props.subTextColor || (props.isDarkMode ? "#a8a29e" : "#78716c")),
-            "pointer-events": "none"
-          }}
-        >
-          <polyline points="6 9 12 15 18 9" />
-        </svg>
-      </button>
-
-      <div
-        class="pq-dropdown-panel"
-        onMouseDown={(e) => e.stopPropagation()}
-        onClick={(e) => e.stopPropagation()}
-        style={getDropdownPanelStyle(open(), props.isDarkMode)}
-      >
-        <For each={normalizedOptions()}>
-          {(opt) => {
-            const isSelected = () => opt.value === props.value;
-            return (
-              <button
-                type="button"
-                class={isSelected() ? "pq-dropdown-option-btn is-selected" : "pq-dropdown-option-btn"}
-                onClick={(e) => handleSelect(e, opt.value)}
-                style={{
-                  position: "relative",
-                  display: "flex",
-                  width: "100%",
-                  cursor: "pointer",
-                  "user-select": "none",
-                  "-webkit-user-select": "none",
-                  "align-items": "center",
-                  padding: "0.42rem 0.85rem 0.42rem 2.15rem",
-                  "font-size": "0.78rem",
-                  color: props.textColor || (props.isDarkMode ? "#f5f5f4" : "#1c1917"),
-                  background: "transparent",
-                  border: "none",
-                  outline: "none",
-                  "text-align": "left"
-                }}
-              >
-                <Show when={isSelected()}>
-                  <span
-                    style={{
-                      position: "absolute",
-                      left: "0.65rem",
-                      top: "50%",
-                      transform: "translateY(-50%)",
-                      display: "flex",
-                      "align-items": "center",
-                      "justify-content": "center",
-                      color: props.textColor || (props.isDarkMode ? "#f5f5f4" : "#1c1917")
-                    }}
-                  >
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                      <polyline points="20 6 9 17 4 12" />
-                    </svg>
-                  </span>
-                </Show>
-                <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between", width: "100%" }}>
-                  <span class="pq-dropdown-option-label" style={{ overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>
-                    {opt.label}
-                  </span>
-                  <Show when={opt.count !== undefined}>
-                    <span class="pq-dropdown-option-count" style={{ "font-size": "0.72rem", color: props.subTextColor || "#a8a29e", "margin-left": "0.5rem" }}>
-                      {opt.count}
-                    </span>
-                  </Show>
-                </div>
-              </button>
-            );
-          }}
-        </For>
-      </div>
-    </div>
-  );
-}
-
-// Multi-Select Dropdown for Rules filters — empty selection = ALL, no "ALL" option in list
-function MultiSelect(props: {
-  id?: string;
-  selected: string[];
-  onChange: (vals: string[]) => void;
-  options: string[];
-  allLabel: string;
-  ariaLabel?: string;
-  isDarkMode: boolean;
-  textColor?: string;
-  subTextColor?: string;
-  minWidth?: string;
-  flex?: string;
-}) {
-  const [open, setOpen] = createSignal(false);
-  let containerRef!: HTMLDivElement;
-
-  const isAll = () =>
-    props.selected.length === 0 ||
-    (props.options.length > 0 && props.selected.length === props.options.length);
-
-  const formatOptionLabel = (opt: string) => {
-    if (opt === "CRITICAL") return "Critical";
-    if (opt === "HIGH") return "High";
-    if (opt === "MEDIUM") return "Medium";
-    if (opt === "LOW") return "Low";
-    if (opt === "INFO") return "Info";
-    if (opt === "VULNERABLE") return "Vulnerable";
-    if (opt === "HYBRID") return "Hybrid";
-    if (opt === "PARTIAL") return "Partial";
-    if (opt === "SAFE") return "Safe";
-    return opt;
-  };
-
-  const displayText = () => {
-    if (isAll()) return props.allLabel;
-    if (props.selected.length === 1) return formatOptionLabel(props.selected[0]);
-    return `${props.selected.length} selected`;
-  };
-
-  const toggleOption = (e: MouseEvent, val: string) => {
-    e.stopPropagation();
-    const cur = props.selected;
-    if (cur.includes(val)) {
-      props.onChange(cur.filter((v) => v !== val));
-    } else {
-      props.onChange([...cur, val]);
-    }
-  };
-
-  createEffect(() => {
-    if (open() && typeof document !== "undefined") {
-      const handleClickOutside = (e: MouseEvent) => {
-        if (containerRef && !containerRef.contains(e.target as Node)) {
-          setOpen(false);
-        }
-      };
-      const handleKeyDown = (e: KeyboardEvent) => {
-        if (e.key === "Escape") setOpen(false);
-      };
-      document.addEventListener("mousedown", handleClickOutside);
-      window.addEventListener("keydown", handleKeyDown);
-      onCleanup(() => {
-        document.removeEventListener("mousedown", handleClickOutside);
-        window.removeEventListener("keydown", handleKeyDown);
-      });
-    }
-  });
-
-  return (
-    <div
-      ref={containerRef}
-      class="pq-dropdown-container"
-      onMouseDown={(e) => e.stopPropagation()}
-      onClick={(e) => e.stopPropagation()}
-      style={{
-        position: "relative",
-        "z-index": open() ? 9999 : 1,
-        width: props.flex ? undefined : "100%",
-        flex: props.flex,
-        "min-width": props.minWidth || "120px",
-        height: "36px"
-      }}
-    >
-      <button
-        id={props.id}
-        type="button"
-        role="combobox"
-        aria-expanded={open()}
-        aria-label={props.ariaLabel || props.allLabel || "Select options"}
-        onClick={(e) => {
-          e.stopPropagation();
-          setOpen(!open());
-        }}
-        class={`pq-dropdown-btn ${open() ? "field-extension-open" : "field-extension-closed"}`}
-        style={getDropdownBtnStyle(open(), props.isDarkMode, props.textColor)}
-      >
-        <span style={{ "white-space": "nowrap", overflow: "hidden", "text-overflow": "ellipsis", flex: 1, "margin-right": "0.5rem" }}>
-          {displayText()}
-        </span>
-        <svg
-          width="14"
-          height="14"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2.2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          style={{
-            position: "absolute",
-            right: "0.85rem",
-            top: "50%",
-            transform: open() ? "translateY(-50%) rotate(180deg)" : "translateY(-50%) rotate(0deg)",
-            transition: "transform 250ms cubic-bezier(0.16, 1, 0.3, 1), color 200ms ease",
-            color: open()
-              ? (props.textColor || (props.isDarkMode ? "#f5f5f4" : "#1c1917"))
-              : (props.subTextColor || (props.isDarkMode ? "#a8a29e" : "#78716c")),
-            "pointer-events": "none"
-          }}
-        >
-          <polyline points="6 9 12 15 18 9" />
-        </svg>
-      </button>
-
-      <div
-        class="pq-dropdown-panel"
-        onMouseDown={(e) => e.stopPropagation()}
-        onClick={(e) => e.stopPropagation()}
-        style={getDropdownPanelStyle(open(), props.isDarkMode)}
-      >
-        <For each={props.options}>
-          {(opt) => {
-            const isChecked = () => props.selected.includes(opt);
-            return (
-              <button
-                type="button"
-                class={isChecked() ? "pq-dropdown-option-btn is-selected" : "pq-dropdown-option-btn"}
-                onClick={(e) => toggleOption(e, opt)}
-                style={{
-                  position: "relative",
-                  display: "flex",
-                  width: "100%",
-                  cursor: "pointer",
-                  "user-select": "none",
-                  "-webkit-user-select": "none",
-                  "align-items": "center",
-                  padding: "0.42rem 0.85rem 0.42rem 2.15rem",
-                  "font-size": "0.78rem",
-                  color: props.textColor || (props.isDarkMode ? "#f5f5f4" : "#1c1917"),
-                  background: "transparent",
-                  border: "none",
-                  outline: "none",
-                  "text-align": "left"
-                }}
-              >
-                <Show when={isChecked()}>
-                  <span
-                    style={{
-                      position: "absolute",
-                      left: "0.65rem",
-                      top: "50%",
-                      transform: "translateY(-50%)",
-                      display: "flex",
-                      "align-items": "center",
-                      "justify-content": "center",
-                      color: props.textColor || (props.isDarkMode ? "#f5f5f4" : "#1c1917")
-                    }}
-                  >
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                      <polyline points="20 6 9 17 4 12" />
-                    </svg>
-                  </span>
-                </Show>
-                <span
-                  class="pq-dropdown-option-label"
-                  style={{
-                    overflow: "hidden",
-                    "text-overflow": "ellipsis",
-                    "white-space": "nowrap",
-                    color: props.textColor || (props.isDarkMode ? "#f5f5f4" : "#1c1917")
-                  }}
-                >
-                  {formatOptionLabel(opt)}
-                </span>
-              </button>
-            );
-          }}
-        </For>
-      </div>
-    </div>
-  );
-}
+const LandingPage = lazy(() => import("../lib/LandingPage").then((m) => ({ default: m.LandingPage })));
+const CoreAuditResults = lazy(() => import("../components/CoreAuditResults").then((m) => ({ default: m.CoreAuditResults })));
+const EnginesThreatAndInfra = lazy(() => import("../components/EnginesThreatAndInfra").then((m) => ({ default: m.EnginesThreatAndInfra })));
+const EnginesProtocolAndSupplyChain = lazy(() => import("../components/EnginesProtocolAndSupplyChain").then((m) => ({ default: m.EnginesProtocolAndSupplyChain })));
+const EnginesHardwareAndFormal = lazy(() => import("../components/EnginesHardwareAndFormal").then((m) => ({ default: m.EnginesHardwareAndFormal })));
 
 export default function Home() {
   let textareaRef!: HTMLTextAreaElement;
@@ -944,29 +475,9 @@ export default function Home() {
   // Primary Universal Input (Empty by default)
   const [universalInput, setUniversalInput] = createSignal<string>("");
   const [lastAuditedTarget, setLastAuditedTarget] = createSignal<string>("");
-  const [isDragOver, setIsDragOver] = createSignal(false);
 
   // Dedicated Persistence Key
   const STORAGE_KEY = "pqcanary_app_state_v1";
-
-  // Initialize SSR-safe defaults so server & client match on initial hydration;
-  // saved localStorage/matchMedia state is applied cleanly in onMount.
-  const getInitialShowLandingPage = (): boolean => {
-    if (typeof window === "undefined") return true;
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const saved = JSON.parse(raw);
-        if (typeof saved.showLandingPage === "boolean") {
-          return saved.showLandingPage;
-        }
-        if (saved.hasVisited === true) {
-          return false;
-        }
-      }
-    } catch {}
-    return true;
-  };
 
   const [showLandingPage, setShowLandingPage] = createSignal<boolean>(true);
   const [isLandingMounted, setIsLandingMounted] = createSignal<boolean>(true);
@@ -1080,8 +591,6 @@ export default function Home() {
   const [shelfLifeYears, setShelfLifeYears] = createSignal<number>(10);
   const [migrationYears, setMigrationYears] = createSignal<number>(3);
   const [crqcHorizonYears, setCrqcHorizonYears] = createSignal<number>(6);
-  const [activePlaybookTab, setActivePlaybookTab] = createSignal<number>(0);
-  const [copiedPlaybookIndex, setCopiedPlaybookIndex] = createSignal<number | null>(null);
   let binaryInputRef!: HTMLInputElement;
 
   // PQMesh Distributed Fleet Observability Signals
@@ -1103,28 +612,18 @@ export default function Home() {
   const [agilityResult, setAgilityResult] = createSignal<AgilityReport | null>(null);
   const [migrationRoadmap, setMigrationRoadmap] = createSignal<MigrationRoadmap | null>(null);
 
-  const [reencryptProvider, setReencryptProvider] = createSignal<string>("AWS");
-  const [reencryptKeyArn, setReencryptKeyArn] = createSignal<string>("arn:aws:kms:us-east-1:123456789012:key/mrk-post-quantum-vault-01");
+  const reencryptProvider = () => "AWS";
+  const reencryptKeyArn = () => "arn:aws:kms:us-east-1:123456789012:key/mrk-post-quantum-vault-01";
   const [reencryptPlaybook, setReencryptPlaybook] = createSignal<ReencryptPlaybook | null>(null);
-  const [reencryptActivePhase, setReencryptActivePhase] = createSignal<1 | 2 | 3>(1);
-  const [copiedPlaybookText, setCopiedPlaybookText] = createSignal<string | null>(null);
-  const [copiedPreCommitHook, setCopiedPreCommitHook] = createSignal<boolean>(false);
-  const [copiedHookInstallCmd, setCopiedHookInstallCmd] = createSignal<boolean>(false);
   const [k8sPlatform, setK8sPlatform] = createSignal<string>("istio");
   const [k8sRemediation, setK8sRemediation] = createSignal<K8sMeshRemediation | null>(null);
-  const [hsmProviderChoice, setHsmProviderChoice] = createSignal<string>("luna");
   const [hsmAuditReport, setHsmAuditReport] = createSignal<HsmAuditReport | null>(null);
   const [oscalReport, setOscalReport] = createSignal<OscalComplianceReport | null>(null);
-  const [copiedK8sYaml, setCopiedK8sYaml] = createSignal<boolean>(false);
   const [ebpfHandshakeAnalysis, setEbpfHandshakeAnalysis] = createSignal<TlsHandshakeAnalysis | null>(null);
   const [ebpfCProbe, setEbpfCProbe] = createSignal<string | null>(null);
-  const [copiedEbpfProbe, setCopiedEbpfProbe] = createSignal<boolean>(false);
   const [runtimeShimPayload, setRuntimeShimPayload] = createSignal<RuntimeShimPayload | null>(null);
   const [runtimeShimMode, setRuntimeShimMode] = createSignal<"audit" | "enforce">("enforce");
-  const [copiedShimCode, setCopiedShimCode] = createSignal<boolean>(false);
   const [autonomousPr, setAutonomousPr] = createSignal<AutonomousPullRequest | null>(null);
-  const [copiedPrDiff, setCopiedPrDiff] = createSignal<boolean>(false);
-  const [copiedPrJson, setCopiedPrJson] = createSignal<boolean>(false);
 
   // Advanced Enterprise Engines 12-17 State
   const [downgradeReport, setDowngradeReport] = createSignal<DowngradeSimulationReport | null>(null);
@@ -1134,12 +633,6 @@ export default function Home() {
   const [constantTimeReport, setConstantTimeReport] = createSignal<ConstantTimeReport | null>(null);
   const [cbomAttestEnvelope, setCbomAttestEnvelope] = createSignal<CbomAttestationEnvelope | null>(null);
 
-  const [copiedOtelJson, setCopiedOtelJson] = createSignal<boolean>(false);
-  const [copiedAttestJson, setCopiedAttestJson] = createSignal<boolean>(false);
-  const [copiedCosignCmd, setCopiedCosignCmd] = createSignal<boolean>(false);
-  const [copiedKatJson, setCopiedKatJson] = createSignal<boolean>(false);
-  const [copiedDowngradeJson, setCopiedDowngradeJson] = createSignal<boolean>(false);
-  const [copiedCompositeCertJson, setCopiedCompositeCertJson] = createSignal<boolean>(false);
 
   // Advanced Enterprise Engines 18-23 State
   const [hbsReport, setHbsReport] = createSignal<HbsStateAuditReport | null>(null);
@@ -1148,14 +641,7 @@ export default function Home() {
   const [watchDeltaReport, setWatchDeltaReport] = createSignal<WatchCycleDeltaReport | null>(null);
   const [kerberosReport, setKerberosReport] = createSignal<KerberosAuditReport | null>(null);
   const [binaryPatchReport, setBinaryPatchReport] = createSignal<BinaryPatchResult | null>(null);
-  const [patchedBinaryHex, setPatchedBinaryHex] = createSignal<string>("");
 
-  const [copiedHbsJson, setCopiedHbsJson] = createSignal<boolean>(false);
-  const [copiedVpnJson, setCopiedVpnJson] = createSignal<boolean>(false);
-  const [copiedDbSql, setCopiedDbSql] = createSignal<boolean>(false);
-  const [copiedDbPython, setCopiedDbPython] = createSignal<boolean>(false);
-  const [copiedKerberosConf, setCopiedKerberosConf] = createSignal<boolean>(false);
-  const [copiedBinaryPatchShim, setCopiedBinaryPatchShim] = createSignal<boolean>(false);
 
   // Advanced Strategic Roadmap Engines 24-27 State
   const [pkcs11Report, setPkcs11Report] = createSignal<Pkcs11InterrogationReport | null>(null);
@@ -1163,10 +649,6 @@ export default function Home() {
   const [pqcLatencyReport, setPqcLatencyReport] = createSignal<PqcLatencyProfileReport | null>(null);
   const [translationReport, setTranslationReport] = createSignal<TranslationValidationReport | null>(null);
 
-  const [copiedPkcs11Json, setCopiedPkcs11Json] = createSignal<boolean>(false);
-  const [copiedDatalakeSql, setCopiedDatalakeSql] = createSignal<boolean>(false);
-  const [copiedLatencyJson, setCopiedLatencyJson] = createSignal<boolean>(false);
-  const [copiedTranslationProof, setCopiedTranslationProof] = createSignal<boolean>(false);
 
   // Advanced Strategic Roadmap Engines 28-32 State
   const [dynamicSymbolsReport, setDynamicSymbolsReport] = createSignal<DynamicSymbolAuditReport | null>(null);
@@ -1175,24 +657,13 @@ export default function Home() {
   const [cmvpFirmwareReport, setCmvpFirmwareReport] = createSignal<FirmwareAttestationReport | null>(null);
   const [kmipWireResult, setKmipWireResult] = createSignal<KmipBatchOperationResult | null>(null);
 
-  const [copiedDynamicSymbolsC, setCopiedDynamicSymbolsC] = createSignal<boolean>(false);
-  const [copiedPqcAcmeCsr, setCopiedPqcAcmeCsr] = createSignal<boolean>(false);
-  const [copiedQrngReportJson, setCopiedQrngReportJson] = createSignal<boolean>(false);
-  const [copiedCmvpReportJson, setCopiedCmvpReportJson] = createSignal<boolean>(false);
-  const [copiedKmipWireHex, setCopiedKmipWireHex] = createSignal<boolean>(false);
 
   // Executive Security Health Grade (Computed 100% dynamically from scan findings)
-  const [securityGrade, setSecurityGrade] = createSignal<{ grade: string; color: string; status: string; recommendations: string[] }>({
-    grade: "A+",
-    color: "#10b981",
-    status: "Post-Quantum Safe & Compliant",
-    recommendations: ["Maintain periodic AST scans and monitor NIST FIPS 203/204 updates."]
-  });
+  const [securityGrade, setSecurityGrade] = createSignal<SecurityGradeState>(DEFAULT_SECURITY_GRADE);
 
   // Unified Slideout Sidebar State (Settings, Rules & Mesh Tabs)
   const [isSidebarOpen, setIsSidebarOpen] = createSignal(false);
   const [activeSidebarTab, setActiveSidebarTab] = createSignal<"settings" | "rules" | "mesh">("settings");
-  const [isDraggingFile, setIsDraggingFile] = createSignal(false);
   const [isFolderLoading, setIsFolderLoading] = createSignal(false);
   const [loadingProgressText, setLoadingProgressText] = createSignal("");
   const [displayLoadingText, setDisplayLoadingText] = createSignal("Selecting...");
@@ -1295,8 +766,7 @@ export default function Home() {
   const [enableQasmGrover, setEnableQasmGrover] = createSignal(true);
   const [enableCbom, setEnableCbom] = createSignal(true);
 
-  // Scroll Y and Window Width signals for smooth scaling & responsive recalculation
-  const [scrollY, setScrollY] = createSignal(0);
+  // Window Width signal for smooth scaling & responsive recalculation
   const [windowWidth, setWindowWidth] = createSignal(typeof window !== "undefined" ? window.innerWidth : 1200);
 
   // Dedicated Persistence, Lenis Smooth Scrolling, and Favicon Theme Synchronization
@@ -1570,7 +1040,6 @@ export default function Home() {
     if (typeof window !== "undefined") {
       const scroller = mainScrollRef;
       const sy = scroller ? scroller.scrollTop : (window.scrollY || 0);
-      setScrollY(sy);
       setCurrentScrollY(sy);
       const wh = window.innerHeight;
       setWindowInnerHeight(wh);
@@ -2175,177 +1644,6 @@ export default function Home() {
     return Math.min(maxAllowedWidth, requiredWidth);
   };
 
-  // Auto-Detect Input Type Classifier
-  const analyzeInputType = (raw: string) => {
-    const t = raw.trim();
-    if (!t) return "Empty";
-
-    if (
-      t.includes('resource "aws_kms_key"') || t.includes("aws_kms") || t.includes("azurerm_key_vault") ||
-      t.includes("google_kms_crypto_key") || t.toLowerCase() === "kms" || t.toLowerCase() === "cloud-kms" ||
-      t.includes('"KeyMetadata"') || t.includes('"KeySpec"') || t.toLowerCase().startsWith("arn:aws:kms")
-    ) {
-      return "Cloud KMS Infrastructure";
-    }
-
-    if (/^(ML-?KEM(-\d+)?|Kyber\d*|Dilithium\d*|ML-?DSA(-\d+)?|Sphincs\+?|SLH-?DSA(-\d+)?|Falcon(-\d+)?|FN-?DSA(-\d+)?|RSA(-?\d+)?|ECDSA|ECDH|AES(-?(128|192|256))?|MD5|SHA-?1|SHA-?256|SHA-?384|SHA-?512|SHA3(-\d+)?|DES|3DES|RC4|ChaCha20)$/i.test(t)) {
-      return "Cryptographic Algorithm Name";
-    }
-
-    if (
-      t.includes("\n") ||
-      /\b(const|let|var|function|fn|def|import|require|package|class|return|if|else|for|while|struct|type|export|public|private|new)\b/.test(t) ||
-      /[;{}()=>]/.test(t)
-    ) {
-      return "Source Code Snippet";
-    }
-
-    if (
-      /^https?:\/\/(github\.com|gitlab\.com|bitbucket\.org)\//i.test(t) ||
-      (/^(?:https?:\/\/|ssh:\/\/|git@)\S+\.git$/i.test(t) && !t.includes(" ")) ||
-      (t.startsWith("git@") && !t.includes(" "))
-    ) {
-      return "Git Repository (GitHub / GitLab / Bitbucket)";
-    }
-
-    if (
-      t.startsWith("http://") || t.startsWith("https://") ||
-      (/^(?:localhost|(?:\d{1,3}\.){3}\d{1,3}|[\w.-]+\.[a-zA-Z]{2,})(:\d+)?(\/.*)?$/.test(t) &&
-        !t.includes(" ") && !t.includes(";") &&
-        !/\.(rs|ts|tsx|js|jsx|py|go|c|cpp|h|hpp|java|cs|php|rb|swift|kt|json|yaml|yml|toml|pem|crt|key|env|rsa)$/i.test(t))
-    ) {
-      return "Web Domain / Endpoint URL";
-    }
-
-    if (
-      t.length <= 260 && !t.includes("\n") &&
-      (t.startsWith("/") || t.startsWith("./") || t.startsWith("../") || t.startsWith("~") ||
-        /^[a-zA-Z]:[\\/]/.test(t) ||
-        (/\.(rs|ts|tsx|js|jsx|py|go|c|cpp|h|hpp|java|cs|php|rb|swift|kt|json|yaml|yml|toml|pem|crt|key|env)$/i.test(t) && !t.includes(" ")))
-    ) {
-      return "Local Filesystem Path";
-    }
-
-    return "Arbitrary Text Input";
-  };
-
-  // Strip comments and string/regex literals from code to prevent self-matching on keywords in literals
-  const stripCodeLiterals = (code: string): string => {
-    return code
-      .replace(/\/\*[\s\S]*?\*\//g, "")         // multi-line comments
-      .replace(/\/\/.*/g, "")                   // single-line comments
-      .replace(/`[\s\S]*?`/g, "")               // template literals
-      .replace(/'(?:\\.|[^'\\])*'/g, "")        // single-quoted strings
-      .replace(/"(?:\\.|[^"\\])*"/g, "")        // double-quoted strings
-      .replace(/\/(?:\\.|[^\/\\])+\/[gimuy]*/g, ""); // regex literals
-  };
-
-  // Extract algorithm names dynamically from text or findings
-  const extractAlgorithmName = (rawText: string, findings: ComprehensiveFinding[]): string | null => {
-    for (const f of findings) {
-      const match = f.pattern_name ? f.pattern_name.match(/(MD5|SHA1|SHA-1|DES|RC4|RSA|ECDSA|ECDH|AES|Kyber|ML-KEM|Dilithium|Sphincs)/i) : null;
-      if (match) return match[1].toUpperCase();
-    }
-    const cleanText = rawText.trim();
-    // 1. Direct single algorithm name query (e.g. "RSA", "Kyber768", "AES-256")
-    if (/^(ML-KEM|Kyber|Dilithium|Sphincs|Falcon|RSA|ECDSA|ECDH|AES-256|AES-128|AES|MD5|SHA1|SHA256|DES|RC4)$/i.test(cleanText)) {
-      return cleanText.toUpperCase();
-    }
-    // 2. Code snippet mode: ONLY extract an algorithm if there is an explicit cryptographic function or API call
-    // e.g. crypto.createHash('md5'), rsa.generateKeyPair, EVP_PKEY_RSA, new RSA(), etc.
-    const cryptoCallMatch = cleanText.match(/(?:createHash|createCipher|generateKeyPair|EVP_PKEY_|new\s+)\s*[\('"`]?\s*(MD5|SHA1|DES|RC4|RSA|ECDSA|ECDH|AES|Kyber|ML-KEM|Dilithium|Sphincs)/i);
-    if (cryptoCallMatch) {
-      return cryptoCallMatch[1].toUpperCase();
-    }
-
-    return null;
-  };
-
-  // Helper to format target suffix: only display "in <target>" for short clean names (file names, URLs, or labels under 40 chars)
-  const formatTargetInSuffix = (target: string): string => {
-    if (!target) return "";
-    const trimmed = target.trim();
-    // If it contains newlines, exceeds 40 characters, or contains code syntax, do NOT display "in <target>" at all
-    if (trimmed.includes("\n") || trimmed.length > 40) {
-      return "";
-    }
-    if (/[;{}()=>]/.test(trimmed) && trimmed.length > 20) {
-      return "";
-    }
-    // If it's a long continuous string without whitespace or path delimiters, treat as raw blob
-    if (!trimmed.includes(" ") && !trimmed.includes("/") && !trimmed.includes("\\") && !trimmed.includes(".") && trimmed.length > 25) {
-      return "";
-    }
-    return ` in ${trimmed}`;
-  };
-
-  // Calculate Security Health Grade dynamically from actual findings (Zero hardcoding)
-  const calculateGradeFromFindings = (targetName: string, findings: ComprehensiveFinding[], isCryptoTarget: boolean = false) => {
-    const actionable = findings.filter(f => f.severity !== "INFO");
-    const critCount = actionable.filter(f => f.severity === "CRITICAL").length;
-    const highCount = actionable.filter(f => f.severity === "HIGH").length;
-    const medCount = actionable.filter(f => f.severity === "MEDIUM").length;
-    const lowCount = actionable.filter(f => f.severity === "LOW").length;
-
-    const targetSuffix = formatTargetInSuffix(targetName);
-    const targetDescriptor = targetSuffix ? `Target ${targetName.trim()}` : "Target";
-
-    if (critCount > 0) {
-      const recs = Array.from(new Set(actionable.map(f => `${f.vulnerability_class}: ${f.remediation}`)));
-      return {
-        grade: "F",
-        color: "#ef4444",
-        status: `CRITICAL: ${critCount} Quantum Security Vulnerability Found${targetSuffix}`,
-        recommendations: recs
-      };
-    } else if (highCount > 0) {
-      const recs = Array.from(new Set(actionable.map(f => `${f.vulnerability_class}: ${f.remediation}`)));
-      return {
-        grade: "C",
-        color: "#f97316",
-        status: `WARNING: ${highCount} High Risk Finding(s)${targetSuffix}`,
-        recommendations: recs
-      };
-    } else if (medCount > 0) {
-      const recs = Array.from(new Set(actionable.map(f => `${f.vulnerability_class}: ${f.remediation}`)));
-      return {
-        grade: "B",
-        color: "#f59e0b",
-        status: `MODERATE: ${medCount} Post-Quantum Improvement(s) Recommended${targetSuffix}`,
-        recommendations: recs
-      };
-    } else if (lowCount > 0) {
-      const recs = Array.from(new Set(actionable.map(f => `${f.vulnerability_class}: ${f.remediation}`)));
-      return {
-        grade: "A-",
-        color: "#38bdf8",
-        status: `ADVISORY: ${lowCount} Minor Cryptographic Notice(s)${targetSuffix}`,
-        recommendations: recs
-      };
-    } else {
-      if (isCryptoTarget) {
-        return {
-          grade: "A+",
-          color: "#10b981",
-          status: `PASS: 0 Quantum Security Deficits Found${targetSuffix}`,
-          recommendations: [
-            `${targetDescriptor} audited against ${BUILTIN_RULES.length} post-quantum security rules. Zero classical cryptographic deficits detected.`,
-            "Conforms to NIST FIPS 203 (ML-KEM) and FIPS 204 (ML-DSA) post-quantum cryptographic standards."
-          ]
-        };
-      } else {
-        return {
-          grade: "A",
-          color: "#10b981",
-          status: `CLEAN: 0 Quantum Security Deficits Found${targetSuffix}`,
-          recommendations: [
-            "Analyzed target contains no recognized quantum-vulnerable cryptographic algorithms.",
-            "When introducing asymmetric encryption, key exchange, or digital signatures, adhere to NIST FIPS 203 (ML-KEM) and FIPS 204 (ML-DSA)."
-          ]
-        };
-      }
-    }
-  };
 
   // Keyboard shortcut handler (Enter = submit audit, Ctrl+Enter = newline, Tab = insert 2 spaces)
   const handleKeyDown = (e: KeyboardEvent) => {
@@ -2368,22 +1666,10 @@ export default function Home() {
   // Drag & Drop handlers
   const handleDragOver = (e: DragEvent) => {
     e.preventDefault();
-    setIsDragOver(true);
-    setIsDraggingFile(true);
-  };
-
-  const handleDragLeave = () => {
-    setIsDragOver(false);
-    setIsDraggingFile(false);
   };
 
 
-  const DEFAULT_SECURITY_GRADE = {
-    grade: "A+",
-    color: "#10b981",
-    status: "Post-Quantum Safe & Compliant",
-    recommendations: ["Maintain periodic AST scans and monitor NIST FIPS 203/204 updates."]
-  };
+
 
   let lastAuditConfigSignature = "";
 
@@ -2432,7 +1718,6 @@ export default function Home() {
     setWatchDeltaReport(null);
     setKerberosReport(null);
     setBinaryPatchReport(null);
-    setPatchedBinaryHex("");
     setPkcs11Report(null);
     setCbomDatalakePlan(null);
     setPqcLatencyReport(null);
@@ -2466,14 +1751,6 @@ export default function Home() {
     });
   };
 
-  const copyTextSafe = (text: string, setCopied?: (v: boolean) => void) => {
-    void copyToClipboardSafe(text).then((ok) => {
-      if (ok && setCopied) {
-        setCopied(true);
-        setTimeout(() => setCopied(false), 2000);
-      }
-    });
-  };
 
   // Master Unified Audit Execution Handler (100% Dynamic - Calls Rust Backend Core Engine)
   const runUnifiedAudit = async () => {
@@ -3413,63 +2690,6 @@ export default function Home() {
     }
   };
 
-  // Dedicated Host Operating System Cryptography Auditor
-  const runHostAudit = async () => {
-    setIsScanning(true);
-    setLoadingProgressText("Auditing host operating system cryptography...");
-    setError(null);
-    try {
-      const rep = await auditHostCryptography();
-      setHostAuditReport(rep);
-      setHasAudited(true);
-      setDetectedTypeLabel("Host OS Environment");
-      setSecurityGrade({
-        grade: rep.quantum_readiness_posture === "QUANTUM_RESILIENT" ? "A+" : rep.quantum_readiness_posture === "TRANSITIONING" ? "B" : "C",
-        color: rep.quantum_readiness_posture === "QUANTUM_RESILIENT" ? "#10b981" : rep.quantum_readiness_posture === "TRANSITIONING" ? "#f59e0b" : "#ef4444",
-        status: `Host Crypto Posture: ${rep.quantum_readiness_posture.replace("_", " ")}`,
-        recommendations: rep.recommendations && rep.recommendations.length > 0 ? rep.recommendations : ["Host system cryptography verified against NIST standards."],
-      });
-      setAuditTimestamp(new Date().toUTCString());
-    } catch (err: any) {
-      setError("Failed to audit host cryptography: " + err);
-    } finally {
-      setIsScanning(false);
-      setLoadingProgressText("");
-      scrollToReport();
-    }
-  };
-
-  // Live Runtime Process Cryptography Inspector (SandboxAQ AQtive Guard Parity)
-  const runRuntimeProcessAudit = async () => {
-    setIsScanning(true);
-    setLoadingProgressText("Auditing live running processes & cryptographic handles...");
-    setError(null);
-    try {
-      const rep = await auditRuntimeProcesses();
-      setRuntimeProcessReport(rep);
-      setHasAudited(true);
-      setDetectedTypeLabel("Live Host Processes");
-      const isCritical = rep.quantum_vulnerable_processes_count > 0;
-      setSecurityGrade({
-        grade: isCritical ? "C" : "A+",
-        color: isCritical ? "#ef4444" : "#10b981",
-        status: `Runtime Cryptography: ${rep.quantum_vulnerable_processes_count} Vulnerable Process(es)`,
-        recommendations: [
-          rep.system_runtime_posture,
-          ...rep.processes.map(p => `PID ${p.pid} (${p.name}): ${p.recommendation}`),
-          ...rep.runtime_alerts
-        ]
-      });
-      setAuditTimestamp(new Date().toUTCString());
-    } catch (err: any) {
-      setError("Failed to audit runtime processes: " + err);
-    } finally {
-      setIsScanning(false);
-      setLoadingProgressText("");
-      scrollToReport();
-    }
-  };
-
   // Native Binary & Shared Library Disassembler (SandboxAQ Parity)
   const processAndScanBinaryFile = async (file: File) => {
     setIsScanning(true);
@@ -3509,7 +2729,6 @@ export default function Home() {
       if (/\.(exe|dll|so|dylib)$/i.test(file.name) && hexLimit > 0) {
         const patchOut = patchBinaryImportsClient(file.name, realBinaryHex, "RSA_generate_key_ex", "PQ_MLKEM768_keygen");
         setBinaryPatchReport(patchOut.result);
-        setPatchedBinaryHex(patchOut.patched_binary_hex);
         if (patchOut.result.is_successful && patchOut.patched_binary_hex) {
           setTranslationReport(
             validateBinaryTranslationClient(file.name, realBinaryHex, `pqc_${file.name}`, patchOut.patched_binary_hex)
@@ -3582,14 +2801,6 @@ export default function Home() {
     }
   };
 
-  const copyPlaybookConfig = (content: string, index: number) => {
-    void copyToClipboardSafe(content).then((ok) => {
-      if (ok) {
-        setCopiedPlaybookIndex(index);
-        setTimeout(() => setCopiedPlaybookIndex(null), 2000);
-      }
-    });
-  };
 
   // PQMesh Distributed Cross-Medium Telemetry & Peer Broadcast
   const loadFleetMesh = async () => {
@@ -3707,49 +2918,6 @@ export default function Home() {
     });
   };
 
-  // Single File Picker Handler (loads file content into editor for inspection and audit)
-  const startSingleFilePicker = async () => {
-    setError(null);
-    setIsFolderLoading(true);
-    setLoadingProgressText("Selecting...");
-    try {
-      const fileData = await pickSingleFile((msg) => setLoadingProgressText(msg));
-      if (!fileData) return; // user cancelled dialog
-
-      if (fileData.isBinary || isBinaryFileName(fileData.name) || (fileData.file && isBinaryFileName(fileData.file.name))) {
-        if (fileData.file) {
-          await processAndScanBinaryFile(fileData.file);
-          return;
-        }
-      }
-
-      // Multi-layer Sniffer: Check if chosen file is an exported report (PQCanary JSON, CBOM, SARIF, CSV, HTML)
-      if (isReportContent(fileData.content, fileData.name)) {
-        const bundle = parseReportFile(fileData.content, fileData.name);
-        if (bundle) {
-          applyImportedReportBundle(bundle, fileData.name);
-          return;
-        }
-      }
-
-      setLoadingProgressText(`Loading ${fileData.name}...`);
-      await new Promise(r => setTimeout(r, 20));
-      setUniversalInput(fileData.content);
-      autoResizeTextarea();
-      setDetectedTypeLabel(analyzeInputType(fileData.content));
-      if (textareaRef) {
-        requestAnimationFrame(() => textareaRef.focus({ preventScroll: true }));
-      }
-      await runUnifiedAudit();
-      scrollToReport();
-    } catch (err: any) {
-      if (err?.name === "AbortError" || err?.message?.includes("aborted")) return;
-      setError(err?.message || String(err));
-    } finally {
-      setIsFolderLoading(false);
-      setLoadingProgressText("");
-    }
-  };
 
   // Dedicated File Picker Handler (Single or Multiple Files)
   const startFilePickerScan = async () => {
@@ -3874,8 +3042,6 @@ export default function Home() {
   // Drag and Drop Handler (automatically understands folder vs file)
   const handleDrop = async (e: DragEvent) => {
     e.preventDefault();
-    setIsDragOver(false);
-    setIsDraggingFile(false);
     if (isScanning() || isFolderLoading()) return;
 
     const items = e.dataTransfer?.items;
@@ -4052,90 +3218,6 @@ export default function Home() {
     }
   };
 
-  // Signal tracking expanded step-by-step code tutorial index in diagnostics
-  const [expandedTutorialIndex, setExpandedTutorialIndex] = createSignal<number | null>(null);
-
-  // Generate step-by-step code tutorial & exact fix instructions
-  const getRemediationTutorial = (f: ComprehensiveFinding) => {
-    const vClass = (f.vulnerability_class || "").toLowerCase();
-    const desc = (f.description || "").toLowerCase();
-
-    if (vClass.includes("hsts") || vClass.includes("transport layer security") || desc.includes("http://") || vClass.includes("tls")) {
-      return {
-        title: "TLS 1.3 & HSTS Security Hardening",
-        beforeCode: `// Insecure HTTP Server Configuration\nconst app = express();\napp.listen(80); // Cleartext transmission`,
-        afterCode: `// Compliant HSTS & TLS 1.3 Configuration\nconst https = require('https');\napp.use((req, res, next) => {\n  res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');\n  res.setHeader('Content-Security-Policy', "default-src 'self'");\n  next();\n});\nhttps.createServer(tlsOptions, app).listen(443);`,
-        steps: [
-          "1. Configure TLS 1.3 listener on port 443 with a valid X.509 certificate.",
-          "2. Add 'Strict-Transport-Security: max-age=31536000; includeSubDomains; preload' header.",
-          "3. Configure reverse proxy (NGINX / Cloudflare) to support X25519_Kyber768 hybrid key exchange."
-        ]
-      };
-    }
-
-    if (vClass.includes("md5") || vClass.includes("sha1") || vClass.includes("sha-1") || desc.includes("md5") || desc.includes("sha1")) {
-      return {
-        title: "Migrate Unsafe Hash Functions (MD5/SHA1 -> SHA-256)",
-        beforeCode: `// Deprecated MD5 / SHA-1\nconst crypto = require('crypto');\nconst hash = crypto.createHash('md5').update(secret).digest('hex');`,
-        afterCode: `// Post-Quantum Compliant SHA-256\nconst crypto = require('crypto');\nconst hash = crypto.createHash('sha256').update(secret).digest('hex');`,
-        steps: [
-          "1. Replace 'md5' or 'sha1' string literals with 'sha256' or 'sha512'.",
-          "2. Update stored digest column lengths in database (SHA-256 requires 64 hex characters).",
-          "3. For user passwords, migrate to salted Argon2id or PBKDF2."
-        ]
-      };
-    }
-
-    if (vClass.includes("rsa") || vClass.includes("ecdsa") || vClass.includes("ecdh") || desc.includes("rsa") || desc.includes("ecdsa")) {
-      return {
-        title: "Migrate Classical Public Key (RSA/ECDSA -> NIST FIPS 203 ML-KEM)",
-        beforeCode: `// Classical RSA 2048 (Broken by Shor's Algorithm)\nconst { generateKeyPairSync } = require('crypto');\nconst { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });`,
-        afterCode: `// Post-Quantum FIPS 203 ML-KEM-768 Encapsulation\nimport { ml_kem768 } from '@noble/post-quantum/ml-kem';\nconst [alicePk, aliceSk] = ml_kem768.keygen();\nconst { cipherText, sharedSecret } = ml_kem768.encapsulate(alicePk);`,
-        steps: [
-          "1. Import a NIST FIPS 203/204 compliant library (`@noble/post-quantum` or Rust `pqcrypto`).",
-          "2. Replace RSA key generation with ML-KEM-768 (KEM) or ML-DSA-65 (Digital Signatures).",
-          "3. Update key storage structures to support post-quantum public key sizes (ML-KEM-768 PK = 1184 bytes)."
-        ]
-      };
-    }
-
-    if (vClass.includes("des") || vClass.includes("rc4") || vClass.includes("ecb") || desc.includes("des") || desc.includes("rc4")) {
-      return {
-        title: "Migrate Legacy Symmetric Ciphers (DES/RC4 -> AES-256-GCM)",
-        beforeCode: `// Insecure ECB mode / DES cipher\nconst cipher = crypto.createCipheriv('des-ecb', key, null);`,
-        afterCode: `// AES-256-GCM Authenticated Encryption\nconst iv = crypto.randomBytes(12);\nconst cipher = crypto.createCipheriv('aes-256-gcm', key, iv);\nconst encrypted = Buffer.concat([cipher.update(data), cipher.final()]);\nconst authTag = cipher.getAuthTag();`,
-        steps: [
-          "1. Replace 'des-ecb' / 'rc4' with 'aes-256-gcm' or 'chacha20-poly1305'.",
-          "2. Always generate a fresh 12-byte random IV per encryption call.",
-          "3. Append the 16-byte authentication tag to ciphertext for authenticated integrity verification."
-        ]
-      };
-    }
-
-    if (vClass.includes("entropy") || vClass.includes("random") || desc.includes("math.random") || desc.includes("secret")) {
-      return {
-        title: "Replace Weak PRNG (Math.random -> CSPRNG)",
-        beforeCode: `// Predictable Math.random()\nconst nonce = Math.random().toString(36).substring(2);`,
-        afterCode: `// Cryptographically Secure PRNG\nconst array = new Uint8Array(16);\ncrypto.getRandomValues(array);\nconst nonce = Array.from(array, b => b.toString(16).padStart(2, '0')).join('');`,
-        steps: [
-          "1. Replace `Math.random()` calls with `crypto.getRandomValues()` in browser.",
-          "2. In Node.js environments, use `crypto.randomBytes(n)`.",
-          "3. Ensure secret tokens have at least 128 bits (16 bytes) of entropy."
-        ]
-      };
-    }
-
-    return {
-      title: `Step-by-Step Remediation (${f.vulnerability_class})`,
-      beforeCode: `// Location: ${f.file_path}:L${f.line_number}\n// Vulnerability: ${f.description}`,
-      afterCode: `// Remediation: ${f.remediation}\n// Compliant with NIST FIPS 203/204 Post-Quantum Security Standards.`,
-      steps: [
-        `1. Inspect file ${f.file_path} around line ${f.line_number}.`,
-        `2. ${f.remediation}`,
-        "3. Re-run `pqcanary scan` to verify compliance."
-      ]
-    };
-  };
 
   const isCompactMobile = () => isMobileDevice() || windowWidth() <= 640;
 
@@ -4233,7 +3315,6 @@ export default function Home() {
     outline: "none",
     transition: "background-color 0.28s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.28s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.28s cubic-bezier(0.16, 1, 0.3, 1), color 0.28s cubic-bezier(0.16, 1, 0.3, 1)"
   });
-  const themeSidebarInputStyle = themeSidebarFieldStyle;
 
   return (
     <div
@@ -4354,710 +3435,6 @@ export default function Home() {
       <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous" />
       <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;600&family=Outfit:wght@200;300;400;500;600&family=Space+Grotesk:wght@300;400;500&family=Syne:wght@300;400;500;600&display=swap" rel="stylesheet" />
 
-      {/* Global Viewport CSS, Selection Styles & Smooth Theme Transitions */}
-      <style>{`
-        html {
-          font-size: 16px;
-        }
-        @media (max-width: 640px) {
-          html {
-            font-size: 15px;
-          }
-        }
-
-        html, body, #root, #app {
-          margin: 0 !important;
-          padding: 0 !important;
-          width: 100% !important;
-          max-width: 100% !important;
-          min-height: 100vh !important;
-          min-height: 100dvh !important;
-          overscroll-behavior: none !important;
-          background-color: ${isDarkMode() ? "#000000" : "#FFFFFF"} !important;
-          color-scheme: ${isDarkMode() ? "dark" : "light"} !important;
-          box-sizing: border-box !important;
-          transition: background-color 0.28s cubic-bezier(0.16, 1, 0.3, 1), color 0.28s cubic-bezier(0.16, 1, 0.3, 1) !important;
-          user-select: text !important;
-          -webkit-user-select: text !important;
-          overflow-anchor: none !important;
-        }
-        .pq-copy-icon-btn:hover {
-          transform: scale(1.08);
-          border-color: rgba(245, 158, 11, 0.45) !important;
-        }
-        .pq-copy-icon-btn:active {
-          transform: scale(0.93);
-        }
-        .pq-clickable-code {
-          cursor: pointer !important;
-          transition: border-color 0.2s ease, box-shadow 0.2s ease !important;
-        }
-        .pq-clickable-code:hover {
-          border-color: rgba(245, 158, 11, 0.42) !important;
-        }
-        @media (hover: none) and (pointer: coarse) {
-          .pq-desktop-only-control {
-            display: none !important;
-          }
-        }
-        [data-unified-sidebar] input,
-        [data-unified-sidebar] select {
-          font-family: inherit !important;
-          font-size: 0.85rem !important;
-        }
-        @media (max-width: 640px) {
-          [data-unified-sidebar] input,
-          [data-unified-sidebar] select {
-            font-size: 0.8rem !important;
-          }
-        }
-        #universal-audit-input,
-        #primary-input-container {
-          font-size: clamp(1rem, 2.2vw, 1.25rem) !important;
-          overflow-anchor: none !important;
-        }
-        input[type=number]::-webkit-inner-spin-button,
-        input[type=number]::-webkit-outer-spin-button {
-          -webkit-appearance: none !important;
-          margin: 0 !important;
-        }
-        input[type=number] {
-          -moz-appearance: textfield !important;
-          appearance: textfield !important;
-        }
-        ::selection {
-          background: rgba(245, 158, 11, 0.35) !important;
-          color: inherit !important;
-        }
-        ::-webkit-scrollbar {
-          width: 0px !important;
-          height: 0px !important;
-          background: transparent !important;
-          display: none !important;
-        }
-        ::-webkit-scrollbar-button {
-          width: 0px !important;
-          height: 0px !important;
-          background: transparent !important;
-          display: none !important;
-        }
-        ::-webkit-scrollbar-track {
-          background: transparent !important;
-        }
-        ::-webkit-scrollbar-corner {
-          background: transparent !important;
-        }
-        ::-webkit-scrollbar-thumb {
-          background: transparent !important;
-        }
-        * {
-          scrollbar-width: none !important;
-          -ms-overflow-style: none !important;
-        }
-        *, *::before, *::after {
-          box-sizing: border-box;
-          transition: background-color 0.28s cubic-bezier(0.16, 1, 0.3, 1), color 0.28s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.28s cubic-bezier(0.16, 1, 0.3, 1);
-        }
-        button {
-          font-family: inherit;
-          cursor: pointer;
-        }
-
-        /* Dedicated Tab Buttons in Unified Sidebar: rock-solid stability, zero scale on hover/active, buttery smooth color transitions */
-        .pq-tab-btn {
-          background: transparent !important;
-          border: none !important;
-          cursor: pointer !important;
-          padding: 0.4rem 0.2rem 0.65rem 0.2rem !important;
-          font-family: 'Syne', sans-serif !important;
-          font-size: clamp(1.05rem, 2.5vw, 1.25rem) !important;
-          position: relative !important;
-          display: flex !important;
-          align-items: center !important;
-          gap: 0.45rem !important;
-          outline: none !important;
-          transform: none !important;
-          user-select: none;
-          -webkit-user-select: none;
-          transition: color 0.35s ease !important;
-        }
-        .pq-tab-btn,
-        .pq-tab-btn span:not(.pq-tab-indicator),
-        .pq-tab-badge {
-          transition: color 0.35s ease, background-color 0.35s ease !important;
-        }
-        .pq-tab-btn,
-        .pq-tab-btn:hover,
-        .pq-tab-btn:active,
-        .pq-tab-btn:focus {
-          transform: none !important;
-        }
-        .pq-tab-btn.is-active {
-          cursor: default !important;
-          transform: none !important;
-        }
-        .pq-tab-btn.is-active:hover,
-        .pq-tab-btn.is-active:active {
-          transform: none !important;
-        }
-        .pq-tab-badge {
-          display: inline-flex !important;
-          align-items: center !important;
-        }
-        .pq-tab-btn:not(.is-active):hover,
-        .pq-tab-btn:not(.is-active):hover span:not(.pq-tab-indicator) {
-          color: #F59E0B !important;
-          transition: color 0.25s ease, background-color 0.25s ease !important;
-        }
-        .pq-tab-btn:not(.is-active):hover .pq-tab-badge {
-          background-color: rgba(245, 158, 11, 0.18) !important;
-          color: #F59E0B !important;
-          transition: color 0.25s ease, background-color 0.25s ease !important;
-        }
-
-        /* Interactive Scale Effects for Logo, Burger, Picker, and Navigation Buttons */
-        #btn-logo-toggle,
-        #btn-toggle-menu,
-        #btn-folder-picker,
-        #btn-file-picker,
-        #btn-binary-picker,
-        #btn-audit-system,
-        #btn-audit-host,
-        #btn-runtime-processes,
-        #btn-hndl-advisor,
-        #btn-fleet-mesh,
-        #btn-compare-baseline,
-        .pq-nav-arrow-btn {
-          transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1),
-                      opacity 0.35s cubic-bezier(0.16, 1, 0.3, 1),
-                      box-shadow 0.22s cubic-bezier(0.16, 1, 0.3, 1),
-                      filter 0.22s cubic-bezier(0.16, 1, 0.3, 1),
-                      color 0.2s ease !important;
-          will-change: transform, opacity;
-          transform-origin: center;
-        }
-
-        #btn-logo-toggle:hover,
-        #btn-toggle-menu:not(.pq-btn-hidden):hover,
-        #btn-folder-picker:not(:disabled):hover,
-        #btn-file-picker:not(:disabled):hover,
-        #btn-binary-picker:not(:disabled):hover,
-        #btn-audit-system:not(:disabled):hover,
-        #btn-audit-host:not(:disabled):hover,
-        #btn-runtime-processes:not(:disabled):hover,
-        #btn-hndl-advisor:not(:disabled):hover,
-        #btn-fleet-mesh:not(:disabled):hover,
-        #btn-compare-baseline:not(:disabled):hover,
-        .pq-nav-arrow-btn:not(.pq-arrow-hidden):hover {
-          transform: scale(1.06) !important;
-        }
-
-        #btn-logo-toggle:hover {
-          filter: drop-shadow(0 0 16px rgba(245, 158, 11, 0.45)) !important;
-        }
-
-        #btn-logo-toggle:active,
-        #btn-toggle-menu:not(.pq-btn-hidden):active,
-        #btn-folder-picker:not(:disabled):active,
-        #btn-file-picker:not(:disabled):active,
-        #btn-binary-picker:not(:disabled):active,
-        #btn-audit-system:not(:disabled):active,
-        #btn-audit-host:not(:disabled):active,
-        #btn-runtime-processes:not(:disabled):active,
-        #btn-hndl-advisor:not(:disabled):active,
-        #btn-fleet-mesh:not(:disabled):active,
-        #btn-compare-baseline:not(:disabled):active,
-        .pq-nav-arrow-btn:not(.pq-arrow-hidden):active {
-          transform: scale(0.94) !important;
-          transition: transform 0.08s ease-out !important;
-        }
-
-        /* Smooth Hide / Show Transitions for Navigation Arrows */
-        .pq-nav-arrow-btn.pq-arrow-hidden {
-          opacity: 0 !important;
-          transform: scale(0.8) !important;
-          pointer-events: none !important;
-        }
-
-        /* Smooth Hide / Show Transitions for Burger Menu (Hidden on Landing Page) */
-        #btn-toggle-menu.pq-btn-hidden {
-          opacity: 0 !important;
-          transform: scale(0.8) !important;
-          pointer-events: none !important;
-          display: none !important;
-        }
-
-        /* Morphing Views Stack Layout */
-        .pq-views-container {
-          display: grid;
-          grid-template-columns: 100%;
-          grid-template-rows: auto;
-          width: 100%;
-        }
-        .pq-views-container > * {
-          grid-column: 1;
-          grid-row: 1;
-        }
-
-        /* Reset & Export Buttons (Retain Standard Inward Depress Animation) */
-        #btn-reset-audit,
-        .pq-export-btn {
-          transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s cubic-bezier(0.16, 1, 0.3, 1) !important;
-          will-change: transform;
-          transform-origin: center;
-        }
-        #btn-reset-audit:not(:disabled):hover,
-        .pq-export-btn:not(:disabled):hover {
-          transform: scale(1.06) !important;
-        }
-        #btn-reset-audit:not(:disabled):active,
-        .pq-export-btn:not(:disabled):active {
-          transform: scale(0.94) !important;
-          transition: transform 0.08s ease-out !important;
-        }
-        #btn-toggle-menu,
-        #btn-toggle-menu:hover,
-        #btn-toggle-menu:active,
-        #btn-toggle-menu:focus,
-        #btn-toggle-menu:focus-visible,
-        #btn-folder-picker,
-        #btn-folder-picker:hover,
-        #btn-folder-picker:active,
-        #btn-folder-picker:focus,
-        #btn-folder-picker:focus-visible,
-        #btn-file-picker,
-        #btn-file-picker:hover,
-        #btn-file-picker:active,
-        #btn-file-picker:focus,
-        #btn-file-picker:focus-visible,
-        #btn-binary-picker,
-        #btn-binary-picker:hover,
-        #btn-binary-picker:active,
-        #btn-binary-picker:focus,
-        #btn-binary-picker:focus-visible,
-        #btn-audit-system,
-        #btn-audit-system:hover,
-        #btn-audit-system:active,
-        #btn-audit-system:focus,
-        #btn-audit-system:focus-visible,
-        #btn-audit-host,
-        #btn-audit-host:hover,
-        #btn-audit-host:active,
-        #btn-audit-host:focus,
-        #btn-audit-host:focus-visible,
-        #btn-runtime-processes,
-        #btn-runtime-processes:hover,
-        #btn-runtime-processes:active,
-        #btn-runtime-processes:focus,
-        #btn-runtime-processes:focus-visible,
-        #btn-hndl-advisor,
-        #btn-hndl-advisor:hover,
-        #btn-hndl-advisor:active,
-        #btn-hndl-advisor:focus,
-        #btn-hndl-advisor:focus-visible,
-        #btn-fleet-mesh,
-        #btn-fleet-mesh:hover,
-        #btn-fleet-mesh:active,
-        #btn-fleet-mesh:focus,
-        #btn-fleet-mesh:focus-visible,
-        #btn-compare-baseline,
-        #btn-compare-baseline:hover,
-        #btn-compare-baseline:active,
-        #btn-compare-baseline:focus,
-        #btn-compare-baseline:focus-visible {
-          background: transparent !important;
-        }
-
-        #input-rules-search {
-          padding-left: 2.6rem !important;
-          padding-right: 2.6rem !important;
-        }
-
-        /* Top and Bottom Scroll Fade Mask for Scrollable Containers (Sidebar) */
-        .pq-scroll-fade-mask {
-          mask-image: linear-gradient(to bottom, transparent 0px, black 36px, black calc(100% - 36px), transparent 100%);
-          -webkit-mask-image: linear-gradient(to bottom, transparent 0px, black 36px, black calc(100% - 36px), transparent 100%);
-        }
-
-        /* Viewport Dynamic Scroll Fade Masks for Main Content Scroller */
-        .pq-main-scroll-mask-none {
-          mask-image: none !important;
-          -webkit-mask-image: none !important;
-        }
-
-        .pq-main-scroll-mask {
-          mask-image: linear-gradient(
-            to bottom,
-            transparent 0px,
-            rgba(0, 0, 0, 0.08) 10px,
-            rgba(0, 0, 0, 0.35) 24px,
-            rgba(0, 0, 0, 0.8) 38px,
-            black 50px,
-            black calc(100% - 50px),
-            rgba(0, 0, 0, 0.8) calc(100% - 38px),
-            rgba(0, 0, 0, 0.35) calc(100% - 24px),
-            rgba(0, 0, 0, 0.08) calc(100% - 10px),
-            transparent 100%
-          );
-          -webkit-mask-image: linear-gradient(
-            to bottom,
-            transparent 0px,
-            rgba(0, 0, 0, 0.08) 10px,
-            rgba(0, 0, 0, 0.35) 24px,
-            rgba(0, 0, 0, 0.8) 38px,
-            black 50px,
-            black calc(100% - 50px),
-            rgba(0, 0, 0, 0.8) calc(100% - 38px),
-            rgba(0, 0, 0, 0.35) calc(100% - 24px),
-            rgba(0, 0, 0, 0.08) calc(100% - 10px),
-            transparent 100%
-          );
-        }
-
-        .pq-main-scroll-mask-top-solid {
-          mask-image: linear-gradient(
-            to bottom,
-            black 0px,
-            black calc(100% - 50px),
-            rgba(0, 0, 0, 0.8) calc(100% - 38px),
-            rgba(0, 0, 0, 0.35) calc(100% - 24px),
-            rgba(0, 0, 0, 0.08) calc(100% - 10px),
-            transparent 100%
-          );
-          -webkit-mask-image: linear-gradient(
-            to bottom,
-            black 0px,
-            black calc(100% - 50px),
-            rgba(0, 0, 0, 0.8) calc(100% - 38px),
-            rgba(0, 0, 0, 0.35) calc(100% - 24px),
-            rgba(0, 0, 0, 0.08) calc(100% - 10px),
-            transparent 100%
-          );
-        }
-
-        .pq-main-scroll-mask-bottom-solid {
-          mask-image: linear-gradient(
-            to bottom,
-            transparent 0px,
-            rgba(0, 0, 0, 0.08) 10px,
-            rgba(0, 0, 0, 0.35) 24px,
-            rgba(0, 0, 0, 0.8) 38px,
-            black 50px,
-            black 100%
-          );
-          -webkit-mask-image: linear-gradient(
-            to bottom,
-            transparent 0px,
-            rgba(0, 0, 0, 0.08) 10px,
-            rgba(0, 0, 0, 0.35) 24px,
-            rgba(0, 0, 0, 0.8) 38px,
-            black 50px,
-            black 100%
-          );
-        }
-
-        /* Sleek subtle scrollbar for universal audit input when large multiline text is entered */
-        #universal-audit-input::-webkit-scrollbar {
-          width: 5px;
-        }
-        #universal-audit-input::-webkit-scrollbar-track {
-          background: transparent;
-        }
-        #universal-audit-input::-webkit-scrollbar-thumb {
-          background: rgba(245, 158, 11, 0.28);
-          border-radius: 9999px;
-        }
-        #universal-audit-input::-webkit-scrollbar-thumb:hover {
-          background: rgba(245, 158, 11, 0.55);
-        }
-
-        /* Dropdown Button smooth transitions & focus reset */
-        .pq-dropdown-btn {
-          outline: none !important;
-          transition: background-color 220ms cubic-bezier(0.16, 1, 0.3, 1),
-                      border-color 220ms cubic-bezier(0.16, 1, 0.3, 1),
-                      border-bottom-left-radius 220ms cubic-bezier(0.16, 1, 0.3, 1),
-                      border-bottom-right-radius 220ms cubic-bezier(0.16, 1, 0.3, 1),
-                      box-shadow 220ms cubic-bezier(0.16, 1, 0.3, 1) !important;
-        }
-
-        .pq-dropdown-btn:focus,
-        .pq-dropdown-btn:focus-visible {
-          outline: none !important;
-        }
-
-        .pq-dropdown-option-btn:focus,
-        .pq-dropdown-option-btn:focus-visible {
-          outline: none !important;
-        }
-
-        .pq-dropdown-container {
-          height: 36px;
-          line-height: 1;
-        }
-
-        /* Field extension utilities for corner morphing — top corners NEVER change, only bottom corners unround */
-        .field-extension-closed {
-          border-top-left-radius: 20px !important;
-          border-top-right-radius: 20px !important;
-          border-bottom-left-radius: 20px !important;
-          border-bottom-right-radius: 20px !important;
-        }
-
-        .field-extension-open {
-          border-top-left-radius: 20px !important;
-          border-top-right-radius: 20px !important;
-          border-bottom-left-radius: 0px !important;
-          border-bottom-right-radius: 0px !important;
-          border-bottom-color: transparent !important;
-        }
-
-        .pq-dropdown-panel {
-          border-top-left-radius: 0px !important;
-          border-top-right-radius: 0px !important;
-          border-bottom-left-radius: 20px !important;
-          border-bottom-right-radius: 20px !important;
-          border-top: none !important;
-        }
-
-        /* Dropdown option hover: Background color MUST NOT change; only text label scales smoothly */
-        .pq-dropdown-option-btn:not(.is-selected):hover {
-          background-color: transparent !important;
-        }
-        .pq-dropdown-option-btn:hover .pq-dropdown-option-label {
-          transform: scale(1.04);
-          transform-origin: left;
-          transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
-        }
-        .pq-dropdown-option-btn:hover .pq-dropdown-option-count {
-          transform: scale(1.04);
-          transform-origin: right;
-          transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
-        }
-
-        /* Smooth pure opacity fade for reset filters button */
-        #btn-reset-rules-filter {
-          transition: opacity 0.28s cubic-bezier(0.16, 1, 0.3, 1), visibility 0.28s !important;
-        }
-        #btn-reset-rules-filter:hover {
-          text-decoration: underline;
-        }
-
-        /* Solid Amber Text Caret on ALL inputs and textareas (100% Native, Pixel-Perfect Alignment) */
-        textarea,
-        input[type="text"],
-        input[type="password"],
-        input[type="number"],
-        input[type="search"] {
-          caret-color: #F59E0B !important;
-        }
-
-        /* Non-blocking Visual Feedback Spinner */
-        @keyframes pq-spin {
-          from { transform: rotate(0deg); }
-          to { transform: rotate(360deg); }
-        }
-        .pq-spinner {
-          animation: pq-spin 0.8s linear infinite;
-        }
-
-        /* Fluid Pill Entrance Animation for Selecting / Loading */
-        @keyframes pq-pill-entrance {
-          0% {
-            opacity: 0;
-            transform: translateY(-8px) scale(0.96);
-          }
-          100% {
-            opacity: 1;
-            transform: translateY(0) scale(1);
-          }
-        }
-
-        /* Fluid Scale Entrance Animation for Flyout Popover */
-        @keyframes pqFadeInScale {
-          0% {
-            opacity: 0;
-            transform: translateX(-50%) translateY(6px) scale(0.96);
-          }
-          100% {
-            opacity: 1;
-            transform: translateX(-50%) translateY(0) scale(1);
-          }
-        }
-
-        /* Fluid Report Entrance Animation (Sliding and Fading In) */
-        @keyframes pq-report-entrance {
-          0% {
-            opacity: 0;
-            transform: translateY(28px);
-          }
-          100% {
-            opacity: 1;
-            transform: translateY(0);
-          }
-        }
-
-        @keyframes pq-fade-slide-in {
-          0% {
-            opacity: 0;
-            transform: translateY(24px);
-          }
-          100% {
-            opacity: 1;
-            transform: translateY(0);
-          }
-        }
-
-        /* Launch Audit Button: unclipped scale & smooth blooming amber glow */
-        #btn-launch-audit {
-          box-shadow: 0 2px 10px rgba(245, 158, 11, 0.28) !important;
-          transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.22s cubic-bezier(0.16, 1, 0.3, 1), filter 0.2s ease !important;
-          will-change: transform, box-shadow;
-          transform-origin: center;
-        }
-        #btn-launch-audit:not(:disabled):hover {
-          transform: scale(1.05) !important;
-          box-shadow: 0 6px 22px rgba(245, 158, 11, 0.45) !important;
-        }
-        #btn-launch-audit:not(:disabled):active {
-          transform: scale(0.95) !important;
-          box-shadow: 0 2px 8px rgba(245, 158, 11, 0.3) !important;
-          transition: transform 0.08s ease-out, box-shadow 0.08s ease-out !important;
-        }
-
-        /* Ultra-Smooth Native Tumbler Switch Animation (100% GPU Composite, Zero Reflow) */
-        .pq-tumbler-label {
-          position: relative;
-          display: inline-block;
-          width: 42px;
-          height: 24px;
-          cursor: pointer;
-          flex-shrink: 0;
-          user-select: none;
-          -webkit-user-select: none;
-          -webkit-tap-highlight-color: transparent;
-          transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1) !important;
-          will-change: transform;
-          transform-origin: center;
-        }
-        .pq-tumbler-label:hover {
-          transform: scale(1.06) !important;
-        }
-        .pq-tumbler-label:active {
-          transform: scale(0.95) !important;
-        }
-        .pq-tumbler-input {
-          position: absolute;
-          opacity: 0;
-          width: 0;
-          height: 0;
-          margin: 0;
-          pointer-events: none;
-        }
-        .pq-tumbler-track {
-          position: absolute;
-          inset: 0;
-          border-radius: 9999px;
-          background-color: ${isDarkMode() ? "rgba(255, 255, 255, 0.16)" : "rgba(0, 0, 0, 0.14)"};
-          transition: background-color 0.28s cubic-bezier(0.16, 1, 0.3, 1) !important;
-          will-change: background-color;
-          pointer-events: none;
-        }
-        .pq-tumbler-input:checked + .pq-tumbler-track {
-          background-color: #F59E0B !important;
-        }
-        .pq-tumbler-knob {
-          position: absolute;
-          height: 20px;
-          width: 20px;
-          left: 2px;
-          top: 1.9px;
-          background-color: #ffffff;
-          border-radius: 50%;
-          box-shadow: 0 0.5px 2px rgba(0, 0, 0, 0.2), 0 0 1px rgba(0, 0, 0, 0.15);
-          transform: translate3d(0, 0, 0);
-          transform-origin: center;
-          transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1) !important;
-          will-change: transform;
-          pointer-events: none;
-        }
-        .pq-tumbler-input:checked + .pq-tumbler-track .pq-tumbler-knob {
-          transform: translate3d(18px, 0, 0) !important;
-        }
-        .pq-tumbler-label:active .pq-tumbler-knob {
-          transform: translate3d(0, 0, 0) scale(0.92) !important;
-        }
-        .pq-tumbler-label:active .pq-tumbler-input:checked + .pq-tumbler-track .pq-tumbler-knob {
-          transform: translate3d(18px, 0, 0) scale(0.92) !important;
-        }
-
-        /* Mobile Responsive Sizing: Tumblers, Buttons & Icons */
-        @media (max-width: 640px) {
-          .pq-tumbler-label {
-            width: 36px !important;
-            height: 20px !important;
-          }
-          .pq-tumbler-knob {
-            height: 16px !important;
-            width: 16px !important;
-            left: 2px !important;
-            top: 1.8px !important;
-          }
-          .pq-tumbler-input:checked + .pq-tumbler-track .pq-tumbler-knob {
-            transform: translate3d(16px, 0, 0) !important;
-          }
-          .pq-tumbler-label:active .pq-tumbler-knob {
-            transform: translate3d(0, 0, 0) scale(0.92) !important;
-          }
-          .pq-tumbler-label:active .pq-tumbler-input:checked + .pq-tumbler-track .pq-tumbler-knob {
-            transform: translate3d(16px, 0, 0) scale(0.92) !important;
-          }
-
-          #btn-toggle-menu {
-            width: 36px !important;
-            height: 36px !important;
-          }
-          #btn-toggle-menu svg {
-            width: 18px !important;
-            height: 18px !important;
-          }
-          #btn-folder-picker {
-            width: 38px !important;
-            height: 38px !important;
-          }
-          #btn-launch-audit {
-            height: 38px !important;
-            padding: 0 1.4rem !important;
-            font-size: 0.85rem !important;
-          }
-        }
-
-        textarea {
-          resize: none !important;
-          tab-size: 2 !important;
-          -moz-tab-size: 2 !important;
-          white-space: pre-wrap !important;
-          word-break: break-word !important;
-          user-select: text !important;
-          -webkit-user-select: text !important;
-          cursor: text !important;
-        }
-
-        pre, code, div, p, span, li, h1, h2, h3 {
-          user-select: text !important;
-          -webkit-user-select: text !important;
-        }
-        pre, code {
-          white-space: pre-wrap !important;
-          word-break: break-all !important;
-        }
-        @media print {
-          body { background: #fff !important; color: #000 !important; }
-          #bg-gradient-light, #bg-gradient-dark, [data-unified-sidebar], #action-controls-row, .skip-link { display: none !important; }
-          header, section, button, select, textarea { background: #fff !important; color: #000 !important; border-color: #ccc !important; }
-          button { display: none !important; }
-        }
-      `}</style>
 
       {/* Dual Fixed Background Layers for Buttery Smooth Gradient Crossfade (Extended 160px past all edges for full-bleed iOS Safari) */}
       <div
@@ -5263,7 +3640,6 @@ export default function Home() {
               ref={primarySectionRef}
             id="primary-input-container"
             onDragOver={handleDragOver}
-            onDragLeave={handleDragLeave}
             onDrop={handleDrop}
             style={{
               background: "transparent",
@@ -5330,7 +3706,6 @@ export default function Home() {
                 id="universal-audit-input"
                 ref={textareaRef}
                 aria-label="Universal Post-Quantum Cryptographic Audit Input"
-                autofocus
                 spellcheck={false}
                 autocorrect="off"
                 autocapitalize="off"
@@ -5342,7 +3717,6 @@ export default function Home() {
                   const newVal = e.currentTarget.value;
                   const inputType = (e as any).inputType || "";
                   const isInsertion = inputType.startsWith("insert") || (!inputType && newVal.length > universalInput().length);
-                  const isDeletion = inputType.startsWith("delete") || newVal.length < universalInput().length;
                   const isPaste = inputType === "insertFromPaste";
                   const wasEmptyBefore = universalInput().trim().length === 0;
 
@@ -5776,3938 +4150,359 @@ export default function Home() {
             }}
           >
             <Show when={hasAudited()}>
-              {/* Executive Security Health & Actionable Recommendations Card */}
-              <section style={{
-                ...themeCloudyGlassStyle(),
-                padding: "clamp(1.25rem, 4vw, 2rem) clamp(1.1rem, 4vw, 2.25rem)",
-                "margin-top": "2.5rem",
-                "margin-bottom": "2rem",
-                isolation: "isolate",
-                contain: "paint",
-                animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
-              }}>
-                <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "flex-wrap": "wrap", gap: "1rem", "margin-bottom": "1.5rem" }}>
-                  <div>
-                    <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>Security Health Verdict</span>
-                    <div style={{ display: "flex", "align-items": "center", gap: "1.25rem", "margin-top": "0.3rem" }}>
-                      <span style={{
-                        "font-size": "3.25rem",
-                        "font-weight": "300",
-                        "font-family": "'Syne', sans-serif",
-                        color: securityGrade().color,
-                        "line-height": "1"
-                      }}>{securityGrade().grade}</span>
-                      <div>
-                        <h2 style={{ margin: 0, "font-size": "1.15rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>{securityGrade().status}</h2>
-                        <span style={{ "font-size": "0.78rem", color: themeSubTextColor(), "font-weight": "300" }}>
-                          {securityGrade().grade === "F"
-                            ? "Critical Post-Quantum Security Vulnerabilities Detected"
-                            : securityGrade().grade === "C"
-                              ? "Quantum-Vulnerable Classical Cryptography Present"
-                              : securityGrade().grade === "B"
-                                ? "Post-Quantum Migration Recommendations Identified"
-                                : securityGrade().grade === "A+"
-                                  ? "NIST FIPS 203 / FIPS 204 Post-Quantum Compliant Cryptography Verified"
-                                  : securityGrade().grade === "A-"
-                                    ? "Minor Cryptographic Configuration Notices Identified"
-                                    : securityGrade().grade === "N/A"
-                                      ? "No Cryptographic Assets or Code Found to Audit"
-                                      : "Zero Post-Quantum Security Vulnerabilities Detected"}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                  <div style={{ "text-align": "right", display: "flex", "flex-direction": "column", gap: "0.2rem" }}>
-                    <Show
-                      when={scanResults().length > 0}
-                      fallback={
-                        <Show
-                          when={runtimeProcessReport() || hostAuditReport()}
-                          fallback={
-                            <span style={{ "font-size": "0.825rem", color: themeSubTextColor(), "font-weight": "300" }}>Total Diagnostics: <strong style={{ color: themeTextColor(), "font-weight": "500" }}>0</strong></span>
-                          }
-                        >
-                          <span style={{ "font-size": "0.825rem", color: themeSubTextColor(), "font-weight": "300" }}>
-                            Host Audit: <strong style={{ color: themeTextColor(), "font-weight": "500" }}>{runtimeProcessReport() ? `${runtimeProcessReport()!.total_processes_inspected} Processes Inspected` : "System Environment"}</strong>
-                          </span>
-                        </Show>
-                      }
-                    >
-                      <span style={{ "font-size": "0.825rem", color: themeSubTextColor(), "font-weight": "300" }}>Total Diagnostics: <strong style={{ color: themeTextColor(), "font-weight": "500" }}>{scanResults().length}</strong></span>
-                    </Show>
-                    <Show when={scanDurationMs() !== null}>
-                      <span style={{ "font-size": "0.75rem", color: "#10b981", "font-weight": "400" }}>Duration: {scanDurationMs()}ms</span>
-                    </Show>
-                    <Show when={auditTimestamp()}>
-                      <span style={{ "font-size": "0.7rem", color: themeSubTextColor(), "font-weight": "300" }}>{auditTimestamp()}</span>
-                    </Show>
-                  </div>
-                </div>
-
-                <div style={{
-                  "background-color": isDarkMode() ? "rgba(0, 0, 0, 0.45)" : "rgba(255, 255, 255, 0.45)",
-                  padding: "1.1rem 1.3rem",
-                  "border-radius": "18px",
-                  border: isDarkMode() ? "1px solid rgba(0, 0, 0, 0.6)" : "1px solid rgba(255, 255, 255, 0.6)",
-                  "box-shadow": "inset 0 1px 2px rgba(0, 0, 0, 0.03)",
-                  transition: "background-color 0.28s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.28s cubic-bezier(0.16, 1, 0.3, 1)"
-                }}>
-                  <h3 style={{ margin: "0 0 0.6rem 0", "font-size": "0.825rem", color: "#d97706", "font-weight": "500", "letter-spacing": "0.02em", "font-family": "'Space Grotesk', sans-serif" }}>Actionable Recommendations</h3>
-                  <ul style={{ margin: 0, "padding-left": "1.1rem", color: themeTextColor(), "font-size": "0.85rem", "line-height": "1.6", "font-weight": "300" }}>
-                    <For each={securityGrade().recommendations}>
-                      {(rec) => <li style={{ "margin-bottom": "0.35rem" }}>{rec}</li>}
-                    </For>
-                  </ul>
-                </div>
-              </section>
-
-              {/* QRAMM 5-Dimension Migration Readiness Scorecard */}
-              <Show when={qrammScore()}>
-                <section style={{
-                  ...themeCloudyGlassStyle(),
-                  padding: "1.75rem 2rem",
-                  "margin-bottom": "2rem",
-                  animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
-                }}>
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.25rem", "flex-wrap": "wrap", gap: "1rem" }}>
-                    <div>
-                      <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        Standardized QRAMM Maturity Framework
-                      </span>
-                      <div style={{ display: "flex", "align-items": "center", gap: "1rem", "margin-top": "0.3rem" }}>
-                        <span style={{
-                          "font-size": "2.25rem",
-                          "font-weight": "300",
-                          "font-family": "'Syne', sans-serif",
-                          color: qrammScore()!.posture_level === "QUANTUM_RESILIENT" ? "#10b981" : qrammScore()!.posture_level === "TRANSITIONING" ? "#f59e0b" : "#ef4444"
-                        }}>
-                          {qrammScore()!.readiness_score}%
-                        </span>
-                        <div>
-                          <h3 style={{ margin: 0, "font-size": "1.05rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
-                            Quantum Migration Readiness Index
-                          </h3>
-                          <span style={{
-                            display: "inline-block",
-                            "margin-top": "0.2rem",
-                            padding: "0.15rem 0.55rem",
-                            "border-radius": "9999px",
-                            "font-size": "0.7rem",
-                            "font-weight": "600",
-                            "font-family": "'Space Grotesk', sans-serif",
-                            background: qrammScore()!.posture_level === "QUANTUM_RESILIENT" ? "rgba(16, 185, 129, 0.15)" : qrammScore()!.posture_level === "TRANSITIONING" ? "rgba(245, 158, 11, 0.15)" : "rgba(239, 68, 68, 0.15)",
-                            color: qrammScore()!.posture_level === "QUANTUM_RESILIENT" ? (isDarkMode() ? "#34d399" : "#047857") : qrammScore()!.posture_level === "TRANSITIONING" ? (isDarkMode() ? "#fbbf24" : "#b45309") : (isDarkMode() ? "#f87171" : "#b91c1c")
-                          }}>
-                            {qrammScore()!.posture_level.replace("_", " ")}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* 4 Quick Dimension Metric Pills */}
-                    <div style={{ display: "flex", gap: "0.6rem", "flex-wrap": "wrap" }}>
-                      <div style={{ ...themeSidebarCardStyle(), padding: "0.55rem 0.85rem", "text-align": "center", "min-width": "75px" }}>
-                        <div style={{ "font-size": "1.1rem", "font-weight": "600", color: "#10b981", "font-family": "'Syne', sans-serif" }}>{qrammScore()!.safe_count}</div>
-                        <div style={{ "font-size": "0.68rem", color: themeSubTextColor(), "font-weight": "400" }}>PQC Safe</div>
-                      </div>
-                      <div style={{ ...themeSidebarCardStyle(), padding: "0.55rem 0.85rem", "text-align": "center", "min-width": "75px" }}>
-                        <div style={{ "font-size": "1.1rem", "font-weight": "600", color: "#38bdf8", "font-family": "'Syne', sans-serif" }}>{qrammScore()!.hybrid_count}</div>
-                        <div style={{ "font-size": "0.68rem", color: themeSubTextColor(), "font-weight": "400" }}>Hybrid</div>
-                      </div>
-                      <div style={{ ...themeSidebarCardStyle(), padding: "0.55rem 0.85rem", "text-align": "center", "min-width": "75px" }}>
-                        <div style={{ "font-size": "1.1rem", "font-weight": "600", color: "#fbbf24", "font-family": "'Syne', sans-serif" }}>{qrammScore()!.partial_count}</div>
-                        <div style={{ "font-size": "0.68rem", color: themeSubTextColor(), "font-weight": "400" }}>Partial</div>
-                      </div>
-                      <div style={{ ...themeSidebarCardStyle(), padding: "0.55rem 0.85rem", "text-align": "center", "min-width": "75px" }}>
-                        <div style={{ "font-size": "1.1rem", "font-weight": "600", color: "#ef4444", "font-family": "'Syne', sans-serif" }}>{qrammScore()!.vulnerable_count}</div>
-                        <div style={{ "font-size": "0.68rem", color: themeSubTextColor(), "font-weight": "400" }}>Vulnerable</div>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* 5-Dimension Practice Breakdown Grid */}
-                  <div style={{
-                    display: "grid",
-                    "grid-template-columns": "repeat(auto-fit, minmax(180px, 1fr))",
-                    gap: "0.65rem",
-                    "padding-top": "1rem",
-                    "border-top": isDarkMode() ? "1px solid rgba(255, 255, 255, 0.08)" : "1px solid rgba(0, 0, 0, 0.08)"
-                  }}>
-                    <For each={Object.entries(qrammScore()!.practice_distribution)}>
-                      {([practice, count]) => (
-                        <div style={{ ...themeSidebarCardStyle(), padding: "0.65rem 0.85rem" }}>
-                          <div style={{ "font-size": "0.72rem", color: themeSubTextColor(), "font-weight": "400" }}>{practice}</div>
-                          <div style={{ "font-size": "0.95rem", "font-weight": "600", color: themeTextColor(), "margin-top": "0.15rem", "font-family": "'Space Grotesk', sans-serif" }}>
-                            {count} {count === 1 ? "asset" : "assets"}
-                          </div>
-                        </div>
-                      )}
-                    </For>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Diagnostic Results Grid */}
-              <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(min(100%, 340px), 1fr))", gap: "1.5rem", animation: "pq-report-entrance 0.65s cubic-bezier(0.16, 1, 0.3, 1) both" }}>
-
-                {/* Left Column: Security Findings, Remediation Patch, CBOM */}
-                <section style={{ display: "flex", "flex-direction": "column", gap: "1.5rem" }}>
-                  <div>
-                    <h2 style={{ "font-size": "0.95rem", "margin-bottom": "0.85rem", "font-weight": "500", color: themeSubTextColor(), "letter-spacing": "0.04em", "font-family": "'Space Grotesk', sans-serif", "text-transform": "uppercase" }}>
-                      Diagnostics ({scanResults().length})
-                    </h2>
-
-                    <Show when={scanResults().length === 0 && !isScanning() && !error()}>
-                      <Show
-                        when={hostAuditReport() || runtimeProcessReport()}
-                        fallback={
-                          <div style={{ ...themeCloudyGlassStyle(), padding: "1.25rem", color: "#10b981", "font-size": "0.85rem", "font-weight": "300" }}>
-                            Zero post-quantum security findings or cryptographic deficits detected in code input.
-                          </div>
-                        }
-                      >
-                        <div style={{ ...themeCloudyGlassStyle(), padding: "1.25rem", color: themeSubTextColor(), "font-size": "0.85rem", "font-weight": "300" }}>
-                          No static code findings (Host system audit active — see OS Cryptography and Runtime Inspection below).
-                        </div>
-                      </Show>
-                    </Show>
-
-                    <Show when={scanResults().length > 0}>
-                      <div style={{ display: "flex", "flex-direction": "column", gap: "0.875rem" }}>
-                        <For each={scanResults()}>
-                          {(result) => {
-                            const isCrit = result.severity === 'CRITICAL';
-                            const isHigh = result.severity === 'HIGH';
-                            const badgeBg = isCrit
-                              ? (isDarkMode() ? "rgba(239, 68, 68, 0.2)" : "#fee2e2")
-                              : isHigh
-                                ? (isDarkMode() ? "rgba(249, 115, 22, 0.2)" : "#ffedd5")
-                                : (isDarkMode() ? "rgba(245, 158, 11, 0.2)" : "#fef3c7");
-                            const badgeColor = isCrit
-                              ? (isDarkMode() ? "#f87171" : "#b91c1c")
-                              : isHigh
-                                ? (isDarkMode() ? "#fb923c" : "#c2410c")
-                                : (isDarkMode() ? "#fbbf24" : "#b45309");
-
-                            return (
-                              <div style={{
-                                ...themeCloudyGlassStyle(),
-                                padding: "1.25rem 1.35rem"
-                              }}>
-                                <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.6rem" }}>
-                                  <span style={{ color: themeTextColor(), "font-size": "0.9rem", "font-weight": "400" }}>{result.vulnerability_class}</span>
-                                  <span style={{
-                                    background: badgeBg,
-                                    color: badgeColor,
-                                    padding: "0.18rem 0.6rem",
-                                    "border-radius": "9999px",
-                                    "font-size": "0.7rem",
-                                    "font-weight": "600",
-                                    "font-family": "'Space Grotesk', sans-serif"
-                                  }}>
-                                    {result.severity}
-                                  </span>
-                                </div>
-
-                                <p style={{ margin: "0 0 0.65rem 0", color: themeSubTextColor(), "font-size": "0.85rem", "line-height": "1.5", "font-weight": "300" }}>{result.description}</p>
-
-                                <div style={{
-                                  "font-size": "0.78rem",
-                                  color: themeTextColor(),
-                                  background: isDarkMode() ? "rgba(0, 0, 0, 0.3)" : "rgba(255, 255, 255, 0.45)",
-                                  padding: "0.55rem 0.8rem",
-                                  "border-radius": "12px",
-                                  border: isDarkMode() ? "1px solid rgba(0, 0, 0, 0.5)" : "1px solid rgba(255, 255, 255, 0.5)",
-                                  "font-weight": "300"
-                                }}>
-                                  <strong style={{ color: isDarkMode() ? "#fbbf24" : "#92400e", "font-weight": "600" }}>Remediation:</strong> {result.remediation}
-                                </div>
-
-                                {/* Interactive Step-by-Step Code Tutorial Toggle */}
-                                {(() => {
-                                  const index = scanResults().indexOf(result);
-                                  const tutorial = getRemediationTutorial(result);
-                                  const isExpanded = () => expandedTutorialIndex() === index;
-
-                                  return (
-                                    <div style={{ "margin-top": "0.65rem" }}>
-                                      <button
-                                        id={`btn-tutorial-toggle-${index}`}
-                                        aria-expanded={isExpanded()}
-                                        onClick={() => setExpandedTutorialIndex(isExpanded() ? null : index)}
-                                        style={{
-                                          background: "transparent",
-                                          border: "none",
-                                          outline: "none",
-                                          padding: "0",
-                                          color: isDarkMode() ? "#34d399" : "#047857",
-                                          "font-size": "0.76rem",
-                                          "font-weight": "500",
-                                          cursor: "pointer",
-                                          display: "flex",
-                                          "align-items": "center",
-                                          gap: "0.35rem",
-                                          transition: "color 0.2s ease"
-                                        }}
-                                      >
-                                        <svg
-                                          width="14"
-                                          height="14"
-                                          viewBox="0 0 24 24"
-                                          fill="none"
-                                          stroke="currentColor"
-                                          stroke-width="2"
-                                          stroke-linecap="round"
-                                          stroke-linejoin="round"
-                                          style={{
-                                            transform: isExpanded() ? "rotate(180deg)" : "rotate(0deg)",
-                                            transition: "transform 0.28s cubic-bezier(0.16, 1, 0.3, 1)"
-                                          }}
-                                        >
-                                          <polyline points="6 9 12 15 18 9" />
-                                        </svg>
-                                        <span>{isExpanded() ? "Hide Code Fix Tutorial" : "View Step-by-Step Code Fix Tutorial"}</span>
-                                      </button>
-
-                                      {/* Smooth Sliding & Fading CSS Grid Accordion */}
-                                      <div style={{
-                                        display: "grid",
-                                        "grid-template-rows": isExpanded() ? "1fr" : "0fr",
-                                        transition: "grid-template-rows 0.35s cubic-bezier(0.16, 1, 0.3, 1)",
-                                        overflow: "hidden"
-                                      }}>
-                                        <div style={{
-                                          "min-height": 0,
-                                          opacity: isExpanded() ? 1 : 0,
-                                          transform: isExpanded() ? "translateY(0)" : "translateY(-8px)",
-                                          transition: "opacity 0.28s cubic-bezier(0.16, 1, 0.3, 1), transform 0.32s cubic-bezier(0.16, 1, 0.3, 1)"
-                                        }}>
-                                          <div style={{
-                                            "margin-top": "0.85rem",
-                                            "padding-top": "0.85rem",
-                                            "border-top": isDarkMode() ? "1px solid rgba(255, 255, 255, 0.08)" : "1px solid rgba(255, 255, 255, 0.5)",
-                                            display: "flex",
-                                            "flex-direction": "column",
-                                            gap: "0.75rem"
-                                          }}>
-                                            <h3 style={{ margin: 0, "font-size": "0.825rem", color: "#10b981", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                                              {tutorial.title}
-                                            </h3>
-
-                                            <div>
-                                              <span style={{ "font-size": "0.7rem", color: "#ef4444", "font-weight": "500" }}>Before (Vulnerable Code):</span>
-                                              <pre style={{
-                                                margin: "0.25rem 0 0 0",
-                                                padding: "0.6rem 0.8rem",
-                                                background: isDarkMode() ? "rgba(0, 0, 0, 0.3)" : "rgba(255, 255, 255, 0.5)",
-                                                "backdrop-filter": "blur(12px)",
-                                                "-webkit-backdrop-filter": "blur(12px)",
-                                                border: isDarkMode() ? "1px solid rgba(239, 68, 68, 0.2)" : "1px solid rgba(239, 68, 68, 0.25)",
-                                                color: "#ef4444",
-                                                "border-radius": "10px",
-                                                "font-size": "0.72rem",
-                                                "font-family": "monospace",
-                                                "white-space": "pre-wrap"
-                                              }}>
-                                                {tutorial.beforeCode}
-                                              </pre>
-                                            </div>
-
-                                            <div>
-                                              <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center" }}>
-                                                <span style={{ "font-size": "0.7rem", color: "#10b981", "font-weight": "500" }}>After (Post-Quantum Compliant Fix):</span>
-                                                <CopyIconButton
-                                                  text={() => tutorial.afterCode}
-                                                  label="Copy compliant fix snippet"
-                                                  isDarkMode={isDarkMode()}
-                                                />
-                                              </div>
-                                              <pre
-                                                class="pq-clickable-code"
-                                                onClick={(e) => copyOnCodeClick(e, tutorial.afterCode)}
-                                                title="Click to copy code"
-                                                style={{
-                                                  margin: "0.25rem 0 0 0",
-                                                  padding: "0.6rem 0.8rem",
-                                                  background: isDarkMode() ? "rgba(0, 0, 0, 0.3)" : "rgba(255, 255, 255, 0.5)",
-                                                  "backdrop-filter": "blur(12px)",
-                                                  "-webkit-backdrop-filter": "blur(12px)",
-                                                  border: isDarkMode() ? "1px solid rgba(16, 185, 129, 0.2)" : "1px solid rgba(16, 185, 129, 0.25)",
-                                                  color: isDarkMode() ? "#34d399" : "#047857",
-                                                  "border-radius": "10px",
-                                                  "font-size": "0.72rem",
-                                                  "font-family": "monospace",
-                                                  "white-space": "pre-wrap"
-                                                }}
-                                              >
-                                                {tutorial.afterCode}
-                                              </pre>
-                                            </div>
-
-                                            <div>
-                                              <span style={{ "font-size": "0.7rem", color: themeSubTextColor(), "font-weight": "500" }}>Migration Steps:</span>
-                                              <ul style={{ margin: "0.25rem 0 0 0", "padding-left": "1.1rem", "font-size": "0.73rem", color: themeTextColor(), "line-height": "1.5", "font-weight": "300" }}>
-                                                <For each={tutorial.steps}>
-                                                  {(step) => <li>{step}</li>}
-                                                </For>
-                                              </ul>
-                                            </div>
-                                          </div>
-                                        </div>
-                                      </div>
-                                    </div>
-                                  );
-                                })()}
-                              </div>
-                            );
-                          }}
-                        </For>
-                      </div>
-                    </Show>
-                  </div>
-
-                  {/* Autonomous Remediation Patch Output */}
-                  <Show when={patchDiff() && patchDiff() !== "(no changes)"}>
-                    <div>
-                      <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.5rem" }}>
-                        <h2 style={{ "font-size": "0.9rem", margin: 0, "font-weight": "500", color: "#10b981", "font-family": "'Space Grotesk', sans-serif" }}>Automated Remediation Patch</h2>
-                        <CopyIconButton text={() => patchDiff() || ""} label="Copy remediation patch" isDarkMode={isDarkMode()} />
-                      </div>
-                      <pre
-                        class="pq-clickable-code"
-                        onClick={(e) => copyOnCodeClick(e, patchDiff() || "")}
-                        title="Click to copy patch"
-                        style={{ ...themeCloudyGlassStyle(), padding: "1.1rem 1.2rem", "font-family": "monospace", color: isDarkMode() ? "#34d399" : "#047857", "white-space": "pre-wrap", "word-break": "break-all", "font-size": "0.8rem", "font-weight": "300" }}
-                      >
-                        {patchDiff()}
-                      </pre>
-                    </div>
-                  </Show>
-
-                  {/* CBOM Document Output */}
-                  <Show when={cbomJson()}>
-                    <div>
-                      <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.5rem" }}>
-                        <h2 style={{ "font-size": "0.9rem", margin: 0, "font-weight": "500", color: "#0d9488", "font-family": "'Space Grotesk', sans-serif" }}>OWASP CycloneDX 1.7 CBOM</h2>
-                        <CopyIconButton text={() => cbomJson() || ""} label="Copy CycloneDX CBOM JSON" isDarkMode={isDarkMode()} />
-                      </div>
-                      <pre
-                        class="pq-clickable-code"
-                        onClick={(e) => copyOnCodeClick(e, cbomJson() || "")}
-                        title="Click to copy CBOM JSON"
-                        style={{ ...themeCloudyGlassStyle(), padding: "1.1rem 1.2rem", "font-family": "monospace", color: isDarkMode() ? "#2dd4bf" : "#0f766e", "white-space": "pre-wrap", "word-break": "break-all", "font-size": "0.78rem", "max-height": "280px", "overflow-y": "auto", "font-weight": "300" }}
-                      >
-                        {cbomJson()}
-                      </pre>
-                    </div>
-                  </Show>
-
-                  {/* CBOM Policy Evaluation Scorecard (NIST SP 800-53 SC-13 & CNSA 2.0 Compliance) */}
-                  <Show when={cbomPolicyReport()}>
-                    <div>
-                      <h2 style={{ "font-size": "0.9rem", "margin-bottom": "0.5rem", "font-weight": "500", color: "#0d9488", "font-family": "'Space Grotesk', sans-serif", display: "flex", "align-items": "center", "justify-content": "space-between" }}>
-                        <span>CBOM Policy Evaluation</span>
-                        <span style={{
-                          padding: "0.15rem 0.55rem",
-                          "border-radius": "9999px",
-                          "font-size": "0.7rem",
-                          "font-weight": "600",
-                          background: cbomPolicyReport()!.status === "PASSED" ? "rgba(16, 185, 129, 0.15)" : cbomPolicyReport()!.status === "WARNING" ? "rgba(245, 158, 11, 0.15)" : "rgba(239, 68, 68, 0.15)",
-                          color: cbomPolicyReport()!.status === "PASSED" ? (isDarkMode() ? "#34d399" : "#047857") : cbomPolicyReport()!.status === "WARNING" ? (isDarkMode() ? "#fbbf24" : "#b45309") : (isDarkMode() ? "#f87171" : "#b91c1c")
-                        }}>
-                          {cbomPolicyReport()!.status} ({cbomPolicyReport()!.compliance_rate_percent}%)
-                        </span>
-                      </h2>
-                      <div style={{ ...themeCloudyGlassStyle(), padding: "1.1rem 1.2rem" }}>
-                        <div style={{ "font-size": "0.74rem", color: themeSubTextColor(), "margin-bottom": "0.6rem" }}>
-                          Audited standard: <strong style={{ color: themeTextColor() }}>NIST SP 800-53 Rev 5 SC-13 & CNSA 2.0</strong>
-                        </div>
-                        <div style={{ display: "flex", gap: "1.2rem", "margin-bottom": "0.75rem", "font-size": "0.78rem" }}>
-                          <span style={{ color: themeSubTextColor() }}>Total Assets: <strong style={{ color: themeTextColor() }}>{cbomPolicyReport()!.total_assets}</strong></span>
-                          <span style={{ color: "#10b981" }}>Compliant: <strong>{cbomPolicyReport()!.compliant_assets}</strong></span>
-                          <span style={{ color: "#ef4444" }}>Violations: <strong>{cbomPolicyReport()!.non_compliant_assets}</strong></span>
-                        </div>
-                        <Show when={cbomPolicyReport()!.violations.length > 0}>
-                          <div style={{ display: "flex", "flex-direction": "column", gap: "0.45rem" }}>
-                            <For each={cbomPolicyReport()!.violations.slice(0, 5)}>
-                              {(v) => (
-                                <div style={{ "font-size": "0.74rem", padding: "0.45rem 0.65rem", "border-radius": "8px", background: isDarkMode() ? "rgba(0,0,0,0.3)" : "rgba(255,255,255,0.4)" }}>
-                                  <div style={{ color: isDarkMode() ? "#f87171" : "#b91c1c", "font-weight": "500" }}>{v.asset_name} ({v.bom_ref})</div>
-                                  <div style={{ color: themeSubTextColor() }}>{v.reason} &bull; {v.location}</div>
-                                </div>
-                              )}
-                            </For>
-                          </div>
-                        </Show>
-                      </div>
-                    </div>
-                  </Show>
-
-                  {/* Baseline Differential Comparison Card */}
-                  <Show when={baselineReport()}>
-                    <div>
-                      <h2 style={{ "font-size": "0.9rem", "margin-bottom": "0.5rem", "font-weight": "500", color: "#f97316", "font-family": "'Space Grotesk', sans-serif" }}>
-                        Baseline Differential Regression Analysis
-                      </h2>
-                      <div style={{ ...themeCloudyGlassStyle(), padding: "1.1rem 1.2rem" }}>
-                        <div style={{ display: "flex", gap: "1rem", "margin-bottom": "0.75rem", "font-size": "0.78rem", "flex-wrap": "wrap" }}>
-                          <span style={{ color: "#ef4444" }}>New Regressions: <strong>+{baselineReport()!.new_count}</strong></span>
-                          <span style={{ color: themeSubTextColor() }}>Existing Debt: <strong>{baselineReport()!.existing_count}</strong></span>
-                          <span style={{ color: "#10b981" }}>Resolved: <strong>-{baselineReport()!.resolved_count}</strong></span>
-                        </div>
-                        <Show when={baselineReport()!.new_findings.length > 0}>
-                          <div style={{ display: "flex", "flex-direction": "column", gap: "0.4rem" }}>
-                            <For each={baselineReport()!.new_findings.slice(0, 5)}>
-                              {(f) => (
-                                <div style={{ "font-size": "0.74rem", padding: "0.45rem 0.65rem", "border-radius": "8px", background: "rgba(239, 68, 68, 0.12)", color: isDarkMode() ? "#f87171" : "#b91c1c" }}>
-                                  <strong>REGRESSION:</strong> {f.vulnerability_class} &bull; {f.file_path}:{f.line_number}
-                                </div>
-                              )}
-                            </For>
-                          </div>
-                        </Show>
-                      </div>
-                    </div>
-                  </Show>
-                </section>
-
-                {/* Right Column: Mathematical & Formal Verification Engine Outputs */}
-                <section style={{ display: "flex", "flex-direction": "column", gap: "1.5rem" }}>
-                  <Show when={classificationRes()}>
-                    <div>
-                      <h2 style={{ "font-size": "0.9rem", "margin-bottom": "0.5rem", "font-weight": "500", color: "#ec4899", "font-family": "'Space Grotesk', sans-serif" }}>NIST Algorithm Verdict</h2>
-                      <div style={{ ...themeCloudyGlassStyle(), padding: "1.1rem 1.2rem", color: isDarkMode() ? "#f472b6" : "#be185d", "font-family": "monospace", "font-size": "0.83rem", "white-space": "pre-wrap", "word-break": "break-all", "font-weight": "300" }}>
-                        {classificationRes()}
-                      </div>
-                    </div>
-                  </Show>
-
-                  <Show when={cognitiveReport()}>
-                    <div>
-                      <h2 style={{ "font-size": "0.9rem", "margin-bottom": "0.5rem", "font-weight": "500", color: "#8b5cf6", "font-family": "'Space Grotesk', sans-serif" }}>Halstead Cognitive Security</h2>
-                      <div style={{ ...themeCloudyGlassStyle(), padding: "1.1rem 1.2rem", "font-family": "monospace", color: isDarkMode() ? "#a78bfa" : "#6d28d9", "white-space": "pre-wrap", "word-break": "break-all", "font-size": "0.8rem", "font-weight": "300" }}>
-                        {cognitiveReport()}
-                      </div>
-                    </div>
-                  </Show>
-
-                  <Show when={thermoReport()}>
-                    <div>
-                      <h2 style={{ "font-size": "0.9rem", "margin-bottom": "0.5rem", "font-weight": "500", color: "#f59e0b", "font-family": "'Space Grotesk', sans-serif" }}>Landauer Thermodynamic Limit</h2>
-                      <div style={{ ...themeCloudyGlassStyle(), padding: "1.1rem 1.2rem", "font-family": "monospace", color: isDarkMode() ? "#fbbf24" : "#b45309", "white-space": "pre-wrap", "word-break": "break-all", "font-size": "0.8rem", "font-weight": "300" }}>
-                        {thermoReport()}
-                      </div>
-                    </div>
-                  </Show>
-
-                  <Show when={concolicResult()}>
-                    <div>
-                      <h2 style={{ "font-size": "0.9rem", "margin-bottom": "0.5rem", "font-weight": "500", color: "#0284c7", "font-family": "'Space Grotesk', sans-serif" }}>Z3 Concolic Symbolic Execution</h2>
-                      <div style={{ ...themeCloudyGlassStyle(), padding: "1.1rem 1.2rem", "font-family": "monospace", color: isDarkMode() ? "#38bdf8" : "#0369a1", "white-space": "pre-wrap", "word-break": "break-all", "font-size": "0.8rem", "font-weight": "300" }}>
-                        {concolicResult()}
-                      </div>
-                    </div>
-                  </Show>
-
-                  <Show when={leanProof()}>
-                    <div>
-                      <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.5rem" }}>
-                        <h2 style={{ "font-size": "0.9rem", margin: 0, "font-weight": "500", color: "#10b981", "font-family": "'Space Grotesk', sans-serif" }}>Lean 4 Formal Proof</h2>
-                        <CopyIconButton text={() => leanProof() || ""} label="Copy Lean 4 formal proof" isDarkMode={isDarkMode()} />
-                      </div>
-                      <pre
-                        class="pq-clickable-code"
-                        onClick={(e) => copyOnCodeClick(e, leanProof() || "")}
-                        title="Click to copy Lean 4 proof"
-                        style={{ ...themeCloudyGlassStyle(), padding: "1.1rem 1.2rem", "font-family": "monospace", color: isDarkMode() ? "#34d399" : "#047857", "white-space": "pre-wrap", "word-break": "break-all", "font-size": "0.78rem", "max-height": "240px", "overflow-y": "auto", "font-weight": "300" }}
-                      >
-                        {leanProof()}
-                      </pre>
-                    </div>
-                  </Show>
-
-                  <Show when={sandboxReport()}>
-                    <div>
-                      <h2 style={{ "font-size": "0.9rem", "margin-bottom": "0.5rem", "font-weight": "500", color: "#ef4444", "font-family": "'Space Grotesk', sans-serif" }}>Wasm Linear Memory Sandbox</h2>
-                      <div style={{ ...themeCloudyGlassStyle(), padding: "1.1rem 1.2rem", "font-family": "monospace", color: isDarkMode() ? "#f87171" : "#b91c1c", "white-space": "pre-wrap", "word-break": "break-all", "font-size": "0.78rem", "max-height": "200px", "overflow-y": "auto", "font-weight": "300" }}>
-                        {sandboxReport()}
-                      </div>
-                    </div>
-                  </Show>
-
-                  <Show when={qpuQasmReport()}>
-                    <div>
-                      <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.5rem" }}>
-                        <h2 style={{ "font-size": "0.9rem", margin: 0, "font-weight": "500", color: "#a855f7", "font-family": "'Space Grotesk', sans-serif" }}>OpenQASM 2.0 Quantum Circuit</h2>
-                        <CopyIconButton text={() => qpuQasmReport() || ""} label="Copy OpenQASM 2.0 quantum circuit" isDarkMode={isDarkMode()} />
-                      </div>
-                      <pre
-                        class="pq-clickable-code"
-                        onClick={(e) => copyOnCodeClick(e, qpuQasmReport() || "")}
-                        title="Click to copy OpenQASM 2.0 circuit"
-                        style={{ ...themeCloudyGlassStyle(), padding: "1.1rem 1.2rem", "font-family": "monospace", color: isDarkMode() ? "#c084fc" : "#7e22ce", "white-space": "pre-wrap", "word-break": "break-all", "font-size": "0.78rem", "max-height": "200px", "overflow-y": "auto", "font-weight": "300" }}
-                      >
-                        {qpuQasmReport()}
-                      </pre>
-                    </div>
-                  </Show>
-
-                  <Show when={bioPartsReport()}>
-                    <div>
-                      <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.5rem" }}>
-                        <h2 style={{ "font-size": "0.9rem", margin: 0, "font-weight": "500", color: "#22c55e", "font-family": "'Space Grotesk', sans-serif" }}>In Vivo BioBrick Genetic Parts</h2>
-                        <CopyIconButton text={() => bioPartsReport() || ""} label="Copy BioBrick genetic parts report" isDarkMode={isDarkMode()} />
-                      </div>
-                      <pre
-                        class="pq-clickable-code"
-                        onClick={(e) => copyOnCodeClick(e, bioPartsReport() || "")}
-                        title="Click to copy BioBrick genetic parts"
-                        style={{ ...themeCloudyGlassStyle(), padding: "1.1rem 1.2rem", "font-family": "monospace", color: isDarkMode() ? "#4ade80" : "#15803d", "white-space": "pre-wrap", "word-break": "break-all", "font-size": "0.78rem", "max-height": "200px", "overflow-y": "auto", "font-weight": "300" }}
-                      >
-                        {bioPartsReport()}
-                      </pre>
-                    </div>
-                  </Show>
-
-                  {/* Relativistic Light-Cone RTT & Cosmic Pulsar Radio Clock */}
-                  <Show when={relativityPulsarReport()}>
-                    <div>
-                      <h2 style={{ "font-size": "0.9rem", "margin-bottom": "0.5rem", "font-weight": "500", color: "#38bdf8", "font-family": "'Space Grotesk', sans-serif" }}>Relativistic Light-Cone & Pulsar Clock</h2>
-                      <div style={{ ...themeCloudyGlassStyle(), padding: "1.1rem 1.2rem", "font-family": "monospace", color: isDarkMode() ? "#38bdf8" : "#0284c7", "white-space": "pre-wrap", "word-break": "break-all", "font-size": "0.8rem", "font-weight": "300" }}>
-                        {relativityPulsarReport()}
-                      </div>
-                    </div>
-                  </Show>
-
-                  {/* Live Network Endpoint Probe (TLS 1.3 / SSH PQC Key Exchange Handshake) */}
-                  <Show when={tlsProbeResult() || sshProbeResult()}>
-                    <div>
-                      <h2 style={{ "font-size": "0.9rem", "margin-bottom": "0.5rem", "font-weight": "500", color: "#38bdf8", "font-family": "'Space Grotesk', sans-serif", display: "flex", "align-items": "center", "justify-content": "space-between" }}>
-                        <span>Live Network Endpoint Probe</span>
-                        <span style={{
-                          padding: "0.15rem 0.55rem",
-                          "border-radius": "9999px",
-                          "font-size": "0.7rem",
-                          "font-weight": "600",
-                          background: (tlsProbeResult()?.is_post_quantum_safe || sshProbeResult()?.is_post_quantum_safe) ? "rgba(16, 185, 129, 0.15)" : "rgba(239, 68, 68, 0.15)",
-                          color: (tlsProbeResult()?.is_post_quantum_safe || sshProbeResult()?.is_post_quantum_safe) ? (isDarkMode() ? "#34d399" : "#047857") : (isDarkMode() ? "#f87171" : "#b91c1c")
-                        }}>
-                          {(tlsProbeResult()?.is_post_quantum_safe || sshProbeResult()?.is_post_quantum_safe) ? "PQC SECURE" : "CLASSICAL / VULNERABLE"}
-                        </span>
-                      </h2>
-                      <div style={{ ...themeCloudyGlassStyle(), padding: "1.1rem 1.2rem", display: "flex", "flex-direction": "column", gap: "0.75rem" }}>
-                        <Show when={tlsProbeResult()}>
-                          <div>
-                            <div style={{ "font-size": "0.75rem", color: themeSubTextColor(), "margin-bottom": "0.4rem" }}>
-                              TLS Handshake: <strong style={{ color: themeTextColor() }}>{tlsProbeResult()!.host}:{tlsProbeResult()!.port}</strong> ({tlsProbeResult()!.tls_version}) &bull; RTT: {tlsProbeResult()!.rtt_ms}ms
-                            </div>
-                            <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(140px, 1fr))", gap: "0.5rem" }}>
-                              <div style={{ ...themeSidebarCardStyle(), padding: "0.45rem 0.65rem", "border-radius": "8px" }}>
-                                <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Key Exchange Group</div>
-                                <div style={{ "font-size": "0.78rem", "font-weight": "500", color: tlsProbeResult()!.is_post_quantum_safe ? "#10b981" : "#ef4444", "margin-top": "0.15rem" }}>
-                                  {tlsProbeResult()!.selected_group}
-                                </div>
-                              </div>
-                              <div style={{ ...themeSidebarCardStyle(), padding: "0.45rem 0.65rem", "border-radius": "8px" }}>
-                                <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Cipher Suite</div>
-                                <div style={{ "font-size": "0.78rem", "font-weight": "500", color: themeTextColor(), "margin-top": "0.15rem", "font-family": "monospace" }}>
-                                  {tlsProbeResult()!.cipher_suite}
-                                </div>
-                              </div>
-                              <Show when={tlsProbeResult()!.certificate_trust_verified !== undefined && tlsProbeResult()!.certificate_trust_verified !== null}>
-                                <div style={{ ...themeSidebarCardStyle(), padding: "0.45rem 0.65rem", "border-radius": "8px" }}>
-                                  <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>WebPKI Trust Chain</div>
-                                  <div style={{ "font-size": "0.78rem", "font-weight": "500", color: tlsProbeResult()!.certificate_trust_verified ? "#10b981" : "#ef4444", "margin-top": "0.15rem" }}>
-                                    {tlsProbeResult()!.certificate_trust_verified ? "VERIFIED" : "UNTRUSTED / FAILED"}
-                                  </div>
-                                </div>
-                              </Show>
-                              <Show when={tlsProbeResult()!.trust_anchors_offered}>
-                                <div style={{ ...themeSidebarCardStyle(), padding: "0.45rem 0.65rem", "border-radius": "8px" }}>
-                                  <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>TLS Trust Anchors (0xCA34)</div>
-                                  <div style={{ "font-size": "0.78rem", "font-weight": "500", color: "#38bdf8", "margin-top": "0.15rem" }}>
-                                    OFFERED (MTC Ready)
-                                  </div>
-                                </div>
-                              </Show>
-                            </div>
-                            <Show when={(tlsProbeResult()!.certificate_chain?.length || 0) > 0}>
-                              <div style={{ ...themeSidebarCardStyle(), padding: "0.55rem 0.75rem", "border-radius": "8px", "margin-top": "0.5rem" }}>
-                                <div style={{ "font-size": "0.68rem", color: themeSubTextColor(), "margin-bottom": "0.35rem" }}>
-                                  Presented X.509 Certificate Chain ({tlsProbeResult()!.certificate_chain!.length}):
-                                </div>
-                                <div style={{ display: "flex", "flex-direction": "column", gap: "0.3rem" }}>
-                                  <For each={tlsProbeResult()!.certificate_chain}>
-                                    {(cert) => (
-                                      <div style={{ "font-size": "0.72rem", display: "flex", "flex-wrap": "wrap", "align-items": "center", "justify-content": "space-between", gap: "0.4rem", padding: "0.3rem 0.45rem", "border-radius": "6px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.03)" }}>
-                                        <span style={{ color: themeTextColor(), "font-family": "monospace" }}>
-                                          #{cert.position} {cert.subject}
-                                        </span>
-                                        <span style={{ display: "flex", "align-items": "center", gap: "0.35rem", "font-size": "0.68rem", color: themeSubTextColor() }}>
-                                          <span>{cert.public_key_algorithm} ({cert.key_size_bits}-bit) / {cert.signature_algorithm}</span>
-                                          <Show when={cert.is_expired}>
-                                            <span style={{ color: "#ef4444", "font-weight": "600" }}>EXPIRED</span>
-                                          </Show>
-                                          <Show when={cert.is_weak_signature}>
-                                            <span style={{ color: "#ef4444", "font-weight": "600" }}>WEAK SIG</span>
-                                          </Show>
-                                          <span style={{ color: cert.is_quantum_safe ? "#10b981" : "#f59e0b", "font-weight": "600" }}>
-                                            {cert.is_quantum_safe ? "PQC AUTH" : "CLASSICAL AUTH"}
-                                          </span>
-                                        </span>
-                                      </div>
-                                    )}
-                                  </For>
-                                </div>
-                              </div>
-                            </Show>
-                          </div>
-                        </Show>
-                        <Show when={sshProbeResult()}>
-                          <div>
-                            <div style={{ "font-size": "0.75rem", color: themeSubTextColor(), "margin-bottom": "0.4rem" }}>
-                              SSH Transport Probe: <strong style={{ color: themeTextColor() }}>{sshProbeResult()!.host}:{sshProbeResult()!.port}</strong> &bull; Banner: <span style={{ "font-family": "monospace" }}>{sshProbeResult()!.server_banner}</span>
-                            </div>
-                            <div style={{ ...themeSidebarCardStyle(), padding: "0.55rem 0.75rem", "border-radius": "8px" }}>
-                              <div style={{ "font-size": "0.68rem", color: themeSubTextColor(), "margin-bottom": "0.25rem" }}>Supported Key Exchange (KEX) Algorithms:</div>
-                              <div style={{ display: "flex", "flex-wrap": "wrap", gap: "0.3rem" }}>
-                                <For each={sshProbeResult()!.kex_algorithms}>
-                                  {(kex) => {
-                                    const isPqc = sshProbeResult()!.post_quantum_algorithms.includes(kex);
-                                    return (
-                                      <span style={{
-                                        "font-size": "0.7rem",
-                                        padding: "0.15rem 0.45rem",
-                                        "border-radius": "4px",
-                                        "font-family": "monospace",
-                                        background: isPqc ? "rgba(16, 185, 129, 0.15)" : (isDarkMode() ? "rgba(255, 255, 255, 0.05)" : "rgba(0, 0, 0, 0.05)"),
-                                        color: isPqc ? (isDarkMode() ? "#34d399" : "#047857") : themeSubTextColor(),
-                                        "font-weight": isPqc ? "600" : "400"
-                                      }}>
-                                        {kex} {isPqc ? "(PQC)" : ""}
-                                      </span>
-                                    );
-                                  }}
-                                </For>
-                              </div>
-                            </div>
-                          </div>
-                        </Show>
-                      </div>
-                    </div>
-                  </Show>
-
-                  {/* Unitary Statevector Quantum Circuit Simulation */}
-                  <Show when={qpuSimReport()}>
-                    <div>
-                      <h2 style={{ "font-size": "0.9rem", "margin-bottom": "0.5rem", "font-weight": "500", color: "#c084fc", "font-family": "'Space Grotesk', sans-serif", display: "flex", "align-items": "center", "justify-content": "space-between" }}>
-                        <span>Unitary Statevector Quantum Simulation</span>
-                        <span style={{
-                          padding: "0.15rem 0.55rem",
-                          "border-radius": "9999px",
-                          "font-size": "0.7rem",
-                          "font-weight": "600",
-                          background: "rgba(192, 132, 252, 0.15)",
-                          color: isDarkMode() ? "#c084fc" : "#7e22ce"
-                        }}>
-                          {qpuSimReport()!.num_qubits} QUBITS &bull; 2^{qpuSimReport()!.num_qubits} HILBERT DIM
-                        </span>
-                      </h2>
-                      <div style={{ ...themeCloudyGlassStyle(), padding: "1.1rem 1.2rem" }}>
-                        <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.75rem" }}>
-                          <span style={{ "font-size": "0.78rem", color: themeSubTextColor() }}>
-                            Target State Amplification: <strong style={{ color: "#c084fc", "font-family": "monospace" }}>{qpuSimReport()!.dominant_state}</strong>
-                          </span>
-                          <span style={{ "font-size": "0.78rem", "font-weight": "600", color: "#10b981" }}>
-                            P(Target) = {Math.round((qpuSimReport()!.probabilities[qpuSimReport()!.dominant_state.replace(/[^01]/g, "")] ?? 0) * 1000) / 10}%
-                          </span>
-                        </div>
-                        <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fill, minmax(85px, 1fr))", gap: "0.45rem" }}>
-                          <For each={Object.entries(qpuSimReport()!.measurement_counts)}>
-                            {([state, shots]) => (
-                              <div style={{
-                                ...themeSidebarCardStyle(),
-                                padding: "0.4rem 0.5rem",
-                                "text-align": "center",
-                                "border-radius": "6px",
-                                border: state === qpuSimReport()!.dominant_state.replace(/[^01]/g, "") ? "1px solid rgba(192, 132, 252, 0.4)" : "none"
-                              }}>
-                                <div style={{ "font-family": "monospace", "font-size": "0.72rem", color: state === qpuSimReport()!.dominant_state.replace(/[^01]/g, "") ? "#c084fc" : themeTextColor(), "font-weight": "600" }}>
-                                  |{state}⟩
-                                </div>
-                                <div style={{ "font-size": "0.68rem", color: themeSubTextColor(), "margin-top": "0.1rem" }}>
-                                  {shots} hits
-                                </div>
-                              </div>
-                            )}
-                          </For>
-                        </div>
-                      </div>
-                    </div>
-                  </Show>
-
-                  {/* Lindblad Master Equation Decoherence Simulation */}
-                  <Show when={decoherenceReport()}>
-                    <div>
-                      <h2 style={{ "font-size": "0.9rem", "margin-bottom": "0.5rem", "font-weight": "500", color: "#f59e0b", "font-family": "'Space Grotesk', sans-serif", display: "flex", "align-items": "center", "justify-content": "space-between" }}>
-                        <span>Lindblad Master Equation Decoherence</span>
-                        <span style={{
-                          padding: "0.15rem 0.55rem",
-                          "border-radius": "9999px",
-                          "font-size": "0.7rem",
-                          "font-weight": "600",
-                          background: "rgba(245, 158, 11, 0.15)",
-                          color: isDarkMode() ? "#fbbf24" : "#b45309"
-                        }}>
-                          T_coherence: {decoherenceReport()!.effective_coherence_time_us} &mu;s
-                        </span>
-                      </h2>
-                      <div style={{ ...themeCloudyGlassStyle(), padding: "1.1rem 1.2rem" }}>
-                        <div style={{ "font-size": "0.75rem", color: themeSubTextColor(), "margin-bottom": "0.75rem" }}>
-                          Density matrix &rho;(t) open quantum system thermalization under environmental Markovian noise:
-                        </div>
-                        <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(130px, 1fr))", gap: "0.5rem" }}>
-                          <div style={{ ...themeSidebarCardStyle(), padding: "0.5rem 0.7rem", "border-radius": "8px" }}>
-                            <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Relaxation T1</div>
-                            <div style={{ "font-size": "0.9rem", "font-weight": "600", color: "#f59e0b", "font-family": "'Space Grotesk', sans-serif" }}>
-                              {decoherenceReport()!.t1_us} &mu;s
-                            </div>
-                          </div>
-                          <div style={{ ...themeSidebarCardStyle(), padding: "0.5rem 0.7rem", "border-radius": "8px" }}>
-                            <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Dephasing T2</div>
-                            <div style={{ "font-size": "0.9rem", "font-weight": "600", color: "#38bdf8", "font-family": "'Space Grotesk', sans-serif" }}>
-                              {decoherenceReport()!.t2_us} &mu;s
-                            </div>
-                          </div>
-                          <div style={{ ...themeSidebarCardStyle(), padding: "0.5rem 0.7rem", "border-radius": "8px" }}>
-                            <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Fidelity Loss</div>
-                            <div style={{ "font-size": "0.9rem", "font-weight": "600", color: decoherenceReport()!.fidelity_decay_percent > 30 ? "#ef4444" : "#10b981", "font-family": "'Space Grotesk', sans-serif" }}>
-                              {decoherenceReport()!.fidelity_decay_percent}%
-                            </div>
-                          </div>
-                          <div style={{ ...themeSidebarCardStyle(), padding: "0.5rem 0.7rem", "border-radius": "8px" }}>
-                            <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Purity Loss</div>
-                            <div style={{ "font-size": "0.9rem", "font-weight": "600", color: "#8b5cf6", "font-family": "'Space Grotesk', sans-serif" }}>
-                              {decoherenceReport()!.purity_loss_percent}%
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </Show>
-
-                  {/* Host Operating System Cryptographic Environment */}
-                  <Show when={hostAuditReport()}>
-                    <div>
-                      <h2 style={{ "font-size": "0.9rem", "margin-bottom": "0.5rem", "font-weight": "500", color: "#10b981", "font-family": "'Space Grotesk', sans-serif", display: "flex", "align-items": "center", "justify-content": "space-between" }}>
-                        <span>Host OS Cryptographic Environment</span>
-                        <span style={{
-                          padding: "0.15rem 0.55rem",
-                          "border-radius": "9999px",
-                          "font-size": "0.7rem",
-                          "font-weight": "600",
-                          background: hostAuditReport()!.quantum_readiness_posture === "QUANTUM_RESILIENT" ? "rgba(16, 185, 129, 0.15)" : hostAuditReport()!.quantum_readiness_posture === "TRANSITIONING" ? "rgba(245, 158, 11, 0.15)" : "rgba(239, 68, 68, 0.15)",
-                          color: hostAuditReport()!.quantum_readiness_posture === "QUANTUM_RESILIENT" ? (isDarkMode() ? "#34d399" : "#047857") : hostAuditReport()!.quantum_readiness_posture === "TRANSITIONING" ? (isDarkMode() ? "#fbbf24" : "#b45309") : (isDarkMode() ? "#f87171" : "#b91c1c")
-                        }}>
-                          {hostAuditReport()!.quantum_readiness_posture.replace("_", " ")}
-                        </span>
-                      </h2>
-                      <div style={{ ...themeCloudyGlassStyle(), padding: "1.1rem 1.2rem", display: "flex", "flex-direction": "column", gap: "0.75rem" }}>
-                        <div style={{ display: "flex", "justify-content": "space-between", "font-size": "0.78rem" }}>
-                          <span style={{ color: themeSubTextColor() }}>Operating System: <strong style={{ color: themeTextColor() }}>{hostAuditReport()!.os_name} ({hostAuditReport()!.arch})</strong></span>
-                          <span style={{ color: hostAuditReport()!.openssl_pqc_ready ? "#10b981" : "#ef4444" }}>
-                            OpenSSL: <strong>{hostAuditReport()!.openssl_detected ? (hostAuditReport()!.openssl_version || "Detected") : "Not found in PATH"}</strong>
-                          </span>
-                        </div>
-                        <div style={{ "font-size": "0.72rem", color: themeSubTextColor() }}>
-                          System Trust Store: <code style={{ color: themeTextColor() }}>{hostAuditReport()!.trust_store_path}</code>
-                        </div>
-                        <div style={{ display: "flex", "flex-direction": "column", gap: "0.4rem" }}>
-                          <For each={hostAuditReport()!.system_crypto_libraries}>
-                            {(lib) => (
-                              <div style={{
-                                ...themeSidebarCardStyle(),
-                                padding: "0.45rem 0.65rem",
-                                "border-radius": "8px",
-                                display: "flex",
-                                "justify-content": "space-between",
-                                "align-items": "center"
-                              }}>
-                                <div>
-                                  <div style={{ "font-size": "0.75rem", "font-weight": "500", color: themeTextColor() }}>{lib.name}</div>
-                                  <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>{lib.details} &bull; <span style={{ "font-family": "monospace" }}>{lib.path}</span></div>
-                                </div>
-                                <span style={{
-                                  "font-size": "0.68rem",
-                                  padding: "0.1rem 0.4rem",
-                                  "border-radius": "4px",
-                                  background: lib.detected ? "rgba(16, 185, 129, 0.15)" : "rgba(100, 116, 139, 0.15)",
-                                  color: lib.detected ? (isDarkMode() ? "#34d399" : "#047857") : themeSubTextColor(),
-                                  "font-weight": "500"
-                                }}>
-                                  {lib.detected ? "Active" : "Not Present"}
-                                </span>
-                              </div>
-                            )}
-                          </For>
-                        </div>
-                      </div>
-                    </div>
-                  </Show>
-                </section>
-              </div>
-
-              {/* Cloud KMS & Infrastructure Quantum Auditor (AWS / Azure / GCP / Terraform) */}
-              <Show when={cloudKmsReport()}>
-                <section style={{
-                  ...themeCloudyGlassStyle(),
-                  padding: "2rem 2.25rem",
-                  "margin-top": "2rem",
-                  "margin-bottom": "2rem",
-                  animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
-                }}>
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.25rem", "flex-wrap": "wrap", gap: "1rem" }}>
-                    <div>
-                      <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        Cloud Infrastructure & Key Management Auditor
-                      </span>
-                      <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
-                        Enterprise Cloud KMS Quantum Posture
-                      </h2>
-                    </div>
-
-                    <div style={{ display: "flex", gap: "0.55rem", "flex-wrap": "wrap" }}>
-                      <div style={{ ...themeSidebarCardStyle(), padding: "0.45rem 0.75rem", "text-align": "center" }}>
-                        <div style={{ "font-size": "1.05rem", "font-weight": "600", color: themeTextColor(), "font-family": "'Syne', sans-serif" }}>{cloudKmsReport()!.total_keys_inspected}</div>
-                        <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Keys Audited</div>
-                      </div>
-                      <div style={{ ...themeSidebarCardStyle(), padding: "0.45rem 0.75rem", "text-align": "center" }}>
-                        <div style={{ "font-size": "1.05rem", "font-weight": "600", color: "#10b981", "font-family": "'Syne', sans-serif" }}>{cloudKmsReport()!.cnsa_2_compliant_count}</div>
-                        <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>CNSA 2.0 Compliant</div>
-                      </div>
-                      <div style={{ ...themeSidebarCardStyle(), padding: "0.45rem 0.75rem", "text-align": "center" }}>
-                        <div style={{ "font-size": "1.05rem", "font-weight": "600", color: cloudKmsReport()!.vulnerable_count > 0 ? "#ef4444" : "#10b981", "font-family": "'Syne', sans-serif" }}>{cloudKmsReport()!.vulnerable_count}</div>
-                        <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Vulnerable Keys</div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div style={{ display: "flex", "flex-direction": "column", gap: "0.85rem" }}>
-                    <For each={cloudKmsReport()!.keys}>
-                      {(k) => (
-                        <div style={{
-                          ...themeSidebarCardStyle(),
-                          padding: "1rem 1.2rem",
-                          "border-radius": "10px",
-                          border: k.quantum_risk === "VULNERABLE" ? "1px solid rgba(239, 68, 68, 0.3)" : "1px solid rgba(16, 185, 129, 0.25)"
-                        }}>
-                          <div style={{ display: "flex", "justify-content": "space-between", "align-items": "flex-start", "margin-bottom": "0.5rem", "flex-wrap": "wrap", gap: "0.5rem" }}>
-                            <div>
-                              <div style={{ display: "flex", "align-items": "center", gap: "0.5rem" }}>
-                                <span style={{
-                                  "font-size": "0.7rem",
-                                  padding: "0.15rem 0.5rem",
-                                  "border-radius": "4px",
-                                  background: "rgba(56, 189, 248, 0.15)",
-                                  color: "#38bdf8",
-                                  "font-weight": "600"
-                                }}>
-                                  {k.provider}
-                                </span>
-                                <strong style={{ "font-size": "0.85rem", color: themeTextColor(), "font-family": "monospace" }}>{k.key_id}</strong>
-                              </div>
-                              <div style={{ "font-size": "0.74rem", color: themeSubTextColor(), "margin-top": "0.25rem" }}>
-                                Spec: <strong style={{ color: themeTextColor() }}>{k.key_spec}</strong> &bull; Usage: <strong>{k.key_usage}</strong>
-                              </div>
-                            </div>
-
-                            <span style={{
-                              "font-size": "0.72rem",
-                              padding: "0.2rem 0.6rem",
-                              "border-radius": "9999px",
-                              "font-weight": "600",
-                              background: k.quantum_risk === "SAFE" ? "rgba(16, 185, 129, 0.15)" : k.quantum_risk === "HYBRID" ? "rgba(245, 158, 11, 0.15)" : "rgba(239, 68, 68, 0.15)",
-                              color: k.quantum_risk === "SAFE" ? "#10b981" : k.quantum_risk === "HYBRID" ? "#f59e0b" : "#ef4444"
-                            }}>
-                              {k.quantum_risk}
-                            </span>
-                          </div>
-
-                          <p style={{ "font-size": "0.78rem", color: themeTextColor(), margin: "0.4rem 0" }}>
-                            {k.description}
-                          </p>
-
-                          <div style={{ "font-size": "0.74rem", color: themeSubTextColor(), "margin-top": "0.35rem" }}>
-                            <strong style={{ color: isDarkMode() ? "#38bdf8" : "#0284c7" }}>Recommendation:</strong> {k.recommendation}
-                          </div>
-
-                          <Show when={k.remediation_snippet}>
-                            <div
-                              class="pq-clickable-code"
-                              onClick={(e) => copyOnCodeClick(e, k.remediation_snippet)}
-                              title="Click to copy command"
-                              style={{
-                                "margin-top": "0.6rem",
-                                background: isDarkMode() ? "rgba(0, 0, 0, 0.4)" : "rgba(241, 245, 249, 0.8)",
-                                border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)",
-                                padding: "0.45rem 0.65rem 0.45rem 0.75rem",
-                                "border-radius": "6px",
-                                "font-family": "monospace",
-                                "font-size": "0.72rem",
-                                color: isDarkMode() ? "#34d399" : "#059669",
-                                display: "flex",
-                                "justify-content": "space-between",
-                                "align-items": "center",
-                                gap: "0.5rem"
-                              }}
-                            >
-                              <span style={{ "word-break": "break-all" }}>{k.remediation_snippet}</span>
-                              <CopyIconButton text={() => k.remediation_snippet} label="Copy KMS remediation command" isDarkMode={isDarkMode()} />
-                            </div>
-                          </Show>
-                        </div>
-                      )}
-                    </For>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Live Runtime Process Cryptography Auditor (SandboxAQ AQtive Guard Parity) */}
-              <Show when={runtimeProcessReport()}>
-                <section style={{
-                  ...themeCloudyGlassStyle(),
-                  padding: "2rem 2.25rem",
-                  "margin-top": "2rem",
-                  "margin-bottom": "2rem",
-                  animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
-                }}>
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.25rem", "flex-wrap": "wrap", gap: "1rem" }}>
-                    <div>
-                      <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        Runtime Process Memory & Dynamic Library Auditor
-                      </span>
-                      <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
-                        Active Memory Cryptography Inspection
-                      </h2>
-                    </div>
-
-                    <div style={{ display: "flex", gap: "0.55rem", "flex-wrap": "wrap" }}>
-                      <div style={{ ...themeSidebarCardStyle(), padding: "0.45rem 0.75rem", "text-align": "center" }}>
-                        <div style={{ "font-size": "1.05rem", "font-weight": "600", color: themeTextColor(), "font-family": "'Syne', sans-serif" }}>{runtimeProcessReport()!.total_processes_inspected}</div>
-                        <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Processes Scanned</div>
-                      </div>
-                      <div style={{ ...themeSidebarCardStyle(), padding: "0.45rem 0.75rem", "text-align": "center" }}>
-                        <div style={{ "font-size": "1.05rem", "font-weight": "600", color: "#38bdf8", "font-family": "'Syne', sans-serif" }}>{runtimeProcessReport()!.crypto_active_processes_count}</div>
-                        <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Crypto Active</div>
-                      </div>
-                      <div style={{ ...themeSidebarCardStyle(), padding: "0.45rem 0.75rem", "text-align": "center" }}>
-                        <div style={{ "font-size": "1.05rem", "font-weight": "600", color: runtimeProcessReport()!.quantum_vulnerable_processes_count > 0 ? "#ef4444" : "#10b981", "font-family": "'Syne', sans-serif" }}>{runtimeProcessReport()!.quantum_vulnerable_processes_count}</div>
-                        <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Vulnerable</div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div style={{
-                    padding: "0.85rem 1.15rem",
-                    "border-radius": "12px",
-                    background: isDarkMode() ? "rgba(0,0,0,0.3)" : "rgba(255,255,255,0.45)",
-                    border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)",
-                    "margin-bottom": "1.25rem",
-                    "font-size": "0.825rem",
-                    color: themeTextColor(),
-                    display: "flex",
-                    "align-items": "center",
-                    gap: "0.75rem"
-                  }}>
-                    <span style={{
-                      padding: "0.2rem 0.6rem",
-                      "border-radius": "9999px",
-                      "font-size": "0.7rem",
-                      "font-weight": "600",
-                      "font-family": "'Space Grotesk', sans-serif",
-                      background: runtimeProcessReport()!.quantum_vulnerable_processes_count > 0
-                        ? "rgba(239, 68, 68, 0.15)"
-                        : runtimeProcessReport()!.processes.some(p => p.runtime_posture === "TRANSITIONING")
-                          ? "rgba(245, 158, 11, 0.15)"
-                          : "rgba(16, 185, 129, 0.15)",
-                      color: runtimeProcessReport()!.quantum_vulnerable_processes_count > 0
-                        ? (isDarkMode() ? "#f87171" : "#b91c1c")
-                        : runtimeProcessReport()!.processes.some(p => p.runtime_posture === "TRANSITIONING")
-                          ? (isDarkMode() ? "#fbbf24" : "#b45309")
-                          : (isDarkMode() ? "#34d399" : "#047857"),
-                      "white-space": "nowrap"
-                    }}>
-                      {runtimeProcessReport()!.quantum_vulnerable_processes_count > 0
-                        ? "RUNTIME VULNERABLE"
-                        : runtimeProcessReport()!.processes.some(p => p.runtime_posture === "TRANSITIONING")
-                          ? "RUNTIME TRANSITIONING"
-                          : "RUNTIME RESILIENT"}
-                    </span>
-                    <span>{runtimeProcessReport()!.system_runtime_posture}</span>
-                  </div>
-
-                  <Show when={runtimeProcessReport()!.runtime_alerts.length > 0}>
-                    <div style={{ "margin-bottom": "1.25rem", display: "flex", "flex-direction": "column", gap: "0.45rem" }}>
-                      <For each={runtimeProcessReport()!.runtime_alerts}>
-                        {(alert) => (
-                          <div style={{
-                            padding: "0.6rem 0.9rem",
-                            "border-radius": "8px",
-                            background: "rgba(239, 68, 68, 0.12)",
-                            color: isDarkMode() ? "#fca5a5" : "#b91c1c",
-                            "font-size": "0.78rem",
-                            display: "flex",
-                            "align-items": "center",
-                            gap: "0.5rem"
-                          }}>
-                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                              <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
-                              <line x1="12" y1="9" x2="12" y2="13" />
-                              <line x1="12" y1="17" x2="12.01" y2="17" />
-                            </svg>
-                            <span>{alert}</span>
-                          </div>
-                        )}
-                      </For>
-                    </div>
-                  </Show>
-
-                  <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(min(100%, 280px), 1fr))", gap: "0.85rem" }}>
-                    <For each={runtimeProcessReport()!.processes}>
-                      {(proc) => (
-                        <div style={{
-                          ...themeSidebarCardStyle(),
-                          padding: "1rem 1.15rem",
-                          display: "flex",
-                          "flex-direction": "column",
-                          gap: "0.6rem"
-                        }}>
-                          <div style={{ display: "flex", "justify-content": "space-between", "align-items": "flex-start" }}>
-                            <div>
-                              <div style={{ display: "flex", "align-items": "center", gap: "0.5rem" }}>
-                                <span style={{ "font-size": "0.7rem", color: themeSubTextColor(), "font-family": "monospace" }}>PID {proc.pid}</span>
-                                <strong style={{ "font-size": "0.88rem", color: themeTextColor() }}>{proc.name}</strong>
-                              </div>
-                              <div style={{ "font-size": "0.72rem", color: themeSubTextColor(), "margin-top": "0.15rem", "font-family": "monospace", overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap", "max-width": "220px" }}>
-                                {proc.executable_path}
-                              </div>
-                            </div>
-                            <span style={{
-                              padding: "0.15rem 0.5rem",
-                              "border-radius": "9999px",
-                              "font-size": "0.68rem",
-                              "font-weight": "600",
-                              "font-family": "'Space Grotesk', sans-serif",
-                              background: proc.runtime_posture === "QUANTUM_RESILIENT" ? "rgba(16, 185, 129, 0.15)" : proc.runtime_posture === "TRANSITIONING" ? "rgba(245, 158, 11, 0.15)" : "rgba(239, 68, 68, 0.15)",
-                              color: proc.runtime_posture === "QUANTUM_RESILIENT" ? (isDarkMode() ? "#34d399" : "#047857") : proc.runtime_posture === "TRANSITIONING" ? (isDarkMode() ? "#fbbf24" : "#b45309") : (isDarkMode() ? "#f87171" : "#b91c1c")
-                            }}>
-                              {proc.runtime_posture.replace("_", " ")}
-                            </span>
-                          </div>
-
-                          <div>
-                            <div style={{ "font-size": "0.68rem", color: themeSubTextColor(), "margin-bottom": "0.25rem" }}>Loaded Cryptographic Dynamic Libraries:</div>
-                            <div style={{ display: "flex", "flex-wrap": "wrap", gap: "0.3rem" }}>
-                              <For each={proc.loaded_crypto_modules}>
-                                {(mod) => (
-                                  <span style={{
-                                    padding: "0.15rem 0.45rem",
-                                    "border-radius": "4px",
-                                    "font-size": "0.7rem",
-                                    "font-family": "monospace",
-                                    background: isDarkMode() ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.06)",
-                                    color: themeTextColor()
-                                  }}>
-                                    {mod}
-                                  </span>
-                                )}
-                              </For>
-                            </div>
-                          </div>
-
-                          <div style={{
-                            "padding-top": "0.5rem",
-                            "border-top": isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)",
-                            "font-size": "0.75rem",
-                            color: isDarkMode() ? "#fbbf24" : "#b45309"
-                          }}>
-                            <strong>Recommendation:</strong> {proc.recommendation}
-                          </div>
-                        </div>
-                      )}
-                    </For>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Compiled Native Binary Disassembler (SandboxAQ Parity) */}
-              <Show when={binaryReport()}>
-                <section style={{
-                  ...themeCloudyGlassStyle(),
-                  padding: "2rem 2.25rem",
-                  "margin-top": "2rem",
-                  "margin-bottom": "2rem",
-                  animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
-                }}>
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.25rem", "flex-wrap": "wrap", gap: "1rem" }}>
-                    <div>
-                      <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        Machine Code Disassembly & Constant Inspection
-                      </span>
-                      <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
-                        Binary Cryptographic Analysis: <span style={{ "font-family": "monospace", color: "#f59e0b" }}>{binaryReport()!.file_name}</span>
-                      </h2>
-                    </div>
-
-                    <div style={{ display: "flex", gap: "0.55rem", "align-items": "center", "flex-wrap": "wrap" }}>
-                      <span style={{
-                        padding: "0.25rem 0.65rem",
-                        "border-radius": "9999px",
-                        "font-size": "0.72rem",
-                        "font-weight": "600",
-                        background: "rgba(56, 189, 248, 0.15)",
-                        color: isDarkMode() ? "#38bdf8" : "#0284c7"
-                      }}>
-                        {binaryReport()!.format}
-                      </span>
-                      <span style={{
-                        padding: "0.25rem 0.65rem",
-                        "border-radius": "9999px",
-                        "font-size": "0.72rem",
-                        "font-weight": "600",
-                        background: "rgba(168, 85, 247, 0.15)",
-                        color: isDarkMode() ? "#c084fc" : "#7e22ce"
-                      }}>
-                        {binaryReport()!.architecture}
-                      </span>
-                      <span style={{
-                        padding: "0.25rem 0.65rem",
-                        "border-radius": "9999px",
-                        "font-size": "0.72rem",
-                        "font-weight": "600",
-                        background: binaryReport()!.quantum_risk === "QUANTUM_RESILIENT" ? "rgba(16, 185, 129, 0.15)" : binaryReport()!.quantum_risk === "HYBRID" ? "rgba(245, 158, 11, 0.15)" : "rgba(239, 68, 68, 0.15)",
-                        color: binaryReport()!.quantum_risk === "QUANTUM_RESILIENT" ? (isDarkMode() ? "#34d399" : "#047857") : binaryReport()!.quantum_risk === "HYBRID" ? (isDarkMode() ? "#fbbf24" : "#b45309") : (isDarkMode() ? "#f87171" : "#b91c1c")
-                      }}>
-                        {binaryReport()!.quantum_risk} ({binaryReport()!.quantum_readiness_score}/100)
-                      </span>
-                    </div>
-                  </div>
-
-                  <div style={{
-                    padding: "0.9rem 1.15rem",
-                    "border-radius": "12px",
-                    background: isDarkMode() ? "rgba(0,0,0,0.3)" : "rgba(255,255,255,0.45)",
-                    border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)",
-                    "margin-bottom": "1.5rem",
-                    "font-size": "0.825rem",
-                    color: themeTextColor(),
-                    "line-height": "1.5"
-                  }}>
-                    {binaryReport()!.summary}
-                  </div>
-
-                  <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(min(100%, 320px), 1fr))", gap: "1.25rem" }}>
-                    {/* Imported Cryptographic Libraries (IAT) */}
-                    <div style={{ ...themeSidebarCardStyle(), padding: "1.1rem 1.25rem" }}>
-                      <h3 style={{ margin: "0 0 0.85rem 0", "font-size": "0.85rem", color: "#38bdf8", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        Import Address Table (IAT) Crypto Libraries ({binaryReport()!.imported_crypto_libraries.length})
-                      </h3>
-                      <div style={{ display: "flex", "flex-direction": "column", gap: "0.65rem" }}>
-                        <For each={binaryReport()!.imported_crypto_libraries}>
-                          {(lib) => (
-                            <div style={{
-                              padding: "0.75rem 0.9rem",
-                              "border-radius": "8px",
-                              background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)",
-                              border: isDarkMode() ? "1px solid rgba(255,255,255,0.05)" : "1px solid rgba(0,0,0,0.05)"
-                            }}>
-                              <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center" }}>
-                                <strong style={{ "font-size": "0.825rem", color: themeTextColor(), "font-family": "monospace" }}>{lib.name}</strong>
-                                <span style={{ "font-size": "0.68rem", color: isDarkMode() ? "#f87171" : "#b91c1c", "font-weight": "600" }}>{lib.quantum_risk}</span>
-                              </div>
-                              <div style={{ "font-size": "0.74rem", color: themeSubTextColor(), "margin": "0.25rem 0" }}>{lib.description}</div>
-                              <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>
-                                Functions: <span style={{ "font-family": "monospace", color: themeTextColor() }}>{lib.imported_functions.join(", ")}</span>
-                              </div>
-                            </div>
-                          )}
-                        </For>
-                      </div>
-                    </div>
-
-                    {/* Disassembled Constant Tables */}
-                    <div style={{ ...themeSidebarCardStyle(), padding: "1.1rem 1.25rem" }}>
-                      <h3 style={{ margin: "0 0 0.85rem 0", "font-size": "0.85rem", color: "#f59e0b", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        Embedded Cryptographic Constants ({binaryReport()!.detected_crypto_constants.length})
-                      </h3>
-                      <div style={{ display: "flex", "flex-direction": "column", gap: "0.65rem" }}>
-                        <For each={binaryReport()!.detected_crypto_constants}>
-                          {(constant) => (
-                            <div style={{
-                              padding: "0.75rem 0.9rem",
-                              "border-radius": "8px",
-                              background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)",
-                              border: isDarkMode() ? "1px solid rgba(255,255,255,0.05)" : "1px solid rgba(0,0,0,0.05)"
-                            }}>
-                              <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center" }}>
-                                <strong style={{ "font-size": "0.8rem", color: themeTextColor() }}>{constant.algorithm}</strong>
-                                <span style={{ "font-size": "0.68rem", color: "#f59e0b", "font-family": "monospace" }}>Offset {constant.offset_hex}</span>
-                              </div>
-                              <div style={{ "font-size": "0.74rem", color: isDarkMode() ? "#fbbf24" : "#b45309", "margin": "0.2rem 0", "font-weight": "500" }}>{constant.constant_type}</div>
-                              <div style={{ "font-size": "0.72rem", color: themeSubTextColor() }}>{constant.description}</div>
-                            </div>
-                          )}
-                        </For>
-                      </div>
-                    </div>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Mosca's Theorem HNDL Risk Engine & Enterprise Migration Playbooks (IBM Quantum Safe Parity) */}
-              <Show when={hndlReport()}>
-                <section style={{
-                  ...themeCloudyGlassStyle(),
-                  padding: "2rem 2.25rem",
-                  "margin-top": "2rem",
-                  "margin-bottom": "2rem",
-                  animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
-                }}>
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.5rem", "flex-wrap": "wrap", gap: "1rem" }}>
-                    <div>
-                      <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        Mosca's Theorem (X + Y &gt; Z) Risk Engine & Automated Playbooks
-                      </span>
-                      <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
-                        Harvest Now, Decrypt Later (HNDL) Vulnerability Advisor
-                      </h2>
-                    </div>
-
-                    <span style={{
-                      padding: "0.35rem 0.85rem",
-                      "border-radius": "9999px",
-                      "font-size": "0.78rem",
-                      "font-weight": "600",
-                      "font-family": "'Space Grotesk', sans-serif",
-                      background: hndlReport()!.mosca_theorem_satisfied ? "rgba(239, 68, 68, 0.15)" : "rgba(16, 185, 129, 0.15)",
-                      color: hndlReport()!.mosca_theorem_satisfied ? (isDarkMode() ? "#f87171" : "#b91c1c") : (isDarkMode() ? "#34d399" : "#047857")
-                    }}>
-                      {hndlReport()!.mosca_theorem_satisfied ? "MOSCA THEOREM BREACHED" : "POST-QUANTUM COMPLIANT TIMELINE"}
-                    </span>
-                  </div>
-
-                  {/* Interactive Mosca Equation Simulator Controls */}
-                  <div style={{
-                    padding: "1.25rem 1.5rem",
-                    "border-radius": "14px",
-                    background: isDarkMode() ? "rgba(0,0,0,0.35)" : "rgba(255,255,255,0.45)",
-                    border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)",
-                    "margin-bottom": "1.5rem"
-                  }}>
-                    <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1rem", "flex-wrap": "wrap", gap: "0.5rem" }}>
-                      <div style={{ "font-size": "0.85rem", "font-weight": "500", color: themeTextColor() }}>
-                        Interactive Parameters: <span style={{ "font-family": "'Space Grotesk', sans-serif", color: "#f59e0b" }}>X (Migration) + Y (Retention) &gt; Z (CRQC Horizon)</span>
-                      </div>
-                      <div style={{ "font-size": "0.825rem", color: themeSubTextColor() }}>
-                        Estimated Year of Compromise: <strong style={{ color: hndlReport()!.mosca_theorem_satisfied ? "#ef4444" : "#10b981" }}>{hndlReport()!.estimated_year_of_compromise}</strong>
-                      </div>
-                    </div>
-
-                    <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(240px, 1fr))", gap: "1.25rem" }}>
-                      <div>
-                        <div style={{ display: "flex", "justify-content": "space-between", "font-size": "0.78rem", "margin-bottom": "0.35rem" }}>
-                          <span style={{ color: themeSubTextColor() }}>Migration Time (X)</span>
-                          <strong style={{ color: themeTextColor() }}>{migrationYears()} years</strong>
-                        </div>
-                        <input
-                          type="range"
-                          min="1"
-                          max="10"
-                          step="0.5"
-                          value={migrationYears()}
-                          onInput={(e) => {
-                            const val = parseFloat(e.currentTarget.value);
-                            setMigrationYears(val);
-                            runHndlEvaluation(shelfLifeYears(), val, crqcHorizonYears());
-                          }}
-                          style={{ width: "100%", "accent-color": "#f59e0b", cursor: "pointer" }}
-                        />
-                      </div>
-
-                      <div>
-                        <div style={{ display: "flex", "justify-content": "space-between", "font-size": "0.78rem", "margin-bottom": "0.35rem" }}>
-                          <span style={{ color: themeSubTextColor() }}>Data Shelf-Life / Retention (Y)</span>
-                          <strong style={{ color: themeTextColor() }}>{shelfLifeYears()} years</strong>
-                        </div>
-                        <input
-                          type="range"
-                          min="1"
-                          max="30"
-                          step="1"
-                          value={shelfLifeYears()}
-                          onInput={(e) => {
-                            const val = parseFloat(e.currentTarget.value);
-                            setShelfLifeYears(val);
-                            runHndlEvaluation(val, migrationYears(), crqcHorizonYears());
-                          }}
-                          style={{ width: "100%", "accent-color": "#f59e0b", cursor: "pointer" }}
-                        />
-                      </div>
-
-                      <div>
-                        <div style={{ display: "flex", "justify-content": "space-between", "font-size": "0.78rem", "margin-bottom": "0.35rem" }}>
-                          <span style={{ color: themeSubTextColor() }}>CRQC Quantum Computer Horizon (Z)</span>
-                          <strong style={{ color: themeTextColor() }}>{crqcHorizonYears()} years</strong>
-                        </div>
-                        <input
-                          type="range"
-                          min="3"
-                          max="15"
-                          step="0.5"
-                          value={crqcHorizonYears()}
-                          onInput={(e) => {
-                            const val = parseFloat(e.currentTarget.value);
-                            setCrqcHorizonYears(val);
-                            runHndlEvaluation(shelfLifeYears(), migrationYears(), val);
-                          }}
-                          style={{ width: "100%", "accent-color": "#38bdf8", cursor: "pointer" }}
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Regulatory Timeline Directives */}
-                  <h3 style={{ margin: "0 0 0.85rem 0", "font-size": "0.85rem", color: themeSubTextColor(), "font-weight": "500", "text-transform": "uppercase", "letter-spacing": "0.05em", "font-family": "'Space Grotesk', sans-serif" }}>
-                    Regulatory Migration Deadlines & Standards
-                  </h3>
-                  <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(260px, 1fr))", gap: "0.85rem", "margin-bottom": "1.75rem" }}>
-                    <For each={hndlReport()!.regulatory_timelines}>
-                      {(reg) => (
-                        <div style={{ ...themeSidebarCardStyle(), padding: "1rem 1.15rem" }}>
-                          <div style={{ display: "flex", "justify-content": "space-between", "align-items": "flex-start" }}>
-                            <strong style={{ "font-size": "0.825rem", color: themeTextColor() }}>{reg.standard_name}</strong>
-                            <span style={{ "font-size": "0.72rem", color: "#f59e0b", "font-weight": "600", "font-family": "'Space Grotesk', sans-serif" }}>{reg.deadline_year}</span>
-                          </div>
-                          <div style={{ "font-size": "0.72rem", color: themeSubTextColor(), "margin": "0.3rem 0" }}>{reg.authority}</div>
-                          <div style={{ "font-size": "0.74rem", color: themeTextColor(), "margin-bottom": "0.4rem" }}>{reg.compliance_status}</div>
-                          <div style={{ "font-size": "0.7rem", color: isDarkMode() ? "#34d399" : "#047857", "font-family": "monospace" }}>
-                            Target: {reg.mandatory_algorithm}
-                          </div>
-                        </div>
-                      )}
-                    </For>
-                  </div>
-
-                  {/* Data Category Retention Risk Matrix */}
-                  <h3 style={{ margin: "0 0 0.85rem 0", "font-size": "0.85rem", color: themeSubTextColor(), "font-weight": "500", "text-transform": "uppercase", "letter-spacing": "0.05em", "font-family": "'Space Grotesk', sans-serif" }}>
-                    Industry Sector Data Shelf-Life Matrix
-                  </h3>
-                  <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(260px, 1fr))", gap: "0.85rem", "margin-bottom": "1.75rem" }}>
-                    <For each={hndlReport()!.data_category_risks}>
-                      {(cat) => (
-                        <div style={{ ...themeSidebarCardStyle(), padding: "1rem 1.15rem" }}>
-                          <div style={{ display: "flex", "justify-content": "space-between", "align-items": "flex-start" }}>
-                            <strong style={{ "font-size": "0.825rem", color: themeTextColor() }}>{cat.category}</strong>
-                            <span style={{
-                              padding: "0.1rem 0.45rem",
-                              "border-radius": "9999px",
-                              "font-size": "0.65rem",
-                              "font-weight": "600",
-                              background: cat.hndl_urgency === "CRITICAL_IMMEDIATE" ? "rgba(239, 68, 68, 0.15)" : cat.hndl_urgency === "HIGH" ? "rgba(245, 158, 11, 0.15)" : "rgba(56, 189, 248, 0.15)",
-                              color: cat.hndl_urgency === "CRITICAL_IMMEDIATE" ? (isDarkMode() ? "#f87171" : "#b91c1c") : cat.hndl_urgency === "HIGH" ? (isDarkMode() ? "#fbbf24" : "#b45309") : (isDarkMode() ? "#38bdf8" : "#0284c7")
-                            }}>
-                              {cat.hndl_urgency}
-                            </span>
-                          </div>
-                          <div style={{ "font-size": "0.72rem", color: themeSubTextColor(), "margin": "0.3rem 0" }}>
-                            Retention: <strong>{cat.retention_years} years</strong> &bull; Compromise Horizon: <strong style={{ color: "#ef4444" }}>{cat.compromise_year}</strong>
-                          </div>
-                          <div style={{ "font-size": "0.74rem", color: themeTextColor(), "margin-bottom": "0.4rem" }}>{cat.exposure_impact}</div>
-                          <div style={{ "font-size": "0.72rem", color: isDarkMode() ? "#fbbf24" : "#b45309" }}>{cat.recommendation}</div>
-                        </div>
-                      )}
-                    </For>
-                  </div>
-
-                  {/* Automated Enterprise Migration Playbooks */}
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.85rem", "flex-wrap": "wrap", gap: "0.5rem" }}>
-                    <h3 style={{ margin: 0, "font-size": "0.85rem", color: themeSubTextColor(), "font-weight": "500", "text-transform": "uppercase", "letter-spacing": "0.05em", "font-family": "'Space Grotesk', sans-serif" }}>
-                      Automated Enterprise PQC Migration Playbooks
-                    </h3>
-                    <div style={{ display: "flex", gap: "0.35rem" }}>
-                      <For each={hndlReport()!.migration_playbooks}>
-                        {(pb, idx) => (
-                          <button
-                            onClick={() => setActivePlaybookTab(idx())}
-                            style={{
-                              padding: "0.3rem 0.7rem",
-                              "border-radius": "9999px",
-                              "font-size": "0.72rem",
-                              cursor: "pointer",
-                              border: "none",
-                              background: activePlaybookTab() === idx() ? "#f59e0b" : (isDarkMode() ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.06)"),
-                              color: activePlaybookTab() === idx() ? "#ffffff" : themeTextColor(),
-                              "font-weight": activePlaybookTab() === idx() ? "600" : "400",
-                              transition: "all 0.2s ease"
-                            }}
-                          >
-                            {pb.target_technology.split(" ")[0]}
-                          </button>
-                        )}
-                      </For>
-                    </div>
-                  </div>
-
-                  {(() => {
-                    const currentPlaybook = () => hndlReport()!.migration_playbooks[activePlaybookTab()] || hndlReport()!.migration_playbooks[0];
-                    return (
-                      <Show when={currentPlaybook()}>
-                        <div style={{
-                          ...themeSidebarCardStyle(),
-                          padding: "1.25rem 1.4rem",
-                          position: "relative"
-                        }}>
-                          <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", gap: "0.5rem", "margin-bottom": "0.6rem" }}>
-                            <div>
-                              <strong style={{ "font-size": "0.88rem", color: themeTextColor() }}>{currentPlaybook().target_technology}</strong>
-                              <div style={{ "font-size": "0.72rem", color: themeSubTextColor(), "font-family": "monospace", "margin-top": "0.15rem" }}>
-                                Suggested Config File: {currentPlaybook().file_path_hint}
-                              </div>
-                            </div>
-                            <CopyIconButton
-                              text={() => currentPlaybook().configuration_content}
-                              copied={copiedPlaybookIndex() === activePlaybookTab()}
-                              onCopy={() => copyPlaybookConfig(currentPlaybook().configuration_content, activePlaybookTab())}
-                              label="Copy playbook configuration"
-                              isDarkMode={isDarkMode()}
-                            />
-                          </div>
-                          <div style={{ "font-size": "0.75rem", color: themeSubTextColor(), "margin-bottom": "0.85rem" }}>
-                            {currentPlaybook().description}
-                          </div>
-                          <pre
-                            class="pq-clickable-code"
-                            onClick={(e) =>
-                              copyOnCodeClick(e, currentPlaybook().configuration_content, (v) =>
-                                setCopiedPlaybookIndex(v ? activePlaybookTab() : null)
-                              )
-                            }
-                            title="Click to copy configuration"
-                            style={{
-                              margin: 0,
-                              padding: "1rem 1.15rem",
-                              "border-radius": "10px",
-                              background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
-                              border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
-                              color: isDarkMode() ? "#38bdf8" : "#0369a1",
-                              "font-family": "'JetBrains Mono', monospace",
-                              "font-size": "0.75rem",
-                              "line-height": "1.5",
-                              "white-space": "pre-wrap",
-                              "overflow-x": "auto"
-                            }}
-                          >
-                            {currentPlaybook().configuration_content}
-                          </pre>
-                        </div>
-                      </Show>
-                    );
-                  })()}
-                </section>
-              </Show>
-
-              {/* Engine 1: Executive Shor vs. Lattice Threat Visualizer */}
-              <section style={{
-                ...themeCloudyGlassStyle(),
-                padding: "2rem 2.25rem",
-                "margin-top": "2rem",
-                "margin-bottom": "2rem",
-                animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
-              }}>
-                <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.25rem", "flex-wrap": "wrap", gap: "1rem" }}>
-                  <div>
-                    <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                      Executive Threat Visualizer &bull; Quantum Complexity Dynamics
-                    </span>
-                    <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
-                      Shor Factoring vs. High-Dimensional Lattice Vector Noise
-                    </h2>
-                  </div>
-
-                  <div style={{ display: "flex", gap: "0.55rem", "align-items": "center", "flex-wrap": "wrap" }}>
-                    <span style={{
-                      padding: "0.3rem 0.75rem",
-                      "border-radius": "9999px",
-                      "font-size": "0.72rem",
-                      "font-weight": "600",
-                      background: "rgba(239, 68, 68, 0.15)",
-                      color: isDarkMode() ? "#f87171" : "#b91c1c"
-                    }}>
-                      Shor Polynomial Collapse: O((log N)^3)
-                    </span>
-                    <span style={{
-                      padding: "0.3rem 0.75rem",
-                      "border-radius": "9999px",
-                      "font-size": "0.72rem",
-                      "font-weight": "600",
-                      background: "rgba(16, 185, 129, 0.15)",
-                      color: isDarkMode() ? "#34d399" : "#047857"
-                    }}>
-                      LWE Quantum Sieve: 2^(0.292 beta) Hardness
-                    </span>
-                  </div>
-                </div>
-
-                {/* Interactive Simulation Controls */}
-                <div style={{
-                  padding: "1.25rem 1.4rem",
-                  "border-radius": "14px",
-                  background: isDarkMode() ? "rgba(0,0,0,0.35)" : "rgba(255,255,255,0.45)",
-                  border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)",
-                  "margin-bottom": "1.5rem"
-                }}>
-                  <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(240px, 1fr))", gap: "1.25rem" }}>
-                    <div>
-                      <label style={{ display: "block", "font-size": "0.76rem", color: themeSubTextColor(), "margin-bottom": "0.35rem" }}>
-                        Target Classical Algorithm Under Threat
-                      </label>
-                      <select
-                        value={shorAlgorithm()}
-                        onChange={(e) => setShorAlgorithm(e.currentTarget.value)}
-                        style={{ ...themeSidebarFieldStyle() }}
-                      >
-                        <option value="RSA-2048">RSA-2048 (Classical Factorization)</option>
-                        <option value="RSA-4096">RSA-4096 (Classical Factorization)</option>
-                        <option value="ECDSA-P256">ECDSA-P256 (Elliptic Curve Discrete Log)</option>
-                        <option value="Ed25519">Ed25519 (Edwards Curve Discrete Log)</option>
-                      </select>
-                    </div>
-
-                    <div>
-                      <div style={{ display: "flex", "justify-content": "space-between", "font-size": "0.76rem", "margin-bottom": "0.35rem" }}>
-                        <span style={{ color: themeSubTextColor() }}>Surface Code Physical Error Rate (p)</span>
-                        <strong style={{ color: themeTextColor() }}>{(shorErrorRate() * 100).toFixed(2)}%</strong>
-                      </div>
-                      <input
-                        type="range"
-                        min="0.0001"
-                        max="0.005"
-                        step="0.0001"
-                        value={shorErrorRate()}
-                        onInput={(e) => setShorErrorRate(parseFloat(e.currentTarget.value))}
-                        style={{ width: "100%", "accent-color": "#f59e0b", cursor: "pointer" }}
-                      />
-                    </div>
-
-                    <div>
-                      <div style={{ display: "flex", "justify-content": "space-between", "font-size": "0.76rem", "margin-bottom": "0.35rem" }}>
-                        <span style={{ color: themeSubTextColor() }}>CRQC Availability Horizon</span>
-                        <strong style={{ color: "#38bdf8" }}>Year {shorTargetYear()}</strong>
-                      </div>
-                      <input
-                        type="range"
-                        min="2027"
-                        max="2038"
-                        step="1"
-                        value={shorTargetYear()}
-                        onInput={(e) => setShorTargetYear(parseInt(e.currentTarget.value))}
-                        style={{ width: "100%", "accent-color": "#38bdf8", cursor: "pointer" }}
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Analytical Complexity Comparison Cards */}
-                {(() => {
-                  const alg = shorAlgorithm();
-                  const p = shorErrorRate();
-                  let logicalQubits = 4098;
-                  let factorHours = 8.2;
-                  let classicalBits = 112;
-                  if (alg === "RSA-2048") { logicalQubits = 4098; factorHours = 8.2; classicalBits = 112; }
-                  else if (alg === "RSA-4096") { logicalQubits = 8194; factorHours = 64.8; classicalBits = 128; }
-                  else if (alg === "ECDSA-P256" || alg === "Ed25519") { logicalQubits = 2330; factorHours = 1.4; classicalBits = 128; }
-
-                  const threshold = 0.01;
-                  const ratio = Math.max(1.2, threshold / Math.max(0.00005, p));
-                  const d = Math.max(9, Math.ceil(12 / Math.log10(ratio)));
-                  const physicalQubits = 2 * (d * d) * logicalQubits;
-
-                  return (
-                    <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(min(100%, 300px), 1fr))", gap: "1.25rem" }}>
-                      {/* Classical Algorithm Breakdown */}
-                      <div style={{
-                        ...themeSidebarCardStyle(),
-                        padding: "1.25rem 1.4rem",
-                        border: "1px solid rgba(239, 68, 68, 0.3)"
-                      }}>
-                        <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.85rem" }}>
-                          <span style={{ "font-size": "0.78rem", "font-weight": "600", color: "#ef4444" }}>
-                            {alg} &bull; VULNERABLE TO SHOR
-                          </span>
-                          <span style={{ "font-size": "0.7rem", padding: "0.15rem 0.5rem", "border-radius": "9999px", background: "rgba(239,68,68,0.15)", color: "#ef4444", "font-weight": "600" }}>
-                            0 BITS PQC SECURITY
-                          </span>
-                        </div>
-
-                        <div style={{ display: "grid", "grid-template-columns": "1fr 1fr", gap: "0.75rem", "margin-bottom": "1rem" }}>
-                          <div style={{ padding: "0.6rem 0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                            <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Logical Qubits (2n + O(log n))</div>
-                            <div style={{ "font-size": "1.05rem", "font-weight": "600", color: themeTextColor() }}>{logicalQubits.toLocaleString()}</div>
-                          </div>
-                          <div style={{ padding: "0.6rem 0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                            <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Surface Code Distance (d)</div>
-                            <div style={{ "font-size": "1.05rem", "font-weight": "600", color: "#f59e0b" }}>d = {d}</div>
-                          </div>
-                          <div style={{ padding: "0.6rem 0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                            <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Physical Qubits Required</div>
-                            <div style={{ "font-size": "1.05rem", "font-weight": "600", color: "#ef4444" }}>{(physicalQubits / 1000000).toFixed(2)}M Qubits</div>
-                          </div>
-                          <div style={{ padding: "0.6rem 0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                            <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Factoring Execution Time</div>
-                            <div style={{ "font-size": "1.05rem", "font-weight": "600", color: "#ef4444" }}>~{factorHours} Hours</div>
-                          </div>
-                        </div>
-
-                        <div style={{ "font-size": "0.75rem", color: themeSubTextColor(), "line-height": "1.5" }}>
-                          Shor period-finding algorithm computes the modular order r = ord_N(a) in polynomial time O((log N)^3) on a fault-tolerant quantum computer, collapsing {alg}'s {classicalBits}-bit classical security completely to zero.
-                        </div>
-                      </div>
-
-                      {/* Post-Quantum Lattice Security Breakdown */}
-                      <div style={{
-                        ...themeSidebarCardStyle(),
-                        padding: "1.25rem 1.4rem",
-                        border: "1px solid rgba(16, 185, 129, 0.3)"
-                      }}>
-                        <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.85rem" }}>
-                          <span style={{ "font-size": "0.78rem", "font-weight": "600", color: "#10b981" }}>
-                            ML-KEM-768 &bull; NIST FIPS 203 LATTICE
-                          </span>
-                          <span style={{ "font-size": "0.7rem", padding: "0.15rem 0.5rem", "border-radius": "9999px", background: "rgba(16,185,129,0.15)", color: "#10b981", "font-weight": "600" }}>
-                            192 BITS PQC SECURITY
-                          </span>
-                        </div>
-
-                        <div style={{ display: "grid", "grid-template-columns": "1fr 1fr", gap: "0.75rem", "margin-bottom": "1rem" }}>
-                          <div style={{ padding: "0.6rem 0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                            <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Module Dimension (k x k)</div>
-                            <div style={{ "font-size": "1.05rem", "font-weight": "600", color: themeTextColor() }}>k = 3 (n = 768)</div>
-                          </div>
-                          <div style={{ padding: "0.6rem 0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                            <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>BKZ Block Size (beta)</div>
-                            <div style={{ "font-size": "1.05rem", "font-weight": "600", color: "#10b981" }}>beta = 625</div>
-                          </div>
-                          <div style={{ padding: "0.6rem 0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                            <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Quantum Sieve Cost</div>
-                            <div style={{ "font-size": "1.05rem", "font-weight": "600", color: "#10b981" }}>&gt; 2^182 Ops</div>
-                          </div>
-                          <div style={{ padding: "0.6rem 0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                            <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Quantum Hardness</div>
-                            <div style={{ "font-size": "1.05rem", "font-weight": "600", color: "#10b981" }}>Immune to Shor</div>
-                          </div>
-                        </div>
-
-                        <div style={{ "font-size": "0.75rem", color: themeSubTextColor(), "line-height": "1.5" }}>
-                          Learning With Errors (Module-LWE) relies on the hardness of high-dimensional Shortest Vector Problems (SVP) in Euclidean lattices. No known quantum algorithm can achieve polynomial period extraction over unstructured lattices.
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })()}
-              </section>
-
-              {/* Engine 2: PQC Network MTU & Packet Fragmentation Risk Analyzer */}
-              <section style={{
-                ...themeCloudyGlassStyle(),
-                padding: "2rem 2.25rem",
-                "margin-top": "2rem",
-                "margin-bottom": "2rem",
-                animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
-              }}>
-                <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.25rem", "flex-wrap": "wrap", gap: "1rem" }}>
-                  <div>
-                    <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                      Transport Layer & Middlebox Observability
-                    </span>
-                    <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
-                      PQC Network MTU & Packet Fragmentation Risk Analyzer
-                    </h2>
-                  </div>
-
-                  <span style={{
-                    padding: "0.3rem 0.75rem",
-                    "border-radius": "9999px",
-                    "font-size": "0.72rem",
-                    "font-weight": "600",
-                    background: "rgba(56, 189, 248, 0.15)",
-                    color: isDarkMode() ? "#38bdf8" : "#0284c7"
-                  }}>
-                    RFC 8879 / NIST FIPS 203 Wire Analysis
-                  </span>
-                </div>
-
-                {/* MTU Analyzer Controls */}
-                <div style={{
-                  padding: "1.25rem 1.4rem",
-                  "border-radius": "14px",
-                  background: isDarkMode() ? "rgba(0,0,0,0.35)" : "rgba(255,255,255,0.45)",
-                  border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)",
-                  "margin-bottom": "1.5rem"
-                }}>
-                  <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(260px, 1fr))", gap: "1.25rem" }}>
-                    <div>
-                      <label style={{ display: "block", "font-size": "0.76rem", color: themeSubTextColor(), "margin-bottom": "0.35rem" }}>
-                        Cryptographic Scheme & Parameter Set
-                      </label>
-                      <select
-                        value={mtuAlgorithm()}
-                        onChange={(e) => {
-                          const alg = e.currentTarget.value;
-                          setMtuAlgorithm(alg);
-                          analyzePqcMtu(alg, mtuPacketSize()).then(res => setMtuResult(res)).catch(() => {});
-                        }}
-                        style={{ ...themeSidebarFieldStyle() }}
-                      >
-                        <option value="ML-KEM-512">ML-KEM-512 (NIST FIPS 203 - Category 1)</option>
-                        <option value="ML-KEM-768">ML-KEM-768 (NIST FIPS 203 - Category 3)</option>
-                        <option value="ML-KEM-1024">ML-KEM-1024 (NIST FIPS 203 - Category 5)</option>
-                        <option value="X25519-MLKEM768">X25519-MLKEM768 (IETF Hybrid 0x11ec)</option>
-                        <option value="ML-DSA-44">ML-DSA-44 (NIST FIPS 204 Signature)</option>
-                        <option value="ML-DSA-65">ML-DSA-65 (NIST FIPS 204 Signature)</option>
-                        <option value="ML-DSA-87">ML-DSA-87 (NIST FIPS 204 Signature)</option>
-                        <option value="SLH-DSA-128s">SLH-DSA-128s (NIST FIPS 205 Stateless Hash)</option>
-                        <option value="RSA-2048">RSA-2048 (Classical Benchmark)</option>
-                        <option value="X25519">X25519 (Classical Benchmark)</option>
-                      </select>
-                    </div>
-
-                    <div>
-                      <div style={{ display: "flex", "justify-content": "space-between", "font-size": "0.76rem", "margin-bottom": "0.35rem" }}>
-                        <span style={{ color: themeSubTextColor() }}>Path Maximum Transmission Unit (MTU)</span>
-                        <strong style={{ color: themeTextColor() }}>{mtuPacketSize()} bytes</strong>
-                      </div>
-                      <input
-                        type="range"
-                        min="1280"
-                        max="9000"
-                        step="10"
-                        value={mtuPacketSize()}
-                        onInput={(e) => {
-                          const val = parseInt(e.currentTarget.value);
-                          setMtuPacketSize(val);
-                          analyzePqcMtu(mtuAlgorithm(), val).then(res => setMtuResult(res)).catch(() => {});
-                        }}
-                        style={{ width: "100%", "accent-color": "#f59e0b", cursor: "pointer" }}
-                      />
-                      <div style={{ display: "flex", "justify-content": "space-between", "font-size": "0.68rem", color: themeSubTextColor(), "margin-top": "0.2rem" }}>
-                        <span>1280 (IPv6 min)</span>
-                        <span>1500 (Ethernet Standard)</span>
-                        <span>9000 (Jumbo VPC)</span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* MTU Risk Metric Cards */}
-                {(() => {
-                  const alg = mtuAlgorithm();
-                  const mtu = mtuPacketSize();
-                  const liveMtu = mtuResult();
-                  let pkBytes = 1184;
-                  let ctBytes = 1088;
-                  if (alg === "ML-KEM-512") { pkBytes = 800; ctBytes = 768; }
-                  else if (alg === "ML-KEM-768") { pkBytes = 1184; ctBytes = 1088; }
-                  else if (alg === "ML-KEM-1024") { pkBytes = 1568; ctBytes = 1568; }
-                  else if (alg === "X25519-MLKEM768") { pkBytes = 1216; ctBytes = 1120; }
-                  else if (alg === "ML-DSA-44") { pkBytes = 1312; ctBytes = 2420; }
-                  else if (alg === "ML-DSA-65") { pkBytes = 1952; ctBytes = 3309; }
-                  else if (alg === "ML-DSA-87") { pkBytes = 2592; ctBytes = 4627; }
-                  else if (alg === "SLH-DSA-128s") { pkBytes = 32; ctBytes = 7856; }
-                  else if (alg === "RSA-2048") { pkBytes = 256; ctBytes = 256; }
-                  else if (alg === "X25519") { pkBytes = 32; ctBytes = 32; }
-
-                  const matchesLive = liveMtu && liveMtu.mtu_bytes === mtu && liveMtu.algorithm === alg;
-                  const mss = matchesLive ? liveMtu.max_segment_size_bytes : Math.max(64, mtu - 40);
-                  const totalWire = matchesLive ? liveMtu.full_handshake_payload_bytes : (pkBytes + ctBytes + 1200);
-                  const packetCount = matchesLive ? liveMtu.packets_required : Math.max(1, Math.ceil(totalWire / mss));
-                  const dropProbNum = matchesLive
-                    ? liveMtu.middlebox_drop_probability_percent
-                    : (packetCount > 1 ? Math.min(95, (packetCount - 1) * 1.8) : 0.2);
-                  const dropProb = dropProbNum.toFixed(1);
-                  const latencyMs = matchesLive
-                    ? ((Math.max(1, liveMtu.latency_multiplier) - 1) * 4.2).toFixed(1)
-                    : (packetCount > 1 ? ((packetCount - 1) * 4.2).toFixed(1) : "0.0");
-
-                  return (
-                    <div>
-                      <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(160px, 1fr))", gap: "0.85rem", "margin-bottom": "1.25rem" }}>
-                        <div style={{ ...themeSidebarCardStyle(), padding: "0.85rem 1rem", "text-align": "center" }}>
-                          <div style={{ "font-size": "1.1rem", "font-weight": "600", color: themeTextColor() }}>{totalWire} B</div>
-                          <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Combined Wire Size</div>
-                        </div>
-                        <div style={{ ...themeSidebarCardStyle(), padding: "0.85rem 1rem", "text-align": "center" }}>
-                          <div style={{ "font-size": "1.1rem", "font-weight": "600", color: packetCount > 2 ? "#ef4444" : packetCount > 1 ? "#f59e0b" : "#10b981" }}>{packetCount} TCP Packet{packetCount > 1 ? "s" : ""}</div>
-                          <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>MSS Segments</div>
-                        </div>
-                        <div style={{ ...themeSidebarCardStyle(), padding: "0.85rem 1rem", "text-align": "center" }}>
-                          <div style={{ "font-size": "1.1rem", "font-weight": "600", color: parseFloat(dropProb) > 3 ? "#ef4444" : "#10b981" }}>{dropProb}%</div>
-                          <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Middlebox Drop Risk</div>
-                        </div>
-                        <div style={{ ...themeSidebarCardStyle(), padding: "0.85rem 1rem", "text-align": "center" }}>
-                          <div style={{ "font-size": "1.1rem", "font-weight": "600", color: "#38bdf8" }}>+{latencyMs} ms</div>
-                          <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Latency Overhead</div>
-                        </div>
-                      </div>
-
-                      {/* Visual Packet Segmentation Diagram */}
-                      <div style={{
-                        padding: "1rem 1.25rem",
-                        "border-radius": "10px",
-                        background: isDarkMode() ? "rgba(0,0,0,0.3)" : "rgba(255,255,255,0.5)",
-                        border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)"
-                      }}>
-                        <div style={{ "font-size": "0.74rem", "font-weight": "500", color: themeTextColor(), "margin-bottom": "0.6rem" }}>
-                          Packet Segmentation Sequence (MTU: {mtu} bytes &bull; MSS: {mss} bytes):
-                        </div>
-                        <div style={{ display: "flex", gap: "0.5rem", "flex-wrap": "wrap" }}>
-                          <For each={Array.from({ length: packetCount })}>
-                            {(_, idx) => {
-                              const isLast = idx() === packetCount - 1;
-                              const segBytes = isLast ? Math.max(1, totalWire - (idx() * mss)) : mss;
-                              return (
-                                <div style={{
-                                  padding: "0.5rem 0.85rem",
-                                  "border-radius": "6px",
-                                  background: idx() === 0 ? "rgba(16, 185, 129, 0.15)" : "rgba(245, 158, 11, 0.15)",
-                                  border: idx() === 0 ? "1px solid rgba(16, 185, 129, 0.3)" : "1px solid rgba(245, 158, 11, 0.3)",
-                                  "font-size": "0.72rem",
-                                  display: "flex",
-                                  "flex-direction": "column",
-                                  gap: "0.2rem"
-                                }}>
-                                  <strong style={{ color: idx() === 0 ? "#10b981" : "#f59e0b" }}>Segment #{idx() + 1}</strong>
-                                  <span style={{ color: themeSubTextColor(), "font-family": "monospace" }}>{segBytes} bytes</span>
-                                </div>
-                              );
-                            }}
-                          </For>
-                        </div>
-                        <div style={{ "font-size": "0.72rem", color: themeSubTextColor(), "margin-top": "0.65rem" }}>
-                          {packetCount > 1
-                            ? "Multi-packet handshake detected: requires TCP reassembly across middleboxes. Consider enabling RFC 8879 certificate compression (brotli/zlib) to reduce packet count."
-                            : "Single-packet handshake: fits cleanly within standard MSS without middlebox fragmentation risk."}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })()}
-              </section>
-
-              {/* Engine 3: Topological Migration DAG Roadmap Card */}
-              <Show when={migrationRoadmap()}>
-                <section style={{
-                  ...themeCloudyGlassStyle(),
-                  padding: "2rem 2.25rem",
-                  "margin-top": "2rem",
-                  "margin-bottom": "2rem",
-                  animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
-                }}>
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.25rem", "flex-wrap": "wrap", gap: "1rem" }}>
-                    <div>
-                      <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        Topological Dependency Engine &bull; {migrationRoadmap()!.regulatory_framework}
-                      </span>
-                      <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
-                        Migration Roadmap: <span style={{ color: "#f59e0b" }}>{migrationRoadmap()!.project_name}</span>
-                      </h2>
-                    </div>
-
-                    <div style={{ display: "flex", gap: "0.55rem", "align-items": "center", "flex-wrap": "wrap" }}>
-                      <span style={{
-                        padding: "0.3rem 0.75rem",
-                        "border-radius": "9999px",
-                        "font-size": "0.72rem",
-                        "font-weight": "600",
-                        background: "rgba(16, 185, 129, 0.15)",
-                        color: isDarkMode() ? "#34d399" : "#047857"
-                      }}>
-                        {migrationRoadmap()!.total_tasks} Dependent Tasks
-                      </span>
-                      <span style={{
-                        padding: "0.3rem 0.75rem",
-                        "border-radius": "9999px",
-                        "font-size": "0.72rem",
-                        "font-weight": "600",
-                        background: "rgba(56, 189, 248, 0.15)",
-                        color: isDarkMode() ? "#38bdf8" : "#0284c7"
-                      }}>
-                        {migrationRoadmap()!.estimated_total_duration_months} Months Timeline
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* 5-Phase Sequence Overview */}
-                  <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(200px, 1fr))", gap: "0.75rem", "margin-bottom": "1.5rem" }}>
-                    <For each={migrationRoadmap()!.phases}>
-                      {(phase) => (
-                        <div style={{
-                          ...themeSidebarCardStyle(),
-                          padding: "0.85rem 1rem",
-                          border: "1px solid rgba(245, 158, 11, 0.25)"
-                        }}>
-                          <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.3rem" }}>
-                            <span style={{ "font-size": "0.68rem", "font-weight": "600", color: "#f59e0b" }}>PHASE {phase.phase_number}</span>
-                            <span style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Target {phase.deadline_year}</span>
-                          </div>
-                          <div style={{ "font-size": "0.82rem", "font-weight": "600", color: themeTextColor(), "margin-bottom": "0.25rem" }}>{phase.title}</div>
-                          <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>{phase.objective}</div>
-                        </div>
-                      )}
-                    </For>
-                  </div>
-
-                  {/* Tasks Dependency DAG Table */}
-                  <div style={{ display: "flex", "flex-direction": "column", gap: "0.75rem" }}>
-                    <For each={migrationRoadmap()!.tasks}>
-                      {(task) => (
-                        <div style={{
-                          ...themeSidebarCardStyle(),
-                          padding: "1rem 1.25rem",
-                          border: task.priority === "CRITICAL" ? "1px solid rgba(239, 68, 68, 0.3)" : "1px solid rgba(255, 255, 255, 0.06)"
-                        }}>
-                          <div style={{ display: "flex", "justify-content": "space-between", "align-items": "flex-start", "margin-bottom": "0.45rem", "flex-wrap": "wrap", gap: "0.5rem" }}>
-                            <div>
-                              <div style={{ display: "flex", "align-items": "center", gap: "0.5rem" }}>
-                                <span style={{ "font-size": "0.7rem", color: themeSubTextColor(), "font-family": "monospace" }}>{task.task_id}</span>
-                                <strong style={{ "font-size": "0.88rem", color: themeTextColor() }}>{task.title}</strong>
-                                <span style={{
-                                  "font-size": "0.68rem",
-                                  padding: "0.15rem 0.5rem",
-                                  "border-radius": "9999px",
-                                  background: task.priority === "CRITICAL" ? "rgba(239,68,68,0.15)" : "rgba(245,158,11,0.15)",
-                                  color: task.priority === "CRITICAL" ? "#ef4444" : "#f59e0b",
-                                  "font-weight": "600"
-                                }}>
-                                  {task.priority}
-                                </span>
-                              </div>
-                              <div style={{ "font-size": "0.74rem", color: themeSubTextColor(), "margin-top": "0.2rem" }}>
-                                Architectural Layer: <strong style={{ color: themeTextColor() }}>{task.layer}</strong> &bull; Target Standard: <strong style={{ color: "#38bdf8" }}>{task.recommended_pqc_target}</strong>
-                              </div>
-                            </div>
-
-                            <div style={{ "text-align": "right" }}>
-                              <span style={{ "font-size": "0.75rem", "font-weight": "600", color: "#f59e0b" }}>{task.regulatory_deadline}</span>
-                              <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Duration: {task.estimated_duration_months} mo</div>
-                            </div>
-                          </div>
-
-                          <div style={{ "font-size": "0.72rem", color: themeSubTextColor(), "margin-bottom": "0.45rem" }}>
-                            Dependencies: <strong style={{ color: task.depends_on.length > 0 ? "#f59e0b" : "#10b981" }}>{task.depends_on.length > 0 ? task.depends_on.join(", ") : "Root Task (No Predecessors)"}</strong>
-                          </div>
-
-                          <div style={{ display: "flex", "flex-wrap": "wrap", gap: "0.35rem" }}>
-                            <For each={task.migration_steps}>
-                              {(step) => (
-                                <span style={{
-                                  padding: "0.2rem 0.55rem",
-                                  "border-radius": "4px",
-                                  "font-size": "0.7rem",
-                                  background: isDarkMode() ? "rgba(255,255,255,0.04)" : "rgba(0,0,0,0.03)",
-                                  color: themeTextColor()
-                                }}>
-                                  &bull; {step}
-                                </span>
-                              )}
-                            </For>
-                          </div>
-                        </div>
-                      )}
-                    </For>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Engine 4: NIST CSWP 39 Cryptographic Agility Score (CAS) */}
-              <Show when={agilityResult()}>
-                <section style={{
-                  ...themeCloudyGlassStyle(),
-                  padding: "2rem 2.25rem",
-                  "margin-top": "2rem",
-                  "margin-bottom": "2rem",
-                  animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
-                }}>
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.25rem", "flex-wrap": "wrap", gap: "1rem" }}>
-                    <div>
-                      <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        Architectural Decoupling &bull; NIST CSWP 39 Guidance
-                      </span>
-                      <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
-                        Cryptographic Agility Score (CAS)
-                      </h2>
-                    </div>
-
-                    <span style={{
-                      padding: "0.35rem 0.85rem",
-                      "border-radius": "9999px",
-                      "font-size": "0.78rem",
-                      "font-weight": "600",
-                      background: agilityResult()!.agility_score >= 80 ? "rgba(16, 185, 129, 0.15)" : agilityResult()!.agility_score >= 50 ? "rgba(245, 158, 11, 0.15)" : "rgba(239, 68, 68, 0.15)",
-                      color: agilityResult()!.agility_score >= 80 ? "#10b981" : agilityResult()!.agility_score >= 50 ? "#f59e0b" : "#ef4444"
-                    }}>
-                      {agilityResult()!.agility_level} ({agilityResult()!.agility_score}/100 CAS)
-                    </span>
-                  </div>
-
-                  <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(280px, 1fr))", gap: "1rem", "margin-bottom": "1.25rem" }}>
-                    <div style={{ ...themeSidebarCardStyle(), padding: "1rem 1.15rem" }}>
-                      <div style={{ "font-size": "0.75rem", color: themeSubTextColor(), "margin-bottom": "0.25rem" }}>Decoupled Factory Providers</div>
-                      <div style={{ "font-size": "1.25rem", "font-weight": "600", color: "#10b981" }}>{agilityResult()!.agile_abstractions}</div>
-                      <div style={{ "font-size": "0.7rem", color: themeSubTextColor(), "margin-top": "0.2rem" }}>Dynamic crypto factories and abstractions</div>
-                    </div>
-                    <div style={{ ...themeSidebarCardStyle(), padding: "1rem 1.15rem" }}>
-                      <div style={{ "font-size": "0.75rem", color: themeSubTextColor(), "margin-bottom": "0.25rem" }}>Hardcoded Primitive Calls</div>
-                      <div style={{ "font-size": "1.25rem", "font-weight": "600", color: agilityResult()!.hardcoded_calls > 0 ? "#ef4444" : "#10b981" }}>{agilityResult()!.hardcoded_calls}</div>
-                      <div style={{ "font-size": "0.7rem", color: themeSubTextColor(), "margin-top": "0.2rem" }}>Static cipher instantiations lacking abstraction</div>
-                    </div>
-                    <div style={{ ...themeSidebarCardStyle(), padding: "1rem 1.15rem" }}>
-                      <div style={{ "font-size": "0.75rem", color: themeSubTextColor(), "margin-bottom": "0.25rem" }}>Config-Driven Cipher Ratio</div>
-                      <div style={{ "font-size": "1.25rem", "font-weight": "600", color: "#38bdf8" }}>{agilityResult()!.agility_score}%</div>
-                      <div style={{ "font-size": "0.7rem", color: themeSubTextColor(), "margin-top": "0.2rem" }}>Externalized cryptographic configuration</div>
-                    </div>
-                  </div>
-
-                  {/* Agility Recommendations */}
-                  <div style={{
-                    padding: "1rem 1.25rem",
-                    "border-radius": "10px",
-                    background: isDarkMode() ? "rgba(0,0,0,0.3)" : "rgba(255,255,255,0.45)",
-                    border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)"
-                  }}>
-                    <div style={{ "font-size": "0.78rem", "font-weight": "600", color: themeTextColor(), "margin-bottom": "0.45rem" }}>
-                      NIST CSWP 39 Agility Remediation Guidelines:
-                    </div>
-                    <div style={{ display: "flex", "flex-direction": "column", gap: "0.35rem" }}>
-                      <For each={agilityResult()!.migration_guidance}>
-                        {(rec) => (
-                          <div style={{ "font-size": "0.74rem", color: themeSubTextColor(), display: "flex", "align-items": "center", gap: "0.4rem" }}>
-                            <span style={{ color: "#f59e0b" }}>&bull;</span>
-                            <span>{rec}</span>
-                          </div>
-                        )}
-                      </For>
-                    </div>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Engine 5: Zero-Downtime Data-at-Rest Re-encryption Playbook */}
-              <Show when={reencryptPlaybook()}>
-                <section style={{
-                  ...themeCloudyGlassStyle(),
-                  padding: "2rem 2.25rem",
-                  "margin-top": "2rem",
-                  "margin-bottom": "2rem",
-                  animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
-                }}>
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.25rem", "flex-wrap": "wrap", gap: "1rem" }}>
-                    <div>
-                      <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        Storage Migration &bull; Zero-Downtime Envelope Re-wrapping
-                      </span>
-                      <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
-                        Cloud KMS Data-at-Rest Re-encryption Playbook
-                      </h2>
-                    </div>
-
-                    <div style={{ display: "flex", gap: "0.35rem" }}>
-                      <button
-                        onClick={() => setReencryptActivePhase(1)}
-                        style={{
-                          padding: "0.3rem 0.7rem",
-                          "border-radius": "9999px",
-                          "font-size": "0.72rem",
-                          cursor: "pointer",
-                          border: "none",
-                          background: reencryptActivePhase() === 1 ? "#f59e0b" : (isDarkMode() ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.06)"),
-                          color: reencryptActivePhase() === 1 ? "#ffffff" : themeTextColor(),
-                          "font-weight": reencryptActivePhase() === 1 ? "600" : "400"
-                        }}
-                      >
-                        Phase 1 (Terraform)
-                      </button>
-                      <button
-                        onClick={() => setReencryptActivePhase(2)}
-                        style={{
-                          padding: "0.3rem 0.7rem",
-                          "border-radius": "9999px",
-                          "font-size": "0.72rem",
-                          cursor: "pointer",
-                          border: "none",
-                          background: reencryptActivePhase() === 2 ? "#f59e0b" : (isDarkMode() ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.06)"),
-                          color: reencryptActivePhase() === 2 ? "#ffffff" : themeTextColor(),
-                          "font-weight": reencryptActivePhase() === 2 ? "600" : "400"
-                        }}
-                      >
-                        Phase 2 (Python Worker)
-                      </button>
-                      <button
-                        onClick={() => setReencryptActivePhase(3)}
-                        style={{
-                          padding: "0.3rem 0.7rem",
-                          "border-radius": "9999px",
-                          "font-size": "0.72rem",
-                          cursor: "pointer",
-                          border: "none",
-                          background: reencryptActivePhase() === 3 ? "#f59e0b" : (isDarkMode() ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.06)"),
-                          color: reencryptActivePhase() === 3 ? "#ffffff" : themeTextColor(),
-                          "font-weight": reencryptActivePhase() === 3 ? "600" : "400"
-                        }}
-                      >
-                        Phase 3 (Cutover)
-                      </button>
-                    </div>
-                  </div>
-
-                  <div style={{
-                    ...themeSidebarCardStyle(),
-                    padding: "1.25rem 1.4rem",
-                    position: "relative"
-                  }}>
-                    <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", gap: "0.5rem", "margin-bottom": "0.6rem" }}>
-                      <div>
-                        <strong style={{ "font-size": "0.88rem", color: themeTextColor() }}>
-                          {reencryptActivePhase() === 1 ? "Phase 1: Dual-Key KMS Infrastructure (Terraform HCL)" : reencryptActivePhase() === 2 ? "Phase 2: Online Cursor Batch Re-encryption Worker (Python 3)" : "Phase 3: Classical KEK Decommissioning & Audit (Terraform HCL)"}
-                        </strong>
-                        <div style={{ "font-size": "0.72rem", color: themeSubTextColor(), "margin-top": "0.15rem" }}>
-                          Target Resource: {reencryptPlaybook()!.target_resource} &bull; Provider: {reencryptPlaybook()!.cloud_provider}
-                        </div>
-                      </div>
-
-                      <CopyIconButton
-                        text={() =>
-                          reencryptActivePhase() === 1
-                            ? reencryptPlaybook()!.phase1_dual_wrap_terraform
-                            : reencryptActivePhase() === 2
-                              ? reencryptPlaybook()!.phase2_batch_worker_script
-                              : reencryptPlaybook()!.phase3_cutover_terraform
-                        }
-                        copied={copiedPlaybookText() === `phase-${reencryptActivePhase()}`}
-                        onCopy={() => {
-                          setCopiedPlaybookText(`phase-${reencryptActivePhase()}`);
-                          setTimeout(() => setCopiedPlaybookText(null), 2000);
-                        }}
-                        label="Copy re-encryption script"
-                        isDarkMode={isDarkMode()}
-                      />
-                    </div>
-
-                    <pre
-                      class="pq-clickable-code"
-                      onClick={(e) => {
-                        const content =
-                          reencryptActivePhase() === 1
-                            ? reencryptPlaybook()!.phase1_dual_wrap_terraform
-                            : reencryptActivePhase() === 2
-                              ? reencryptPlaybook()!.phase2_batch_worker_script
-                              : reencryptPlaybook()!.phase3_cutover_terraform;
-                        copyOnCodeClick(e, content, (v) =>
-                          setCopiedPlaybookText(v ? `phase-${reencryptActivePhase()}` : null)
-                        );
-                      }}
-                      title="Click to copy script"
-                      style={{
-                        margin: 0,
-                        padding: "1rem 1.15rem",
-                        "border-radius": "10px",
-                        background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
-                        border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
-                        color: isDarkMode() ? "#38bdf8" : "#0369a1",
-                        "font-family": "'JetBrains Mono', monospace",
-                        "font-size": "0.75rem",
-                        "line-height": "1.5",
-                        "white-space": "pre-wrap",
-                        "overflow-x": "auto"
-                      }}
-                    >
-                      {reencryptActivePhase() === 1
-                        ? reencryptPlaybook()!.phase1_dual_wrap_terraform
-                        : reencryptActivePhase() === 2
-                          ? reencryptPlaybook()!.phase2_batch_worker_script
-                          : reencryptPlaybook()!.phase3_cutover_terraform}
-                    </pre>
-
-                    <div style={{ "margin-top": "0.85rem", display: "flex", "flex-direction": "column", gap: "0.25rem" }}>
-                      <For each={reencryptPlaybook()!.execution_instructions}>
-                        {(instruction, idx) => (
-                          <div style={{ "font-size": "0.72rem", color: themeSubTextColor() }}>
-                            <strong style={{ color: "#f59e0b" }}>{idx() + 1}.</strong> {instruction}
-                          </div>
-                        )}
-                      </For>
-                    </div>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Engine 6: Kubernetes Service Mesh & Ingress Auto-Remediation */}
-              <Show when={k8sRemediation()}>
-                <section style={{
-                  ...themeCloudyGlassStyle(),
-                  padding: "2rem 2.25rem",
-                  "margin-top": "2rem",
-                  "margin-bottom": "2rem",
-                  animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
-                }}>
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.25rem", "flex-wrap": "wrap", gap: "1rem" }}>
-                    <div>
-                      <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        Cloud-Native Cluster Orchestration
-                      </span>
-                      <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
-                        Kubernetes Service Mesh & Ingress PQC Auto-Remediation
-                      </h2>
-                    </div>
-
-                    <span style={{
-                      padding: "0.3rem 0.75rem",
-                      "border-radius": "9999px",
-                      "font-size": "0.72rem",
-                      "font-weight": "600",
-                      background: "rgba(16, 185, 129, 0.15)",
-                      color: isDarkMode() ? "#10b981" : "#059669"
-                    }}>
-                      Zero-Downtime Gateway Injector
-                    </span>
-                  </div>
-
-                  <div style={{
-                    padding: "1.25rem 1.4rem",
-                    "border-radius": "14px",
-                    background: isDarkMode() ? "rgba(0,0,0,0.35)" : "rgba(255,255,255,0.45)",
-                    border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)",
-                    "margin-bottom": "1.5rem"
-                  }}>
-                    <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.85rem", "flex-wrap": "wrap", gap: "0.75rem" }}>
-                      <div style={{ display: "flex", gap: "0.5rem" }}>
-                        {(["istio", "traefik", "nginx", "gateway"] as const).map((plat) => (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setK8sPlatform(plat);
-                              setK8sRemediation(generateK8sMeshRemediationClient(plat, "pqc-hybrid-tls-enforce", "istio-system", "X25519MLKEM768"));
-                            }}
-                            style={{
-                              padding: "0.35rem 0.85rem",
-                              "border-radius": "6px",
-                              "font-size": "0.74rem",
-                              "font-weight": "600",
-                              cursor: "pointer",
-                              border: k8sPlatform() === plat ? "1px solid #10b981" : isDarkMode() ? "1px solid rgba(255,255,255,0.1)" : "1px solid rgba(0,0,0,0.1)",
-                              background: k8sPlatform() === plat ? "rgba(16, 185, 129, 0.2)" : "transparent",
-                              color: k8sPlatform() === plat ? (isDarkMode() ? "#10b981" : "#059669") : themeTextColor(),
-                              transition: "all 0.2s ease"
-                            }}
-                          >
-                            {plat.toUpperCase()}
-                          </button>
-                        ))}
-                      </div>
-
-                      <CopyIconButton
-                        text={() => k8sRemediation() ? k8sRemediation()!.manifest_yaml : ""}
-                        copied={copiedK8sYaml()}
-                        onCopy={() => {
-                          setCopiedK8sYaml(true);
-                          setTimeout(() => setCopiedK8sYaml(false), 2000);
-                        }}
-                        label="Copy Kubernetes YAML manifest"
-                        isDarkMode={isDarkMode()}
-                      />
-                    </div>
-
-                    <pre
-                      class="pq-clickable-code"
-                      onClick={(e) =>
-                        k8sRemediation() &&
-                        copyOnCodeClick(e, k8sRemediation()!.manifest_yaml, setCopiedK8sYaml)
-                      }
-                      title="Click to copy YAML manifest"
-                      style={{
-                        margin: 0,
-                        padding: "1rem 1.15rem",
-                        "border-radius": "10px",
-                        background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
-                        border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
-                        color: isDarkMode() ? "#38bdf8" : "#0369a1",
-                        "font-family": "'JetBrains Mono', monospace",
-                        "font-size": "0.75rem",
-                        "line-height": "1.5",
-                        "white-space": "pre-wrap",
-                        "overflow-x": "auto"
-                      }}
-                    >
-                      {k8sRemediation()!.manifest_yaml}
-                    </pre>
-
-                    <div style={{ "margin-top": "0.85rem", display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "0.75rem" }}>
-                      <div
-                        class="pq-clickable-code"
-                        onClick={(e) => copyOnCodeClick(e, k8sRemediation()!.apply_command)}
-                        title="Click to copy apply command"
-                        style={{ padding: "0.6rem 0.8rem", "border-radius": "8px", border: isDarkMode() ? "1px solid rgba(255,255,255,0.05)" : "1px solid rgba(0,0,0,0.05)", background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)" }}
-                      >
-                        <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.2rem" }}>
-                          <span style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Apply Command</span>
-                          <CopyIconButton text={() => k8sRemediation()!.apply_command} label="Copy apply command" isDarkMode={isDarkMode()} size={13} style={{ width: "24px", height: "24px" }} />
-                        </div>
-                        <code style={{ "font-size": "0.74rem", color: isDarkMode() ? "#a7f3d0" : "#047857" }}>{k8sRemediation()!.apply_command}</code>
-                      </div>
-                      <div
-                        class="pq-clickable-code"
-                        onClick={(e) => copyOnCodeClick(e, k8sRemediation()!.verification_probe_command)}
-                        title="Click to copy verification command"
-                        style={{ padding: "0.6rem 0.8rem", "border-radius": "8px", border: isDarkMode() ? "1px solid rgba(255,255,255,0.05)" : "1px solid rgba(0,0,0,0.05)", background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)" }}
-                      >
-                        <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.2rem" }}>
-                          <span style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Wire Verification</span>
-                          <CopyIconButton text={() => k8sRemediation()!.verification_probe_command} label="Copy verification command" isDarkMode={isDarkMode()} size={13} style={{ width: "24px", height: "24px" }} />
-                        </div>
-                        <code style={{ "font-size": "0.74rem", color: isDarkMode() ? "#38bdf8" : "#0284c7" }}>{k8sRemediation()!.verification_probe_command}</code>
-                      </div>
-                    </div>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Engine 7: Hardware Security Module (HSM) PKCS#11 & KMIP Audit */}
-              <Show when={hsmAuditReport()}>
-                <section style={{
-                  ...themeCloudyGlassStyle(),
-                  padding: "2rem 2.25rem",
-                  "margin-top": "2rem",
-                  "margin-bottom": "2rem",
-                  animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
-                }}>
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.25rem", "flex-wrap": "wrap", gap: "1rem" }}>
-                    <div>
-                      <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        Physical Cryptographic Boundary
-                      </span>
-                      <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
-                        Hardware Security Module (HSM) PKCS#11 v3.2 & KMIP Audit
-                      </h2>
-                    </div>
-
-                    <span style={{
-                      padding: "0.3rem 0.75rem",
-                      "border-radius": "9999px",
-                      "font-size": "0.72rem",
-                      "font-weight": "600",
-                      background: hsmAuditReport()!.overall_quantum_readiness === "FIPS_203_COMPLIANT" ? "rgba(16, 185, 129, 0.15)" : "rgba(245, 158, 11, 0.15)",
-                      color: hsmAuditReport()!.overall_quantum_readiness === "FIPS_203_COMPLIANT" ? (isDarkMode() ? "#10b981" : "#059669") : (isDarkMode() ? "#f59e0b" : "#d97706")
-                    }}>
-                      {hsmAuditReport()!.overall_quantum_readiness}
-                    </span>
-                  </div>
-
-                  <div style={{
-                    padding: "1.25rem 1.4rem",
-                    "border-radius": "14px",
-                    background: isDarkMode() ? "rgba(0,0,0,0.35)" : "rgba(255,255,255,0.45)",
-                    border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)",
-                    "margin-bottom": "1.5rem"
-                  }}>
-                    <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(200px, 1fr))", gap: "1rem", "margin-bottom": "1.25rem" }}>
-                      <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                        <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Model & Provider</div>
-                        <div style={{ "font-size": "0.95rem", "font-weight": "600", color: themeTextColor() }}>
-                          {hsmAuditReport()!.slots[0]
-                            ? `${hsmAuditReport()!.slots[0].manufacturer} (${hsmAuditReport()!.slots[0].model})`
-                            : hsmAuditReport()!.hsm_provider}
-                        </div>
-                      </div>
-                      <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                        <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>FIPS Assurance</div>
-                        <div style={{ "font-size": "0.95rem", "font-weight": "600", color: "#38bdf8" }}>
-                          {hsmAuditReport()!.slots[0]?.fips_assurance_level ?? hsmAuditReport()!.overall_quantum_readiness}
-                        </div>
-                      </div>
-                      <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                        <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Hardware Replacement</div>
-                        <div style={{ "font-size": "0.95rem", "font-weight": "600", color: hsmAuditReport()!.hardware_upgrade_required ? "#ef4444" : "#10b981" }}>
-                          {hsmAuditReport()!.hardware_upgrade_required ? "UPGRADE REQUIRED" : "COMPLIANT"}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div style={{ "font-size": "0.78rem", "font-weight": "600", color: themeTextColor(), "margin-bottom": "0.5rem" }}>
-                      Hardware Migration Milestones:
-                    </div>
-                    <For each={hsmAuditReport()!.migration_steps}>
-                      {(step) => (
-                        <div style={{ "font-size": "0.74rem", color: themeSubTextColor(), "margin-bottom": "0.25rem" }}>
-                          {step}
-                        </div>
-                      )}
-                    </For>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Engine 8: Regulatory Compliance Matrix & OSCAL Exporter */}
-              <Show when={oscalReport()}>
-                <section style={{
-                  ...themeCloudyGlassStyle(),
-                  padding: "2rem 2.25rem",
-                  "margin-top": "2rem",
-                  "margin-bottom": "2rem",
-                  animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
-                }}>
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.25rem", "flex-wrap": "wrap", gap: "1rem" }}>
-                    <div>
-                      <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        Statutory & Governance Compliance
-                      </span>
-                      <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
-                        Regulatory Compliance Matrix & NIST OSCAL Exporter
-                      </h2>
-                    </div>
-
-                    <span style={{
-                      padding: "0.3rem 0.75rem",
-                      "border-radius": "9999px",
-                      "font-size": "0.72rem",
-                      "font-weight": "600",
-                      background: oscalReport()!.overall_audit_verdict === "PASSED" ? "rgba(16, 185, 129, 0.15)" : "rgba(245, 158, 11, 0.15)",
-                      color: oscalReport()!.overall_audit_verdict === "PASSED" ? (isDarkMode() ? "#10b981" : "#059669") : (isDarkMode() ? "#f59e0b" : "#d97706")
-                    }}>
-                      Verdict: {oscalReport()!.overall_audit_verdict}
-                    </span>
-                  </div>
-
-                  <div style={{
-                    padding: "1.25rem 1.4rem",
-                    "border-radius": "14px",
-                    background: isDarkMode() ? "rgba(0,0,0,0.35)" : "rgba(255,255,255,0.45)",
-                    border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)",
-                    "margin-bottom": "1.5rem"
-                  }}>
-                    <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(280px, 1fr))", gap: "1rem" }}>
-                      <For each={oscalReport()!.assessed_controls}>
-                        {(ctrl) => (
-                          <div style={{
-                            padding: "0.85rem 1rem",
-                            "border-radius": "10px",
-                            background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)",
-                            border: ctrl.status === "SATISFIED"
-                              ? "1px solid rgba(16, 185, 129, 0.25)"
-                              : "1px solid rgba(239, 68, 68, 0.25)"
-                          }}>
-                            <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.35rem" }}>
-                              <span style={{ "font-size": "0.8rem", "font-weight": "700", color: "#38bdf8" }}>{ctrl.control_id}</span>
-                              <span style={{
-                                "font-size": "0.68rem",
-                                "font-weight": "600",
-                                padding: "0.15rem 0.5rem",
-                                "border-radius": "9999px",
-                                background: ctrl.status === "SATISFIED" ? "rgba(16, 185, 129, 0.2)" : "rgba(239, 68, 68, 0.2)",
-                                color: ctrl.status === "SATISFIED" ? "#10b981" : "#ef4444"
-                              }}>
-                                {ctrl.status}
-                              </span>
-                            </div>
-                            <div style={{ "font-size": "0.78rem", "font-weight": "600", color: themeTextColor(), "margin-bottom": "0.25rem" }}>
-                              {ctrl.title}
-                            </div>
-                            <div style={{ "font-size": "0.72rem", color: themeSubTextColor(), "margin-bottom": "0.4rem" }}>
-                              {ctrl.framework}
-                            </div>
-                            <div style={{ "font-size": "0.7rem", color: themeSubTextColor(), "line-height": "1.4" }}>
-                              {ctrl.remediation_guidance}
-                            </div>
-                          </div>
-                        )}
-                      </For>
-                    </div>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Engine 9: Passive eBPF Linux Kernel Handshake Sniffer & Wire Telemetry */}
-              <Show when={ebpfHandshakeAnalysis()}>
-                <section style={{
-                  ...themeCloudyGlassStyle(),
-                  padding: "2rem 2.25rem",
-                  "margin-top": "2rem",
-                  "margin-bottom": "2rem",
-                  animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
-                }}>
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.25rem", "flex-wrap": "wrap", gap: "1rem" }}>
-                    <div>
-                      <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        Zero-Overhead Wire Telemetry
-                      </span>
-                      <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
-                        Passive eBPF Linux Kernel Handshake Sniffer & Wire Telemetry
-                      </h2>
-                    </div>
-
-                    <span style={{
-                      padding: "0.3rem 0.75rem",
-                      "border-radius": "9999px",
-                      "font-size": "0.72rem",
-                      "font-weight": "600",
-                      background: ebpfHandshakeAnalysis()!.is_quantum_safe ? "rgba(16, 185, 129, 0.15)" : "rgba(239, 68, 68, 0.15)",
-                      color: ebpfHandshakeAnalysis()!.is_quantum_safe ? (isDarkMode() ? "#10b981" : "#059669") : (isDarkMode() ? "#ef4444" : "#dc2626")
-                    }}>
-                      {ebpfHandshakeAnalysis()!.is_quantum_safe ? "POST-QUANTUM WIRE NEGOTIATED" : "CLASSICAL WIRE VULNERABLE"}
-                    </span>
-                  </div>
-
-                  <div style={{
-                    padding: "1.25rem 1.4rem",
-                    "border-radius": "14px",
-                    background: isDarkMode() ? "rgba(0,0,0,0.35)" : "rgba(255,255,255,0.45)",
-                    border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)",
-                    "margin-bottom": "1.5rem"
-                  }}>
-                    <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(220px, 1fr))", gap: "1rem", "margin-bottom": "1.25rem" }}>
-                      <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                        <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Frame Direction & SNI</div>
-                        <div style={{ "font-size": "0.95rem", "font-weight": "600", color: themeTextColor() }}>
-                          {ebpfHandshakeAnalysis()!.direction} ({ebpfHandshakeAnalysis()!.sni_host || "Direct IP"})
-                        </div>
-                      </div>
-                      <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                        <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Endpoints</div>
-                        <div style={{ "font-size": "0.85rem", "font-weight": "600", color: "#38bdf8", "font-family": "'JetBrains Mono', monospace" }}>
-                          {ebpfHandshakeAnalysis()!.source_address} -&gt; {ebpfHandshakeAnalysis()!.destination_address}
-                        </div>
-                      </div>
-                      <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                        <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Negotiated Named Group</div>
-                        <div style={{ "font-size": "0.95rem", "font-weight": "600", color: ebpfHandshakeAnalysis()!.is_quantum_safe ? "#10b981" : "#f59e0b" }}>
-                          {ebpfHandshakeAnalysis()!.selected_group ? ebpfHandshakeAnalysis()!.selected_group!.name : "None / Unparsed"}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div style={{ "font-size": "0.78rem", color: themeSubTextColor(), "margin-bottom": "1rem", "line-height": "1.5" }}>
-                      <strong>Wire Analysis Verdict:</strong> {ebpfHandshakeAnalysis()!.risk_summary}
-                    </div>
-
-                    <Show when={ebpfCProbe()}>
-                      <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", gap: "0.5rem", "margin-bottom": "0.5rem" }}>
-                        <span style={{ "font-size": "0.75rem", "font-weight": "600", color: themeTextColor() }}>
-                          Kernel TC / XDP Socket Filter C Source:
-                        </span>
-                        <CopyIconButton
-                          text={() => ebpfCProbe() || ""}
-                          copied={copiedEbpfProbe()}
-                          onCopy={() => {
-                            setCopiedEbpfProbe(true);
-                            setTimeout(() => setCopiedEbpfProbe(false), 2000);
-                          }}
-                          label="Copy eBPF C source"
-                          isDarkMode={isDarkMode()}
-                        />
-                      </div>
-
-                      <pre
-                        class="pq-clickable-code"
-                        onClick={(e) => ebpfCProbe() && copyOnCodeClick(e, ebpfCProbe()!, setCopiedEbpfProbe)}
-                        title="Click to copy eBPF C source"
-                        style={{
-                          margin: 0,
-                          padding: "1rem 1.15rem",
-                          "border-radius": "10px",
-                          background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
-                          border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
-                          color: isDarkMode() ? "#38bdf8" : "#0369a1",
-                          "font-family": "'JetBrains Mono', monospace",
-                          "font-size": "0.72rem",
-                          "line-height": "1.45",
-                          "max-height": "220px",
-                          "overflow-y": "auto",
-                          "white-space": "pre-wrap"
-                        }}
-                      >
-                        {ebpfCProbe()}
-                      </pre>
-                    </Show>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Engine 10: Dynamic Runtime Cryptographic Interceptor & LD_PRELOAD Shim */}
-              <Show when={runtimeShimPayload()}>
-                <section style={{
-                  ...themeCloudyGlassStyle(),
-                  padding: "2rem 2.25rem",
-                  "margin-top": "2rem",
-                  "margin-bottom": "2rem",
-                  animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
-                }}>
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.25rem", "flex-wrap": "wrap", gap: "1rem" }}>
-                    <div>
-                      <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        Closed-Source Binary Interception
-                      </span>
-                      <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
-                        Dynamic Runtime Cryptographic Interceptor & LD_PRELOAD Shim
-                      </h2>
-                    </div>
-
-                    <div style={{ display: "flex", gap: "0.5rem", "align-items": "center" }}>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const newMode = runtimeShimMode() === "enforce" ? "audit" : "enforce";
-                          setRuntimeShimMode(newMode);
-                          setRuntimeShimPayload(generateRuntimeShimClient(newMode, "/var/log/pqcanary_runtime.log", "X25519MLKEM768:X25519"));
-                        }}
-                        style={{
-                          padding: "0.3rem 0.75rem",
-                          "border-radius": "6px",
-                          "font-size": "0.72rem",
-                          "font-weight": "600",
-                          cursor: "pointer",
-                          border: runtimeShimMode() === "enforce" ? "1px solid #10b981" : "1px solid #f59e0b",
-                          background: runtimeShimMode() === "enforce" ? "rgba(16, 185, 129, 0.2)" : "rgba(245, 158, 11, 0.2)",
-                          color: runtimeShimMode() === "enforce" ? (isDarkMode() ? "#10b981" : "#059669") : (isDarkMode() ? "#f59e0b" : "#d97706")
-                        }}
-                      >
-                        Mode: {runtimeShimMode().toUpperCase()}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div style={{
-                    padding: "1.25rem 1.4rem",
-                    "border-radius": "14px",
-                    background: isDarkMode() ? "rgba(0,0,0,0.35)" : "rgba(255,255,255,0.45)",
-                    border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)",
-                    "margin-bottom": "1.5rem"
-                  }}>
-                    <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", gap: "0.5rem", "margin-bottom": "0.75rem" }}>
-                      <span style={{ "font-size": "0.75rem", "font-weight": "600", color: themeTextColor() }}>
-                        Dynamic Interception C Source (libpqcanary_shim.c):
-                      </span>
-                      <CopyIconButton
-                        text={() => runtimeShimPayload()!.c_source}
-                        copied={copiedShimCode()}
-                        onCopy={() => {
-                          setCopiedShimCode(true);
-                          setTimeout(() => setCopiedShimCode(false), 2000);
-                        }}
-                        label="Copy C shim source"
-                        isDarkMode={isDarkMode()}
-                      />
-                    </div>
-
-                    <pre
-                      class="pq-clickable-code"
-                      onClick={(e) => copyOnCodeClick(e, runtimeShimPayload()!.c_source, setCopiedShimCode)}
-                      title="Click to copy C shim source"
-                      style={{
-                        margin: 0,
-                        padding: "1rem 1.15rem",
-                        "border-radius": "10px",
-                        background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
-                        border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
-                        color: isDarkMode() ? "#38bdf8" : "#0369a1",
-                        "font-family": "'JetBrains Mono', monospace",
-                        "font-size": "0.72rem",
-                        "line-height": "1.45",
-                        "max-height": "220px",
-                        "overflow-y": "auto",
-                        "white-space": "pre-wrap"
-                      }}
-                    >
-                      {runtimeShimPayload()!.c_source}
-                    </pre>
-
-                    <div style={{ "margin-top": "0.85rem", display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "0.75rem" }}>
-                      <div
-                        class="pq-clickable-code"
-                        onClick={(e) => copyOnCodeClick(e, "gcc -fPIC -shared -O2 -o libpqcanary_shim.so libpqcanary_shim.c -ldl")}
-                        title="Click to copy compilation command"
-                        style={{ padding: "0.6rem 0.8rem", "border-radius": "8px", border: isDarkMode() ? "1px solid rgba(255,255,255,0.05)" : "1px solid rgba(0,0,0,0.05)", background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)" }}
-                      >
-                        <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.2rem" }}>
-                          <span style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Compilation Command</span>
-                          <CopyIconButton text={() => "gcc -fPIC -shared -O2 -o libpqcanary_shim.so libpqcanary_shim.c -ldl"} label="Copy compilation command" isDarkMode={isDarkMode()} size={13} style={{ width: "24px", height: "24px" }} />
-                        </div>
-                        <code style={{ "font-size": "0.74rem", color: isDarkMode() ? "#a7f3d0" : "#047857" }}>
-                          gcc -fPIC -shared -O2 -o libpqcanary_shim.so libpqcanary_shim.c -ldl
-                        </code>
-                      </div>
-                      <div
-                        class="pq-clickable-code"
-                        onClick={(e) => copyOnCodeClick(e, "LD_PRELOAD=./libpqcanary_shim.so ./legacy_application")}
-                        title="Click to copy LD_PRELOAD command"
-                        style={{ padding: "0.6rem 0.8rem", "border-radius": "8px", border: isDarkMode() ? "1px solid rgba(255,255,255,0.05)" : "1px solid rgba(0,0,0,0.05)", background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)" }}
-                      >
-                        <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.2rem" }}>
-                          <span style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Execution with Interceptor</span>
-                          <CopyIconButton text={() => "LD_PRELOAD=./libpqcanary_shim.so ./legacy_application"} label="Copy execution command" isDarkMode={isDarkMode()} size={13} style={{ width: "24px", height: "24px" }} />
-                        </div>
-                        <code style={{ "font-size": "0.74rem", color: isDarkMode() ? "#38bdf8" : "#0284c7" }}>
-                          LD_PRELOAD=./libpqcanary_shim.so ./legacy_application
-                        </code>
-                      </div>
-                    </div>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Engine 11: Continuous Autonomous GitHub/GitLab Remediation Bot Daemon */}
-              <Show when={autonomousPr()}>
-                <section style={{
-                  ...themeCloudyGlassStyle(),
-                  padding: "2rem 2.25rem",
-                  "margin-top": "2rem",
-                  "margin-bottom": "2rem",
-                  animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
-                }}>
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.25rem", "flex-wrap": "wrap", gap: "1rem" }}>
-                    <div>
-                      <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        Autonomous DevSecOps Synthesizer
-                      </span>
-                      <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
-                        Continuous Autonomous GitHub/GitLab Remediation Bot Daemon
-                      </h2>
-                    </div>
-
-                    <span style={{
-                      padding: "0.3rem 0.75rem",
-                      "border-radius": "9999px",
-                      "font-size": "0.72rem",
-                      "font-weight": "600",
-                      background: autonomousPr()!.quality_gate_passed
-                        ? "rgba(16, 185, 129, 0.15)"
-                        : autonomousPr()!.lean4_formal_proof.includes("Client JS fallback")
-                          ? "rgba(245, 158, 11, 0.15)"
-                          : "rgba(239, 68, 68, 0.15)",
-                      color: autonomousPr()!.quality_gate_passed
-                        ? (isDarkMode() ? "#10b981" : "#059669")
-                        : autonomousPr()!.lean4_formal_proof.includes("Client JS fallback")
-                          ? (isDarkMode() ? "#f59e0b" : "#d97706")
-                          : (isDarkMode() ? "#ef4444" : "#dc2626")
-                    }}>
-                      {autonomousPr()!.quality_gate_passed
-                        ? "FORMALLY VERIFIED (LEAN 4)"
-                        : autonomousPr()!.lean4_formal_proof.includes("Client JS fallback")
-                          ? "PREVIEW (CLIENT FALLBACK)"
-                          : "AUDIT FAILED"}
-                    </span>
-                  </div>
-
-                  <div style={{
-                    padding: "1.25rem 1.4rem",
-                    "border-radius": "14px",
-                    background: isDarkMode() ? "rgba(0,0,0,0.35)" : "rgba(255,255,255,0.45)",
-                    border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)",
-                    "margin-bottom": "1.5rem"
-                  }}>
-                    <div style={{ "margin-bottom": "1rem" }}>
-                      <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Synthesized Pull Request</div>
-                      <div style={{ "font-size": "0.95rem", "font-weight": "600", color: themeTextColor(), "margin-top": "0.15rem" }}>
-                        {autonomousPr()!.title}
-                      </div>
-                      <div style={{ "font-size": "0.75rem", color: "#38bdf8", "margin-top": "0.25rem", "font-family": "'JetBrains Mono', monospace" }}>
-                        {autonomousPr()!.head_branch} -&gt; {autonomousPr()!.base_branch}
-                      </div>
-                    </div>
-
-                    <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", gap: "0.5rem", "margin-bottom": "0.5rem" }}>
-                      <span style={{ "font-size": "0.75rem", "font-weight": "600", color: themeTextColor() }}>
-                        NIST FIPS 203/204 Unified Diff Patch:
-                      </span>
-                      <CopyIconButton
-                        text={() => autonomousPr()!.patch_diff}
-                        copied={copiedPrDiff()}
-                        onCopy={() => {
-                          setCopiedPrDiff(true);
-                          setTimeout(() => setCopiedPrDiff(false), 2000);
-                        }}
-                        label="Copy unified diff patch"
-                        isDarkMode={isDarkMode()}
-                      />
-                    </div>
-
-                    <pre
-                      class="pq-clickable-code"
-                      onClick={(e) => copyOnCodeClick(e, autonomousPr()!.patch_diff, setCopiedPrDiff)}
-                      title="Click to copy diff patch"
-                      style={{
-                        margin: 0,
-                        padding: "1rem 1.15rem",
-                        "border-radius": "10px",
-                        background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
-                        border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
-                        color: isDarkMode() ? "#a7f3d0" : "#047857",
-                        "font-family": "'JetBrains Mono', monospace",
-                        "font-size": "0.72rem",
-                        "line-height": "1.45",
-                        "max-height": "180px",
-                        "overflow-y": "auto",
-                        "white-space": "pre-wrap",
-                        "margin-bottom": "0.75rem"
-                      }}
-                    >
-                      {autonomousPr()!.patch_diff}
-                    </pre>
-
-                    <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", gap: "0.5rem", padding: "0.5rem 0.75rem", "border-radius": "8px", "margin-bottom": "0.75rem", background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)" }}>
-                      <span style={{ "font-size": "0.72rem", color: themeSubTextColor() }}>GitHub Pull Request API Payload (JSON)</span>
-                      <CopyIconButton
-                        text={() => autonomousPr()!.github_api_payload_json}
-                        copied={copiedPrJson()}
-                        onCopy={() => {
-                          setCopiedPrJson(true);
-                          setTimeout(() => setCopiedPrJson(false), 2000);
-                        }}
-                        label="Copy GitHub API payload JSON"
-                        isDarkMode={isDarkMode()}
-                      />
-                    </div>
-
-                    <div style={{ padding: "0.6rem 0.8rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)" }}>
-                      <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Lean 4 HoTT Formal Mathematical Verification Proof</div>
-                      <code style={{ "font-size": "0.72rem", color: "#38bdf8", "font-family": "'JetBrains Mono', monospace" }}>
-                        {autonomousPr()!.lean4_formal_proof}
-                      </code>
-                    </div>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Engine 12: Active Quantum Downgrade Attack & Middlebox Tamper Simulator */}
-              <Show when={downgradeReport()}>
-                <section style={{
-                  ...themeCloudyGlassStyle(),
-                  padding: "2rem 2.25rem",
-                  "margin-top": "2rem",
-                  "margin-bottom": "2rem",
-                  animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
-                }}>
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.25rem", "flex-wrap": "wrap", gap: "1rem" }}>
-                    <div>
-                      <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        Active Man-in-the-Middle Attack Simulation
-                      </span>
-                      <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
-                        Active Post-Quantum Downgrade Attack & Middlebox Tamper Simulator
-                      </h2>
-                    </div>
-
-                    <div style={{ display: "flex", "align-items": "center", gap: "0.75rem" }}>
-                      <span style={{
-                        padding: "0.3rem 0.75rem",
-                        "border-radius": "9999px",
-                        "font-size": "0.72rem",
-                        "font-weight": "600",
-                        background: (downgradeReport()!.overall_quantum_downgrade_resilience.includes("OFFLINE") || downgradeReport()!.overall_quantum_downgrade_resilience.includes("UNPROBED"))
-                          ? "rgba(245, 158, 11, 0.15)"
-                          : downgradeReport()!.vulnerable_count === 0
-                            ? "rgba(16, 185, 129, 0.15)"
-                            : "rgba(239, 68, 68, 0.15)",
-                        color: (downgradeReport()!.overall_quantum_downgrade_resilience.includes("OFFLINE") || downgradeReport()!.overall_quantum_downgrade_resilience.includes("UNPROBED"))
-                          ? (isDarkMode() ? "#f59e0b" : "#d97706")
-                          : downgradeReport()!.vulnerable_count === 0
-                            ? (isDarkMode() ? "#10b981" : "#059669")
-                            : (isDarkMode() ? "#ef4444" : "#dc2626")
-                      }}>
-                        {downgradeReport()!.overall_quantum_downgrade_resilience.includes("UNPROBED")
-                          ? "UNPROBED (DAEMON OFFLINE)"
-                          : downgradeReport()!.overall_quantum_downgrade_resilience.includes("OFFLINE")
-                            ? "STRICT POLICY MODELED (OFFLINE)"
-                            : downgradeReport()!.vulnerable_count === 0
-                              ? "CNSA 2.0 FAIL-CLOSED COMPLIANT"
-                              : "DOWNGRADE ATTACK VULNERABLE"}
-                      </span>
-
-                      <CopyIconButton
-                        text={() => JSON.stringify(downgradeReport(), null, 2)}
-                        copied={copiedDowngradeJson()}
-                        onCopy={() => {
-                          setCopiedDowngradeJson(true);
-                          setTimeout(() => setCopiedDowngradeJson(false), 2000);
-                        }}
-                        label="Copy downgrade simulation JSON"
-                        isDarkMode={isDarkMode()}
-                      />
-                    </div>
-                  </div>
-
-                  <div style={{
-                    padding: "1.25rem 1.4rem",
-                    "border-radius": "14px",
-                    background: isDarkMode() ? "rgba(0,0,0,0.35)" : "rgba(255,255,255,0.45)",
-                    border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)",
-                    "margin-bottom": "1rem"
-                  }}>
-                    <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(180px, 1fr))", gap: "1rem", "margin-bottom": "1.25rem" }}>
-                      <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                        <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Target Address</div>
-                        <div style={{ "font-size": "0.95rem", "font-weight": "600", color: themeTextColor() }}>{downgradeReport()!.target}</div>
-                      </div>
-                      <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                        <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Total Vectors Simulated</div>
-                        <div style={{ "font-size": "0.95rem", "font-weight": "600", color: "#38bdf8" }}>{downgradeReport()!.total_vectors_tested} Vectors</div>
-                      </div>
-                      <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                        <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Resilient Fail-Closed Trials</div>
-                        <div style={{ "font-size": "0.95rem", "font-weight": "600", color: "#10b981" }}>{downgradeReport()!.resilient_count} / {downgradeReport()!.total_vectors_tested}</div>
-                      </div>
-                      <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                        <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Vulnerable Downgrades</div>
-                        <div style={{ "font-size": "0.95rem", "font-weight": "600", color: downgradeReport()!.vulnerable_count > 0 ? "#ef4444" : "#10b981" }}>
-                          {downgradeReport()!.vulnerable_count} Detected
-                        </div>
-                      </div>
-                    </div>
-
-                    <div style={{ "font-size": "0.78rem", "font-weight": "600", color: themeTextColor(), "margin-bottom": "0.75rem" }}>
-                      Active Interception & Tamper Trials:
-                    </div>
-                    <div style={{ display: "flex", "flex-direction": "column", gap: "0.75rem" }}>
-                      <For each={downgradeReport()!.results}>
-                        {(trial) => (
-                          <div style={{
-                            padding: "0.85rem 1rem",
-                            "border-radius": "8px",
-                            background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)",
-                            border: isDarkMode() ? "1px solid rgba(255,255,255,0.04)" : "1px solid rgba(0,0,0,0.04)"
-                          }}>
-                            <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.35rem" }}>
-                              <span style={{ "font-size": "0.8rem", "font-weight": "600", color: themeTextColor() }}>
-                                {trial.attack_vector}
-                              </span>
-                              <span style={{
-                                padding: "0.2rem 0.5rem",
-                                "border-radius": "4px",
-                                "font-size": "0.68rem",
-                                "font-weight": "600",
-                                background: trial.verdict === "ResilientFailClosed" ? "rgba(16, 185, 129, 0.15)" : "rgba(239, 68, 68, 0.15)",
-                                color: trial.verdict === "ResilientFailClosed" ? (isDarkMode() ? "#10b981" : "#059669") : (isDarkMode() ? "#ef4444" : "#dc2626")
-                              }}>
-                                {trial.verdict}
-                              </span>
-                            </div>
-                            <div style={{ "font-size": "0.72rem", color: themeSubTextColor(), "margin-bottom": "0.2rem" }}>
-                              <strong style={{ color: themeTextColor() }}>Tamper:</strong> {trial.attempted_tamper}
-                            </div>
-                            <div style={{ "font-size": "0.72rem", color: themeSubTextColor(), "margin-bottom": "0.2rem" }}>
-                              <strong style={{ color: themeTextColor() }}>Response:</strong> {trial.server_response}
-                            </div>
-                            <div style={{ "font-size": "0.72rem", color: "#38bdf8" }}>
-                              <strong style={{ color: themeTextColor() }}>Guidance:</strong> {trial.remediation_guidance}
-                            </div>
-                          </div>
-                        )}
-                      </For>
-                    </div>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Engine 13: NIST CAVP / ACVP Known-Answer-Test (KAT) Conformance Harness */}
-              <Show when={katReport()}>
-                <section style={{
-                  ...themeCloudyGlassStyle(),
-                  padding: "2rem 2.25rem",
-                  "margin-top": "2rem",
-                  "margin-bottom": "2rem",
-                  animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
-                }}>
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.25rem", "flex-wrap": "wrap", gap: "1rem" }}>
-                    <div>
-                      <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        FIPS 203 / 204 Mathematical Validation
-                      </span>
-                      <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
-                        NIST CAVP / ACVP Known-Answer-Test (KAT) Conformance Harness
-                      </h2>
-                    </div>
-
-                    <div style={{ display: "flex", "align-items": "center", gap: "0.75rem" }}>
-                      <span style={{
-                        padding: "0.3rem 0.75rem",
-                        "border-radius": "9999px",
-                        "font-size": "0.72rem",
-                        "font-weight": "600",
-                        background: katReport()!.fips_status === "FIPS_CONFORMANT" ? "rgba(16, 185, 129, 0.15)" : "rgba(239, 68, 68, 0.15)",
-                        color: katReport()!.fips_status === "FIPS_CONFORMANT" ? (isDarkMode() ? "#10b981" : "#059669") : (isDarkMode() ? "#ef4444" : "#dc2626")
-                      }}>
-                        {katReport()!.fips_status}
-                      </span>
-
-                      <CopyIconButton
-                        text={() => JSON.stringify(katReport(), null, 2)}
-                        copied={copiedKatJson()}
-                        onCopy={() => {
-                          setCopiedKatJson(true);
-                          setTimeout(() => setCopiedKatJson(false), 2000);
-                        }}
-                        label="Copy NIST ACVP KAT vectors JSON"
-                        isDarkMode={isDarkMode()}
-                      />
-                    </div>
-                  </div>
-
-                  <div style={{
-                    padding: "1.25rem 1.4rem",
-                    "border-radius": "14px",
-                    background: isDarkMode() ? "rgba(0,0,0,0.35)" : "rgba(255,255,255,0.45)",
-                    border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)",
-                    "margin-bottom": "1rem"
-                  }}>
-                    <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(180px, 1fr))", gap: "1rem", "margin-bottom": "1.25rem" }}>
-                      <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                        <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Cryptographic Library</div>
-                        <div style={{ "font-size": "0.95rem", "font-weight": "600", color: themeTextColor() }}>{katReport()!.library_identifier}</div>
-                      </div>
-                      <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                        <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Vectors Evaluated</div>
-                        <div style={{ "font-size": "0.95rem", "font-weight": "600", color: "#38bdf8" }}>{katReport()!.total_vectors_evaluated} Test Cases</div>
-                      </div>
-                      <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                        <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Conformant Passes</div>
-                        <div style={{ "font-size": "0.95rem", "font-weight": "600", color: "#10b981" }}>{katReport()!.passed_count} Passed</div>
-                      </div>
-                      <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                        <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Discrepancies</div>
-                        <div style={{ "font-size": "0.95rem", "font-weight": "600", color: katReport()!.failed_count > 0 ? "#ef4444" : "#10b981" }}>
-                          {katReport()!.failed_count} Discrepancies
-                        </div>
-                      </div>
-                    </div>
-
-                    <div style={{ "font-size": "0.78rem", "font-weight": "600", color: themeTextColor(), "margin-bottom": "0.75rem" }}>
-                      NIST CAVP / ACVP Vector Test Runs:
-                    </div>
-                    <div style={{ display: "flex", "flex-direction": "column", gap: "0.75rem" }}>
-                      <For each={katReport()!.results}>
-                        {(res) => (
-                          <div style={{
-                            padding: "0.85rem 1rem",
-                            "border-radius": "8px",
-                            background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)",
-                            border: isDarkMode() ? "1px solid rgba(255,255,255,0.04)" : "1px solid rgba(0,0,0,0.04)"
-                          }}>
-                            <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.35rem" }}>
-                              <span style={{ "font-size": "0.8rem", "font-weight": "600", color: themeTextColor() }}>
-                                {res.algorithm} - {res.test_type}
-                              </span>
-                              <span style={{
-                                padding: "0.2rem 0.5rem",
-                                "border-radius": "4px",
-                                "font-size": "0.68rem",
-                                "font-weight": "600",
-                                background: res.passed ? "rgba(16, 185, 129, 0.15)" : "rgba(239, 68, 68, 0.15)",
-                                color: res.passed ? (isDarkMode() ? "#10b981" : "#059669") : (isDarkMode() ? "#ef4444" : "#dc2626")
-                              }}>
-                                {res.passed ? "PASS" : "FAIL"}
-                              </span>
-                            </div>
-                            <div style={{ "font-size": "0.72rem", color: themeSubTextColor(), "margin-bottom": "0.2rem" }}>
-                              <strong style={{ color: themeTextColor() }}>Digest:</strong> <code style={{ "font-family": "'JetBrains Mono', monospace", color: "#38bdf8" }}>{res.computed_digest}</code>
-                            </div>
-                            <div style={{ "font-size": "0.72rem", color: themeSubTextColor() }}>
-                              {res.notes}
-                            </div>
-                          </div>
-                        )}
-                      </For>
-                    </div>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Engine 14: Hybrid & Dual-Key X.509 Composite Certificate Chain Validator */}
-              <Show when={compositeCertReport()}>
-                <section style={{
-                  ...themeCloudyGlassStyle(),
-                  padding: "2rem 2.25rem",
-                  "margin-top": "2rem",
-                  "margin-bottom": "2rem",
-                  animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
-                }}>
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.25rem", "flex-wrap": "wrap", gap: "1rem" }}>
-                    <div>
-                      <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        RFC 10073 / 10082 Dual-Signature PKI Infrastructure
-                      </span>
-                      <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
-                        Hybrid & Dual-Key X.509 Composite Certificate Chain Validator
-                      </h2>
-                    </div>
-
-                    <div style={{ display: "flex", "align-items": "center", gap: "0.75rem" }}>
-                      <span style={{
-                        padding: "0.3rem 0.75rem",
-                        "border-radius": "9999px",
-                        "font-size": "0.72rem",
-                        "font-weight": "600",
-                        background: compositeCertReport()!.overall_composite_readiness === "RFC_9758_COMPOSITE_CERTIFIED" ? "rgba(16, 185, 129, 0.15)" : "rgba(245, 158, 11, 0.15)",
-                        color: compositeCertReport()!.overall_composite_readiness === "RFC_9758_COMPOSITE_CERTIFIED" ? (isDarkMode() ? "#10b981" : "#059669") : (isDarkMode() ? "#f59e0b" : "#d97706")
-                      }}>
-                        {compositeCertReport()!.overall_composite_readiness}
-                      </span>
-
-                      <CopyIconButton
-                        text={() => JSON.stringify(compositeCertReport(), null, 2)}
-                        copied={copiedCompositeCertJson()}
-                        onCopy={() => {
-                          setCopiedCompositeCertJson(true);
-                          setTimeout(() => setCopiedCompositeCertJson(false), 2000);
-                        }}
-                        label="Copy composite X.509 certificate analysis JSON"
-                        isDarkMode={isDarkMode()}
-                      />
-                    </div>
-                  </div>
-
-                  <div style={{
-                    padding: "1.25rem 1.4rem",
-                    "border-radius": "14px",
-                    background: isDarkMode() ? "rgba(0,0,0,0.35)" : "rgba(255,255,255,0.45)",
-                    border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)",
-                    "margin-bottom": "1rem"
-                  }}>
-                    <For each={compositeCertReport()!.certificates}>
-                      {(cert) => (
-                        <div style={{ "margin-bottom": "1.25rem" }}>
-                          <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(200px, 1fr))", gap: "1rem", "margin-bottom": "1rem" }}>
-                            <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                              <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Subject</div>
-                              <div style={{ "font-size": "0.85rem", "font-weight": "600", color: themeTextColor() }}>{cert.subject}</div>
-                            </div>
-                            <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                              <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Composite OID</div>
-                              <div style={{ "font-size": "0.85rem", "font-weight": "600", color: "#38bdf8", "font-family": "'JetBrains Mono', monospace" }}>{cert.composite_oid}</div>
-                            </div>
-                            <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                              <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Dual Signature (RFC 10073)</div>
-                              <div style={{ "font-size": "0.85rem", "font-weight": "600", color: cert.has_dual_signature ? "#10b981" : "#f59e0b" }}>
-                                {cert.has_dual_signature ? "PRESENT (altSignatureValue)" : "SINGLE SIGNATURE"}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div style={{ "font-size": "0.78rem", "font-weight": "600", color: themeTextColor(), "margin-bottom": "0.5rem" }}>
-                            Cryptographic Component Breakdown:
-                          </div>
-                          <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(220px, 1fr))", gap: "0.75rem", "margin-bottom": "1rem" }}>
-                            <For each={cert.components}>
-                              {(comp) => (
-                                <div style={{
-                                  padding: "0.75rem 0.9rem",
-                                  "border-radius": "8px",
-                                  background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)",
-                                  border: isDarkMode() ? "1px solid rgba(255,255,255,0.04)" : "1px solid rgba(0,0,0,0.04)"
-                                }}>
-                                  <div style={{ "font-size": "0.72rem", color: themeSubTextColor() }}>{comp.role}</div>
-                                  <div style={{ "font-size": "0.85rem", "font-weight": "600", color: themeTextColor(), "margin-top": "0.15rem" }}>
-                                    {comp.algorithm} ({comp.key_size_bits} bits)
-                                  </div>
-                                  <div style={{ "font-size": "0.7rem", color: "#38bdf8", "margin-top": "0.2rem" }}>
-                                    {comp.fips_standard}
-                                  </div>
-                                </div>
-                              )}
-                            </For>
-                          </div>
-                        </div>
-                      )}
-                    </For>
-
-                    <div style={{ "font-size": "0.78rem", "font-weight": "600", color: themeTextColor(), "margin-bottom": "0.4rem" }}>
-                      Migration & Chain Recommendations:
-                    </div>
-                    <For each={compositeCertReport()!.recommendations}>
-                      {(rec) => (
-                        <div style={{ "font-size": "0.74rem", color: themeSubTextColor(), "margin-bottom": "0.25rem" }}>
-                          - {rec}
-                        </div>
-                      )}
-                    </For>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Engine 15: OpenTelemetry (OTel) Cryptographic Semantic Conventions & SOC Streaming */}
-              <Show when={otelBatch()}>
-                <section style={{
-                  ...themeCloudyGlassStyle(),
-                  padding: "2rem 2.25rem",
-                  "margin-top": "2rem",
-                  "margin-bottom": "2rem",
-                  animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
-                }}>
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.25rem", "flex-wrap": "wrap", gap: "1rem" }}>
-                    <div>
-                      <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        Real-Time Observability & SIEM / SOC Streaming
-                      </span>
-                      <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
-                        OpenTelemetry (OTel) Cryptographic Semantic Conventions & SOC Streaming
-                      </h2>
-                    </div>
-
-                    <div style={{ display: "flex", "align-items": "center", gap: "0.75rem" }}>
-                      <span style={{
-                        padding: "0.3rem 0.75rem",
-                        "border-radius": "9999px",
-                        "font-size": "0.72rem",
-                        "font-weight": "600",
-                        background: "rgba(56, 189, 248, 0.15)",
-                        color: isDarkMode() ? "#38bdf8" : "#0284c7"
-                      }}>
-                        OTLP PAYLOAD PREVIEW (LOCAL)
-                      </span>
-
-                      <CopyIconButton
-                        text={() => otelBatch()!.otlp_json}
-                        copied={copiedOtelJson()}
-                        onCopy={() => {
-                          setCopiedOtelJson(true);
-                          setTimeout(() => setCopiedOtelJson(false), 2000);
-                        }}
-                        label="Copy OpenTelemetry OTLP JSON batch"
-                        isDarkMode={isDarkMode()}
-                      />
-                    </div>
-                  </div>
-
-                  <div style={{
-                    padding: "1.25rem 1.4rem",
-                    "border-radius": "14px",
-                    background: isDarkMode() ? "rgba(0,0,0,0.35)" : "rgba(255,255,255,0.45)",
-                    border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)",
-                    "margin-bottom": "1rem"
-                  }}>
-                    <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(200px, 1fr))", gap: "1rem", "margin-bottom": "1.25rem" }}>
-                      <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                        <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Collector Endpoint</div>
-                        <div style={{ "font-size": "0.85rem", "font-weight": "600", color: "#38bdf8", "font-family": "'JetBrains Mono', monospace" }}>{otelBatch()!.collector_endpoint}</div>
-                      </div>
-                      <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                        <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Service Name</div>
-                        <div style={{ "font-size": "0.95rem", "font-weight": "600", color: themeTextColor() }}>{otelBatch()!.service_name}</div>
-                      </div>
-                      <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                        <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Emitted Semantic Records</div>
-                        <div style={{ "font-size": "0.95rem", "font-weight": "600", color: "#10b981" }}>{otelBatch()!.total_records} Records</div>
-                      </div>
-                    </div>
-
-                    <div style={{ "font-size": "0.78rem", "font-weight": "600", color: themeTextColor(), "margin-bottom": "0.5rem" }}>
-                      OpenTelemetry Cryptographic ResourceLogs Stream:
-                    </div>
-                    <pre
-                      class="pq-clickable-code"
-                      onClick={(e) => copyOnCodeClick(e, otelBatch()!.otlp_json, setCopiedOtelJson)}
-                      title="Click to copy OTLP JSON batch"
-                      style={{
-                        margin: 0,
-                        padding: "1rem 1.15rem",
-                        "border-radius": "10px",
-                        background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
-                        border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
-                        color: isDarkMode() ? "#93c5fd" : "#1d4ed8",
-                        "font-family": "'JetBrains Mono', monospace",
-                        "font-size": "0.72rem",
-                        "line-height": "1.45",
-                        "max-height": "180px",
-                        "overflow-y": "auto",
-                        "white-space": "pre-wrap"
-                      }}
-                    >
-                      {otelBatch()!.otlp_json}
-                    </pre>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Engine 16: Empirical Constant-Time Execution & Side-Channel Cache-Timing Verifier */}
-              <Show when={constantTimeReport()}>
-                <section style={{
-                  ...themeCloudyGlassStyle(),
-                  padding: "2rem 2.25rem",
-                  "margin-top": "2rem",
-                  "margin-bottom": "2rem",
-                  animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
-                }}>
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.25rem", "flex-wrap": "wrap", gap: "1rem" }}>
-                    <div>
-                      <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        Microarchitectural Side-Channel Analysis
-                      </span>
-                      <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
-                        Empirical Constant-Time Execution & Side-Channel Cache-Timing Verifier
-                      </h2>
-                    </div>
-
-                    <span style={{
-                      padding: "0.3rem 0.75rem",
-                      "border-radius": "9999px",
-                      "font-size": "0.72rem",
-                      "font-weight": "600",
-                      background: constantTimeReport()!.overall_constant_time_status === "CONSTANT_TIME_VERIFIED_DUDECT_PASS"
-                        ? "rgba(16, 185, 129, 0.15)"
-                        : (constantTimeReport()!.overall_constant_time_status.includes("UNVERIFIED") || constantTimeReport()!.overall_constant_time_status.includes("INCONCLUSIVE"))
-                          ? "rgba(245, 158, 11, 0.15)"
-                          : "rgba(239, 68, 68, 0.15)",
-                      color: constantTimeReport()!.overall_constant_time_status === "CONSTANT_TIME_VERIFIED_DUDECT_PASS"
-                        ? (isDarkMode() ? "#10b981" : "#059669")
-                        : (constantTimeReport()!.overall_constant_time_status.includes("UNVERIFIED") || constantTimeReport()!.overall_constant_time_status.includes("INCONCLUSIVE"))
-                          ? (isDarkMode() ? "#f59e0b" : "#d97706")
-                          : (isDarkMode() ? "#ef4444" : "#dc2626")
-                    }}>
-                      {constantTimeReport()!.overall_constant_time_status === "CONSTANT_TIME_VERIFIED_DUDECT_PASS"
-                        ? "DUDECT VERIFIED (|t| < 4.5)"
-                        : constantTimeReport()!.overall_constant_time_status.includes("UNVERIFIED")
-                          ? "UNVERIFIED (REQUIRES NATIVE/WASM)"
-                          : constantTimeReport()!.overall_constant_time_status.includes("INCONCLUSIVE")
-                            ? "INCONCLUSIVE (MORE SAMPLES NEEDED)"
-                            : "TIMING LEAKAGE DETECTED"}
-                    </span>
-                  </div>
-
-                  <div style={{
-                    padding: "1.25rem 1.4rem",
-                    "border-radius": "14px",
-                    background: isDarkMode() ? "rgba(0,0,0,0.35)" : "rgba(255,255,255,0.45)",
-                    border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)",
-                    "margin-bottom": "1rem"
-                  }}>
-                    <div style={{ "font-size": "0.78rem", "font-weight": "600", color: themeTextColor(), "margin-bottom": "0.75rem" }}>
-                      Welch's Two-Sample t-Test Statistical Evaluations:
-                    </div>
-                    <div style={{ display: "flex", "flex-direction": "column", gap: "0.75rem" }}>
-                      <For each={constantTimeReport()!.evaluations}>
-                        {(ev) => (
-                          <div style={{
-                            padding: "0.85rem 1rem",
-                            "border-radius": "8px",
-                            background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)",
-                            border: isDarkMode() ? "1px solid rgba(255,255,255,0.04)" : "1px solid rgba(0,0,0,0.04)"
-                          }}>
-                            <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "0.5rem" }}>
-                              <span style={{ "font-size": "0.82rem", "font-weight": "600", color: themeTextColor(), "font-family": "'JetBrains Mono', monospace" }}>
-                                {ev.routine_name}
-                              </span>
-                              <span style={{
-                                padding: "0.2rem 0.5rem",
-                                "border-radius": "4px",
-                                "font-size": "0.68rem",
-                                "font-weight": "600",
-                                background: ev.verdict === "ConstantTimePass" ? "rgba(16, 185, 129, 0.15)" : "rgba(239, 68, 68, 0.15)",
-                                color: ev.verdict === "ConstantTimePass" ? (isDarkMode() ? "#10b981" : "#059669") : (isDarkMode() ? "#ef4444" : "#dc2626")
-                              }}>
-                                {ev.verdict}
-                              </span>
-                            </div>
-
-                            <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(160px, 1fr))", gap: "0.75rem", "margin-bottom": "0.5rem" }}>
-                              <div>
-                                <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>Sample Traces</div>
-                                <div style={{ "font-size": "0.82rem", "font-weight": "600", color: themeTextColor() }}>{ev.sample_count.toLocaleString()} executions</div>
-                              </div>
-                              <div>
-                                <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>t-Statistic (Threshold |t| &lt; 4.5)</div>
-                                <div style={{ "font-size": "0.82rem", "font-weight": "600", color: Math.abs(ev.t_statistic) < 4.5 ? "#10b981" : "#ef4444" }}>
-                                  t = {ev.t_statistic.toFixed(2)} (max {ev.max_t_statistic.toFixed(2)})
-                                </div>
-                              </div>
-                              <div>
-                                <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>KyberSlash Resilience</div>
-                                <div style={{ "font-size": "0.82rem", "font-weight": "600", color: "#38bdf8" }}>{ev.kyberslash_risk}</div>
-                              </div>
-                            </div>
-
-                            <div style={{ "font-size": "0.72rem", color: themeSubTextColor() }}>
-                              {ev.remediation_guidance}
-                            </div>
-                          </div>
-                        )}
-                      </For>
-                    </div>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Engine 17: Cryptographic Supply Chain Provenance & Sigstore Attestation for CBOMs */}
-              <Show when={cbomAttestEnvelope()}>
-                <section style={{
-                  ...themeCloudyGlassStyle(),
-                  padding: "2rem 2.25rem",
-                  "margin-top": "2rem",
-                  "margin-bottom": "2rem",
-                  animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
-                }}>
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.25rem", "flex-wrap": "wrap", gap: "1rem" }}>
-                    <div>
-                      <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        SLSA Provenance v1.0 & Sigstore Cosign Attestation
-                      </span>
-                      <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
-                        Cryptographic Supply Chain Provenance & Sigstore Attestation for CBOMs
-                      </h2>
-                    </div>
-
-                    <span style={{
-                      padding: "0.3rem 0.75rem",
-                      "border-radius": "9999px",
-                      "font-size": "0.72rem",
-                      "font-weight": "600",
-                      background: "rgba(245, 158, 11, 0.15)",
-                      color: isDarkMode() ? "#fbbf24" : "#d97706"
-                    }}>
-                      DSSE ENVELOPE GENERATED (SIGN VIA COSIGN)
-                    </span>
-                  </div>
-
-                  <div style={{
-                    padding: "1.25rem 1.4rem",
-                    "border-radius": "14px",
-                    background: isDarkMode() ? "rgba(0,0,0,0.35)" : "rgba(255,255,255,0.45)",
-                    border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)",
-                    "margin-bottom": "1rem"
-                  }}>
-                    <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(220px, 1fr))", gap: "1rem", "margin-bottom": "1.25rem" }}>
-                      <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                        <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>CBOM Artifact SHA-256</div>
-                        <div style={{ "font-size": "0.75rem", "font-weight": "600", color: "#38bdf8", "font-family": "'JetBrains Mono', monospace", "word-break": "break-all" }}>
-                          {cbomAttestEnvelope()!.cbom_artifact_sha256}
-                        </div>
-                      </div>
-                      <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                        <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Predicate Standard</div>
-                        <div style={{ "font-size": "0.85rem", "font-weight": "600", color: themeTextColor() }}>
-                          {cbomAttestEnvelope()!.predicate_type}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", gap: "0.5rem", "margin-bottom": "0.5rem" }}>
-                      <span style={{ "font-size": "0.75rem", "font-weight": "600", color: themeTextColor() }}>
-                        Sigstore Cosign Verification CLI:
-                      </span>
-                      <CopyIconButton
-                        text={() => cbomAttestEnvelope()!.cosign_verification_command}
-                        copied={copiedCosignCmd()}
-                        onCopy={() => {
-                          setCopiedCosignCmd(true);
-                          setTimeout(() => setCopiedCosignCmd(false), 2000);
-                        }}
-                        label="Copy Cosign verification command"
-                        isDarkMode={isDarkMode()}
-                      />
-                    </div>
-
-                    <pre
-                      class="pq-clickable-code"
-                      onClick={(e) => copyOnCodeClick(e, cbomAttestEnvelope()!.cosign_verification_command, setCopiedCosignCmd)}
-                      title="Click to copy Cosign command"
-                      style={{
-                        margin: 0,
-                        padding: "0.85rem 1rem",
-                        "border-radius": "8px",
-                        background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
-                        border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
-                        color: isDarkMode() ? "#38bdf8" : "#0284c7",
-                        "font-family": "'JetBrains Mono', monospace",
-                        "font-size": "0.72rem",
-                        "line-height": "1.45",
-                        "overflow-x": "auto",
-                        "white-space": "pre",
-                        "margin-bottom": "0.75rem"
-                      }}
-                    >
-                      {cbomAttestEnvelope()!.cosign_verification_command}
-                    </pre>
-
-                    <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", gap: "0.5rem", padding: "0.5rem 0.75rem", "border-radius": "8px", "margin-bottom": "0.75rem", background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)" }}>
-                      <span style={{ "font-size": "0.72rem", color: themeSubTextColor() }}>DSSE Attestation Envelope (JSON)</span>
-                      <CopyIconButton
-                        text={() => cbomAttestEnvelope()!.dsse_envelope_json}
-                        copied={copiedAttestJson()}
-                        onCopy={() => {
-                          setCopiedAttestJson(true);
-                          setTimeout(() => setCopiedAttestJson(false), 2000);
-                        }}
-                        label="Copy DSSE attestation envelope JSON"
-                        isDarkMode={isDarkMode()}
-                      />
-                    </div>
-
-                    <div style={{ padding: "0.6rem 0.8rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)" }}>
-                      <div style={{ "font-size": "0.68rem", color: themeSubTextColor() }}>SLSA In-Toto Provenance Summary</div>
-                      <div style={{ "font-size": "0.75rem", color: themeTextColor(), "margin-top": "0.15rem" }}>
-                        {cbomAttestEnvelope()!.slsa_provenance_summary}
-                      </div>
-                    </div>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Engine 18: Stateful Hash-Based Signatures (HBS) State-Tracking & Snapshot-Safety Auditor */}
-              <Show when={hbsReport()}>
-                <section style={{
-                  ...themeCloudyGlassStyle(),
-                  padding: "2rem 2.25rem",
-                  "margin-top": "2rem",
-                  "margin-bottom": "2rem",
-                  animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
-                }}>
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.25rem", "flex-wrap": "wrap", gap: "1rem" }}>
-                    <div>
-                      <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        RFC 8554 LMS/HSS & RFC 8391 XMSS State Tracking Engine
-                      </span>
-                      <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
-                        Stateful Hash-Based Signatures (HBS) State-Tracking & Snapshot-Safety Auditor
-                      </h2>
-                    </div>
-
-                    <div style={{ display: "flex", "align-items": "center", gap: "0.75rem" }}>
-                      <span style={{
-                        padding: "0.3rem 0.75rem",
-                        "border-radius": "9999px",
-                        "font-size": "0.72rem",
-                        "font-weight": "600",
-                        background: hbsReport()!.overall_hbs_safety_status.includes("HARDWARE_GUARDED") ? "rgba(16, 185, 129, 0.15)" : "rgba(239, 68, 68, 0.15)",
-                        color: hbsReport()!.overall_hbs_safety_status.includes("HARDWARE_GUARDED") ? (isDarkMode() ? "#10b981" : "#059669") : (isDarkMode() ? "#ef4444" : "#dc2626")
-                      }}>
-                        {hbsReport()!.overall_hbs_safety_status}
-                      </span>
-
-                      <CopyIconButton
-                        text={() => JSON.stringify(hbsReport(), null, 2)}
-                        copied={copiedHbsJson()}
-                        onCopy={() => {
-                          setCopiedHbsJson(true);
-                          setTimeout(() => setCopiedHbsJson(false), 2000);
-                        }}
-                        label="Copy HBS state audit report JSON"
-                        isDarkMode={isDarkMode()}
-                      />
-                    </div>
-                  </div>
-
-                  <div style={{
-                    padding: "1.25rem 1.4rem",
-                    "border-radius": "14px",
-                    background: isDarkMode() ? "rgba(0,0,0,0.35)" : "rgba(255,255,255,0.45)",
-                    border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)",
-                    "margin-bottom": "1rem"
-                  }}>
-                    <For each={hbsReport()!.keys}>
-                      {(k) => (
-                        <div style={{ "margin-bottom": "1.25rem" }}>
-                          <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(180px, 1fr))", gap: "1rem", "margin-bottom": "1rem" }}>
-                            <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                              <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Tree Instance</div>
-                              <div style={{ "font-size": "0.85rem", "font-weight": "600", color: themeTextColor() }}>{k.key_identifier}</div>
-                              <div style={{ "font-size": "0.7rem", color: "#38bdf8", "margin-top": "0.2rem" }}>{k.algorithm_type}</div>
-                            </div>
-                            <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                              <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>OTS Capacity & Consumption</div>
-                              <div style={{ "font-size": "0.85rem", "font-weight": "600", color: themeTextColor() }}>
-                                {k.signatures_used.toLocaleString()} / {k.total_leaf_signatures.toLocaleString()} used ({k.percent_exhausted.toFixed(1)}%)
-                              </div>
-                              <div style={{ "font-size": "0.7rem", color: k.signatures_remaining < 100 ? "#ef4444" : "#10b981", "margin-top": "0.2rem" }}>
-                                {k.signatures_remaining.toLocaleString()} one-time signatures left
-                              </div>
-                            </div>
-                            <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                              <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Counter Storage</div>
-                              <div style={{ "font-size": "0.85rem", "font-weight": "600", color: k.counter_storage.includes("Tpm") || k.counter_storage.includes("Hsm") ? "#10b981" : "#f59e0b" }}>
-                                {k.counter_storage}
-                              </div>
-                            </div>
-                            <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                              <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Fork Hazard Severity</div>
-                              <div style={{ "font-size": "0.85rem", "font-weight": "600", color: k.hazard_severity.includes("Catastrophic") ? "#ef4444" : k.hazard_severity.includes("Compliant") ? "#10b981" : "#f59e0b" }}>
-                                {k.hazard_severity}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div style={{ "font-size": "0.78rem", "font-weight": "600", color: themeTextColor(), "margin-bottom": "0.4rem" }}>
-                            Detected State Hazards & Hypervisor Exposure:
-                          </div>
-                          <For each={k.detected_hazards}>
-                            {(hz) => (
-                              <div style={{ "font-size": "0.74rem", color: isDarkMode() ? "#fca5a5" : "#b91c1c", "margin-bottom": "0.25rem" }}>
-                                - {hz}
-                              </div>
-                            )}
-                          </For>
-
-                          <div style={{ "font-size": "0.78rem", "font-weight": "600", color: themeTextColor(), "margin-top": "0.85rem", "margin-bottom": "0.4rem" }}>
-                            Remediation Steps:
-                          </div>
-                          <For each={k.remediation_steps}>
-                            {(step) => (
-                              <div style={{ "font-size": "0.74rem", color: themeSubTextColor(), "margin-bottom": "0.25rem" }}>
-                                - {step}
-                              </div>
-                            )}
-                          </For>
-                        </div>
-                      )}
-                    </For>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Engine 19: Post-Quantum VPN & Secure Tunnel Configuration Auditor */}
-              <Show when={vpnReport()}>
-                <section style={{
-                  ...themeCloudyGlassStyle(),
-                  padding: "2rem 2.25rem",
-                  "margin-top": "2rem",
-                  "margin-bottom": "2rem",
-                  animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
-                }}>
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.25rem", "flex-wrap": "wrap", gap: "1rem" }}>
-                    <div>
-                      <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        WireGuard Rosenpass & strongSwan RFC 9370 Tunnel Auditor
-                      </span>
-                      <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
-                        Post-Quantum VPN & Secure Tunnel Configuration Auditor
-                      </h2>
-                    </div>
-
-                    <div style={{ display: "flex", "align-items": "center", gap: "0.75rem" }}>
-                      <span style={{
-                        padding: "0.3rem 0.75rem",
-                        "border-radius": "9999px",
-                        "font-size": "0.72rem",
-                        "font-weight": "600",
-                        background: vpnReport()!.overall_vpn_readiness === "POST_QUANTUM_READY" ? "rgba(16, 185, 129, 0.15)" : "rgba(245, 158, 11, 0.15)",
-                        color: vpnReport()!.overall_vpn_readiness === "POST_QUANTUM_READY" ? (isDarkMode() ? "#10b981" : "#059669") : (isDarkMode() ? "#f59e0b" : "#d97706")
-                      }}>
-                        {vpnReport()!.overall_vpn_readiness}
-                      </span>
-
-                      <CopyIconButton
-                        text={() => JSON.stringify(vpnReport(), null, 2)}
-                        copied={copiedVpnJson()}
-                        onCopy={() => {
-                          setCopiedVpnJson(true);
-                          setTimeout(() => setCopiedVpnJson(false), 2000);
-                        }}
-                        label="Copy VPN configuration audit report JSON"
-                        isDarkMode={isDarkMode()}
-                      />
-                    </div>
-                  </div>
-
-                  <div style={{
-                    padding: "1.25rem 1.4rem",
-                    "border-radius": "14px",
-                    background: isDarkMode() ? "rgba(0,0,0,0.35)" : "rgba(255,255,255,0.45)",
-                    border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)",
-                    "margin-bottom": "1rem"
-                  }}>
-                    <For each={vpnReport()!.tunnels}>
-                      {(tn) => (
-                        <div style={{ "margin-bottom": "1.25rem" }}>
-                          <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(200px, 1fr))", gap: "1rem", "margin-bottom": "1rem" }}>
-                            <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                              <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Tunnel Identifier & Protocol</div>
-                              <div style={{ "font-size": "0.85rem", "font-weight": "600", color: themeTextColor() }}>{tn.tunnel_identifier}</div>
-                              <div style={{ "font-size": "0.7rem", color: "#38bdf8", "margin-top": "0.2rem" }}>{tn.protocol}</div>
-                            </div>
-                            <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                              <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Key Exchange Mechanism</div>
-                              <div style={{ "font-size": "0.85rem", "font-weight": "600", color: tn.is_post_quantum_safe ? "#10b981" : "#f59e0b" }}>
-                                {tn.key_exchange_mechanism}
-                              </div>
-                            </div>
-                            <div style={{ padding: "0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.02)" }}>
-                              <div style={{ "font-size": "0.7rem", color: themeSubTextColor() }}>Rosenpass Daemon & PSK</div>
-                              <div style={{ "font-size": "0.85rem", "font-weight": "600", color: tn.rosenpass_daemon_active ? "#10b981" : tn.psk_configured ? "#38bdf8" : "#ef4444" }}>
-                                {tn.rosenpass_daemon_active ? "ACTIVE (Classic McEliece)" : tn.psk_configured ? "PSK Configured" : "NO PSK / NO ROSENPASS"}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div style={{ "font-size": "0.75rem", color: themeSubTextColor(), "margin-bottom": "0.5rem" }}>
-                            <strong style={{ color: themeTextColor() }}>Remediation Guidance:</strong> {tn.remediation_guidance}
-                          </div>
-                        </div>
-                      )}
-                    </For>
-
-                    <div style={{ "font-size": "0.78rem", "font-weight": "600", color: themeTextColor(), "margin-bottom": "0.4rem" }}>
-                      Security Recommendations:
-                    </div>
-                    <For each={vpnReport()!.recommendations}>
-                      {(rec) => (
-                        <div style={{ "font-size": "0.74rem", color: themeSubTextColor(), "margin-bottom": "0.25rem" }}>
-                          - {rec}
-                        </div>
-                      )}
-                    </For>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Engine 20: Database Column-Level Envelope Encryption & Field-Level Migration Planner */}
-              <Show when={dbEnvelopePlan()}>
-                <section style={{
-                  ...themeCloudyGlassStyle(),
-                  padding: "2rem 2.25rem",
-                  "margin-top": "2rem",
-                  "margin-bottom": "2rem",
-                  animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
-                }}>
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.25rem", "flex-wrap": "wrap", gap: "1rem" }}>
-                    <div>
-                      <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        Zero-Downtime Field Re-encryption (JPA / Prisma / SQLAlchemy)
-                      </span>
-                      <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
-                        Database Column-Level Envelope Encryption & Field-Level Migration Planner
-                      </h2>
-                    </div>
-
-                    <div style={{ display: "flex", "align-items": "center", gap: "0.75rem" }}>
-                      <span style={{
-                        padding: "0.3rem 0.75rem",
-                        "border-radius": "9999px",
-                        "font-size": "0.72rem",
-                        "font-weight": "600",
-                        background: dbEnvelopePlan()!.classical_vulnerable_columns_count === 0 ? "rgba(16, 185, 129, 0.15)" : "rgba(245, 158, 11, 0.15)",
-                        color: dbEnvelopePlan()!.classical_vulnerable_columns_count === 0 ? (isDarkMode() ? "#10b981" : "#059669") : (isDarkMode() ? "#f59e0b" : "#d97706")
-                      }}>
-                        {dbEnvelopePlan()!.classical_vulnerable_columns_count === 0 ? "ALL COLUMNS QUANTUM-SAFE" : `${dbEnvelopePlan()!.classical_vulnerable_columns_count} VULNERABLE ASYMMETRIC KEKs`}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div style={{
-                    padding: "1.25rem 1.4rem",
-                    "border-radius": "14px",
-                    background: isDarkMode() ? "rgba(0,0,0,0.35)" : "rgba(255,255,255,0.45)",
-                    border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.06)",
-                    "margin-bottom": "1rem"
-                  }}>
-                    <div style={{ "margin-bottom": "1rem", "font-size": "0.8rem", color: themeTextColor() }}>
-                      Estimated Migration Window: <strong>{dbEnvelopePlan()!.migration_timeline_hours.toFixed(2)} hours</strong> &bull; Columns Indexed: <strong>{dbEnvelopePlan()!.total_encrypted_columns}</strong>
-                    </div>
-
-                    <div style={{ display: "grid", "grid-template-columns": "repeat(auto-fit, minmax(min(100%, 240px), 1fr))", gap: "0.85rem", "margin-bottom": "1.25rem" }}>
-                      <For each={dbEnvelopePlan()!.columns}>
-                        {(col) => (
-                          <div style={{
-                            padding: "0.75rem 0.9rem",
-                            "border-radius": "8px",
-                            background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)",
-                            border: isDarkMode() ? "1px solid rgba(255,255,255,0.04)" : "1px solid rgba(0,0,0,0.04)"
-                          }}>
-                            <div style={{ "font-size": "0.72rem", color: themeSubTextColor() }}>{col.orm_framework} &bull; {col.table_or_collection}</div>
-                            <div style={{ "font-size": "0.85rem", "font-weight": "600", color: themeTextColor(), "margin-top": "0.15rem" }}>
-                              {col.column_or_field}
-                            </div>
-                            <div style={{ "font-size": "0.7rem", color: col.is_quantum_safe ? "#10b981" : "#ef4444", "margin-top": "0.2rem" }}>
-                              KEK: {col.kek_wrap_algorithm}
-                            </div>
-                            <div style={{ "font-size": "0.68rem", color: themeSubTextColor(), "margin-top": "0.15rem" }}>
-                              {col.encryption_type} ({col.estimated_record_count.toLocaleString()} rows)
-                            </div>
-                          </div>
-                        )}
-                      </For>
-                    </div>
-
-                    <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", gap: "0.5rem", "margin-bottom": "0.45rem" }}>
-                      <span style={{ "font-size": "0.75rem", "font-weight": "600", color: themeTextColor() }}>SQL Cursor Migration DDL:</span>
-                      <CopyIconButton
-                        text={() => dbEnvelopePlan()!.generated_sql_cursor_migration}
-                        copied={copiedDbSql()}
-                        onCopy={() => {
-                          setCopiedDbSql(true);
-                          setTimeout(() => setCopiedDbSql(false), 2000);
-                        }}
-                        label="Copy SQL DDL migration"
-                        isDarkMode={isDarkMode()}
-                      />
-                    </div>
-
-                    <pre
-                      class="pq-clickable-code"
-                      onClick={(e) => copyOnCodeClick(e, dbEnvelopePlan()!.generated_sql_cursor_migration, setCopiedDbSql)}
-                      title="Click to copy SQL DDL"
-                      style={{
-                        margin: 0,
-                        padding: "0.85rem 1rem",
-                        "border-radius": "8px",
-                        background: isDarkMode() ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.7)",
-                        border: isDarkMode() ? "1px solid rgba(255,255,255,0.06)" : "1px solid rgba(0,0,0,0.08)",
-                        color: isDarkMode() ? "#38bdf8" : "#0284c7",
-                        "font-family": "'JetBrains Mono', monospace",
-                        "font-size": "0.72rem",
-                        "line-height": "1.45",
-                        "max-height": "140px",
-                        "overflow-y": "auto",
-                        "white-space": "pre-wrap",
-                        "margin-bottom": "0.75rem"
-                      }}
-                    >
-                      {dbEnvelopePlan()!.generated_sql_cursor_migration}
-                    </pre>
-
-                    <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", gap: "0.5rem", padding: "0.5rem 0.75rem", "border-radius": "8px", background: isDarkMode() ? "rgba(255,255,255,0.02)" : "rgba(0,0,0,0.02)" }}>
-                      <span style={{ "font-size": "0.72rem", color: themeSubTextColor() }}>Python Batch Re-encryption Worker Script</span>
-                      <CopyIconButton
-                        text={() => dbEnvelopePlan()!.generated_python_worker_script}
-                        copied={copiedDbPython()}
-                        onCopy={() => {
-                          setCopiedDbPython(true);
-                          setTimeout(() => setCopiedDbPython(false), 2000);
-                        }}
-                        label="Copy Python batch worker script"
-                        isDarkMode={isDarkMode()}
-                      />
-                    </div>
-                  </div>
-                </section>
-              </Show>
-
-              {/* Engine 21: Continuous Filesystem Watcher & Sub-Millisecond Incremental AST Daemon */}
-              <Show when={watchDeltaReport()}>
-                <section style={{
-                  ...themeCloudyGlassStyle(),
-                  padding: "2rem 2.25rem",
-                  "margin-top": "2rem",
-                  "margin-bottom": "2rem",
-                  animation: "pq-report-entrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) both"
-                }}>
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "margin-bottom": "1.25rem", "flex-wrap": "wrap", gap: "1rem" }}>
-                    <div>
-                      <span style={{ "font-size": "0.725rem", color: themeSubTextColor(), "text-transform": "uppercase", "letter-spacing": "0.1em", "font-weight": "500", "font-family": "'Space Grotesk', sans-serif" }}>
-                        Incremental Concrete Syntax Tree (CST) Delta Daemon
-                      </span>
-                      <h2 style={{ margin: "0.25rem 0 0 0", "font-size": "1.25rem", color: themeTextColor(), "font-weight": "400", "letter-spacing": "-0.01em" }}>
-                        Continuous Filesystem Watcher & Sub-Millisecond Incremental AST Daemon
-                      </h2>
-                    </div>
-
-                    <span style={{
-                      padding: "0.3rem 0.75rem",
-                      "border-radius": "9999px",
-                      "font-size": "0.72rem",
-                      "font-weight": "600",
-... [truncated for diff preview]
+              <Suspense fallback={null}>
+              <CoreAuditResults
+                isDarkMode={isDarkMode}
+                themeTextColor={themeTextColor}
+                themeSubTextColor={themeSubTextColor}
+                themeCloudyGlassStyle={themeCloudyGlassStyle}
+                themeSidebarCardStyle={themeSidebarCardStyle}
+                securityGrade={securityGrade}
+                auditTimestamp={auditTimestamp}
+                scanDurationMs={scanDurationMs}
+                scanResults={scanResults}
+                isScanning={isScanning}
+                error={error}
+                concolicResult={concolicResult}
+                sandboxReport={sandboxReport}
+                cognitiveReport={cognitiveReport}
+                thermoReport={thermoReport}
+                patchDiff={patchDiff}
+                leanProof={leanProof}
+                classificationRes={classificationRes}
+                cbomJson={cbomJson}
+                qpuQasmReport={qpuQasmReport}
+                bioPartsReport={bioPartsReport}
+                relativityPulsarReport={relativityPulsarReport}
+                qrammScore={qrammScore}
+                cbomPolicyReport={cbomPolicyReport}
+                tlsProbeResult={tlsProbeResult}
+                sshProbeResult={sshProbeResult}
+                hostAuditReport={hostAuditReport}
+                qpuSimReport={qpuSimReport}
+                decoherenceReport={decoherenceReport}
+                baselineReport={baselineReport}
+                binaryReport={binaryReport}
+                hndlReport={hndlReport}
+                runtimeProcessReport={runtimeProcessReport}
+                cloudKmsReport={cloudKmsReport}
+                shelfLifeYears={shelfLifeYears}
+                setShelfLifeYears={setShelfLifeYears}
+                migrationYears={migrationYears}
+                setMigrationYears={setMigrationYears}
+                crqcHorizonYears={crqcHorizonYears}
+                setCrqcHorizonYears={setCrqcHorizonYears}
+                runHndlEvaluation={runHndlEvaluation}
+              />
+
+              <EnginesThreatAndInfra
+                isDarkMode={isDarkMode}
+                themeTextColor={themeTextColor}
+                themeSubTextColor={themeSubTextColor}
+                themeCloudyGlassStyle={themeCloudyGlassStyle}
+                themeSidebarCardStyle={themeSidebarCardStyle}
+                themeSidebarFieldStyle={themeSidebarFieldStyle}
+                mtuAlgorithm={mtuAlgorithm}
+                setMtuAlgorithm={setMtuAlgorithm}
+                mtuPacketSize={mtuPacketSize}
+                setMtuPacketSize={setMtuPacketSize}
+                mtuResult={mtuResult}
+                setMtuResult={setMtuResult}
+                shorAlgorithm={shorAlgorithm}
+                setShorAlgorithm={setShorAlgorithm}
+                shorErrorRate={shorErrorRate}
+                setShorErrorRate={setShorErrorRate}
+                shorTargetYear={shorTargetYear}
+                setShorTargetYear={setShorTargetYear}
+                agilityResult={agilityResult}
+                migrationRoadmap={migrationRoadmap}
+                reencryptPlaybook={reencryptPlaybook}
+                k8sPlatform={k8sPlatform}
+                setK8sPlatform={setK8sPlatform}
+                k8sRemediation={k8sRemediation}
+                setK8sRemediation={setK8sRemediation}
+                hsmAuditReport={hsmAuditReport}
+                oscalReport={oscalReport}
+                ebpfHandshakeAnalysis={ebpfHandshakeAnalysis}
+                ebpfCProbe={ebpfCProbe}
+                runtimeShimPayload={runtimeShimPayload}
+                setRuntimeShimPayload={setRuntimeShimPayload}
+                runtimeShimMode={runtimeShimMode}
+                setRuntimeShimMode={setRuntimeShimMode}
+                autonomousPr={autonomousPr}
+              />
+
+              <EnginesProtocolAndSupplyChain
+                isDarkMode={isDarkMode}
+                themeTextColor={themeTextColor}
+                themeSubTextColor={themeSubTextColor}
+                themeCloudyGlassStyle={themeCloudyGlassStyle}
+                downgradeReport={downgradeReport}
+                katReport={katReport}
+                compositeCertReport={compositeCertReport}
+                otelBatch={otelBatch}
+                constantTimeReport={constantTimeReport}
+                cbomAttestEnvelope={cbomAttestEnvelope}
+                hbsReport={hbsReport}
+                vpnReport={vpnReport}
+                dbEnvelopePlan={dbEnvelopePlan}
+                watchDeltaReport={watchDeltaReport}
+              />
+
+              <EnginesHardwareAndFormal
+                isDarkMode={isDarkMode}
+                themeTextColor={themeTextColor}
+                themeSubTextColor={themeSubTextColor}
+                themeCardBg={themeCardBg}
+                themeBorder={themeBorder}
+                themeCloudyGlassStyle={themeCloudyGlassStyle}
+                kerberosReport={kerberosReport}
+                binaryPatchReport={binaryPatchReport}
+                pkcs11Report={pkcs11Report}
+                cbomDatalakePlan={cbomDatalakePlan}
+                pqcLatencyReport={pqcLatencyReport}
+                translationReport={translationReport}
+                dynamicSymbolsReport={dynamicSymbolsReport}
+                pqcAcmePlan={pqcAcmePlan}
+                qrngEntropyReport={qrngEntropyReport}
+                cmvpFirmwareReport={cmvpFirmwareReport}
+                kmipWireResult={kmipWireResult}
+              />
+              </Suspense>
+            </Show>
+          </div>
+          </div>
+          </div>
+        </div>
+      </main>
+
+      {/* Dual Navigation Arrows (Fixed at Bottom-Right for Scrollable Content) */}
+      <div
+        id="nav-arrows-container"
+        aria-label="Snippet navigation"
+        style={{
+          position: "fixed",
+          bottom: "max(clamp(1.25rem, 3.5vw, 2.25rem), calc(env(safe-area-inset-bottom, 0px) + 0.75rem))",
+          right: "max(clamp(1rem, 3.5vw, 3.5rem), calc(env(safe-area-inset-right, 0px) + 0.75rem))",
+          "z-index": 95,
+          display: "flex",
+          "flex-direction": "column",
+          gap: "0.4rem",
+          opacity: (!showLandingPage() && isPageScrollable()) ? 1 : 0,
+          "pointer-events": (!showLandingPage() && isPageScrollable()) ? "auto" : "none",
+          transition: "opacity 0.35s cubic-bezier(0.16, 1, 0.3, 1)"
+        }}
+      >
+        {/* Top Arrow: Scroll to Top of Page */}
+        <div style={{ width: "42px", height: "42px", display: "flex", "align-items": "center", "justify-content": "center" }}>
+          <button
+            id="btn-nav-scroll-top"
+            aria-label="Scroll to top of page"
+            title="Scroll to top"
+            onClick={scrollToTop}
+            class={`pq-nav-arrow-btn ${!isTopArrowVisible() ? "pq-arrow-hidden" : ""}`}
+            style={{
+              width: "42px",
+              height: "42px",
+              background: "transparent",
+              color: themeSubTextColor(),
+              border: "none",
+              padding: "0",
+              cursor: "pointer",
+              display: "flex",
+              "align-items": "center",
+              "justify-content": "center",
+              "border-radius": "12px",
+              outline: "none"
+            }}
+          >
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18 15l-6-6-6 6" />
+            </svg>
+          </button>
+        </div>
+
+        {/* Bottom Arrow: Scroll to Analysis Section */}
+        <div style={{ width: "42px", height: "42px", display: "flex", "align-items": "center", "justify-content": "center" }}>
+          <button
+            id="btn-nav-scroll-analysis"
+            aria-label="Scroll to analysis section"
+            title="Scroll to analysis"
+            onClick={scrollToReport}
+            class={`pq-nav-arrow-btn ${!isBottomArrowVisible() ? "pq-arrow-hidden" : ""}`}
+            style={{
+              width: "42px",
+              height: "42px",
+              background: "transparent",
+              color: themeSubTextColor(),
+              border: "none",
+              padding: "0",
+              cursor: "pointer",
+              display: "flex",
+              "align-items": "center",
+              "justify-content": "center",
+              "border-radius": "12px",
+              outline: "none"
+            }}
+          >
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M6 9l6 6 6-6" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      {/* Minimalist 2-Line Burger Menu Button (Fixed at Top-Right, Only visible in Scanner interface) */}
+      <button
+        id="btn-toggle-menu"
+        class={showLandingPage() ? "pq-btn-hidden" : ""}
+        onClick={(e) => {
+          e.stopPropagation();
+          setIsSidebarOpen(!isSidebarOpen());
+        }}
+        title={isSidebarOpen() ? "Close Menu" : (isMobileDevice() ? "Open Menu (Settings & Rules)" : "Open Menu (Settings, Rules & Fleet Mesh)")}
+        aria-label={isMobileDevice() ? "Toggle navigation menu (Settings & Rules)" : "Toggle navigation menu (Settings, Rules & Fleet Mesh)"}
+        style={{
+          position: "fixed",
+          top: "max(clamp(1.25rem, 3.5vw, 2.25rem), calc(env(safe-area-inset-top, 0px) + 0.75rem))",
+          right: "max(clamp(1rem, 3.5vw, 3.5rem), calc(env(safe-area-inset-right, 0px) + 0.75rem))",
+          "z-index": 100,
+          width: "42px",
+          height: "42px",
+          background: "transparent",
+          color: isSidebarOpen() ? "#F59E0B" : themeSubTextColor(),
+          border: "none",
+          padding: "0",
+          cursor: "pointer",
+          display: showLandingPage() ? "none" : "flex",
+          "align-items": "center",
+          "justify-content": "center",
+          "border-radius": "12px",
+          outline: "none",
+          opacity: showLandingPage() ? 0 : 1,
+          "pointer-events": showLandingPage() ? "none" : "auto",
+          transition: "opacity 0.25s cubic-bezier(0.16, 1, 0.3, 1), color 0.2s ease"
+        }}
+      >
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <line x1="4" y1="8" x2="20" y2="8" />
+          <line x1="4" y1="16" x2="20" y2="16" />
+        </svg>
+      </button>
+
+      <UnifiedSidebar
+        isMobileDevice={isMobileDevice}
+        isCompactMobile={isCompactMobile}
+        isDarkMode={isDarkMode}
+        setIsDarkMode={setIsDarkMode}
+        isSidebarOpen={isSidebarOpen}
+        setIsSidebarOpen={setIsSidebarOpen}
+        activeSidebarTab={activeSidebarTab}
+        setActiveSidebarTab={setActiveSidebarTab}
+        drawerFeatherWidthPx={drawerFeatherWidthPx}
+        themeDrawerBg={themeDrawerBg}
+        themeDrawerMask={themeDrawerMask}
+        themeTextColor={themeTextColor}
+        themeSubTextColor={themeSubTextColor}
+        themeCloudyGlassStyle={themeCloudyGlassStyle}
+        themeSidebarCardStyle={themeSidebarCardStyle}
+        themeSidebarFieldStyle={themeSidebarFieldStyle}
+        apiUrl={apiUrl}
+        setApiUrl={setApiUrl}
+        apiToken={apiToken}
+        setApiToken={setApiToken}
+        minSeverity={minSeverity}
+        setMinSeverity={setMinSeverity}
+        ignoredRulesInput={ignoredRulesInput}
+        setIgnoredRulesInput={setIgnoredRulesInput}
+        exportFormat={exportFormat}
+        setExportFormat={setExportFormat}
+        z3TimeoutSec={z3TimeoutSec}
+        setZ3TimeoutSec={setZ3TimeoutSec}
+        thermoTempKelvin={thermoTempKelvin}
+        setThermoTempKelvin={setThermoTempKelvin}
+        qpuNumQubits={qpuNumQubits}
+        setQpuNumQubits={setQpuNumQubits}
+        qpuTargetBitstring={qpuTargetBitstring}
+        setQpuTargetBitstring={setQpuTargetBitstring}
+        enablePrGuardrail={enablePrGuardrail}
+        setEnablePrGuardrail={setEnablePrGuardrail}
+        enablePatchGen={enablePatchGen}
+        setEnablePatchGen={setEnablePatchGen}
+        strictNistMode={strictNistMode}
+        setStrictNistMode={setStrictNistMode}
+        enableAst={enableAst}
+        setEnableAst={setEnableAst}
+        enableEntropy={enableEntropy}
+        setEnableEntropy={setEnableEntropy}
+        enableConcolic={enableConcolic}
+        setEnableConcolic={setEnableConcolic}
+        enableCognitive={enableCognitive}
+        setEnableCognitive={setEnableCognitive}
+        enableCyclomatic={enableCyclomatic}
+        setEnableCyclomatic={setEnableCyclomatic}
+        enableThermo={enableThermo}
+        setEnableThermo={setEnableThermo}
+        enableClassification={enableClassification}
+        setEnableClassification={setEnableClassification}
+        enableHottProof={enableHottProof}
+        setEnableHottProof={setEnableHottProof}
+        enableDpa={enableDpa}
+        setEnableDpa={setEnableDpa}
+        enableSandbox={enableSandbox}
+        setEnableSandbox={setEnableSandbox}
+        enableFfiTaint={enableFfiTaint}
+        setEnableFfiTaint={setEnableFfiTaint}
+        enableRelativistic={enableRelativistic}
+        setEnableRelativistic={setEnableRelativistic}
+        enablePulsarClock={enablePulsarClock}
+        setEnablePulsarClock={setEnablePulsarClock}
+        enableBioBrick={enableBioBrick}
+        setEnableBioBrick={setEnableBioBrick}
+        enableQasmGrover={enableQasmGrover}
+        setEnableQasmGrover={setEnableQasmGrover}
+        enableCbom={enableCbom}
+        setEnableCbom={setEnableCbom}
+        rulesList={rulesList}
+        isLoadingRules={isLoadingRules}
+        rulesSearchQuery={rulesSearchQuery}
+        setRulesSearchQuery={setRulesSearchQuery}
+        selectedRuleCategory={selectedRuleCategory}
+        setSelectedRuleCategory={setSelectedRuleCategory}
+        selectedRuleSeverity={selectedRuleSeverity}
+        setSelectedRuleSeverity={setSelectedRuleSeverity}
+        selectedRuleQuantumRisk={selectedRuleQuantumRisk}
+        setSelectedRuleQuantumRisk={setSelectedRuleQuantumRisk}
+        expandedRuleId={expandedRuleId}
+        setExpandedRuleId={setExpandedRuleId}
+        ruleCategories={ruleCategories}
+        filteredRules={filteredRules}
+        loadRules={loadRules}
+        fleetMeshSummary={fleetMeshSummary}
+        isMeshLoading={isMeshLoading}
+        broadcastMessageInput={broadcastMessageInput}
+        setBroadcastMessageInput={setBroadcastMessageInput}
+        broadcastSeverity={broadcastSeverity}
+        setBroadcastSeverity={setBroadcastSeverity}
+        broadcastFeedback={broadcastFeedback}
+        loadFleetMesh={loadFleetMesh}
+        handleBroadcastSubmit={handleBroadcastSubmit}
+        scheduleSave={scheduleSave}
+        onFocusInputAfterClose={() => {
+          if (textareaRef && !isMobileDevice()) {
+            requestAnimationFrame(() => textareaRef.focus({ preventScroll: true }));
+          }
+        }}
+        onSettingsScrollRef={(el) => {
+          settingsScrollRef = el;
+        }}
+        onRulesScrollRef={(el) => {
+          rulesScrollRef = el;
+        }}
+        onMeshScrollRef={(el) => {
+          meshScrollRef = el;
+        }}
+      />
+    </div>
+  );
+}
