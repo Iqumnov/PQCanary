@@ -5245,14 +5245,14 @@ fn test_deep_audit_v011_regressions() {
     let sim = qpu.simulate_statevector(3, "|101>", 100);
     assert!(*sim.probabilities.get("101").unwrap_or(&0.0) > 0.9);
 
-    // 10. Runtime shim enforces PQC groups on SSL_CTX_set1_groups_list & crate version is 0.1.2
+    // 10. Runtime shim enforces PQC groups on SSL_CTX_set1_groups_list & crate version is 0.1.3
     use crate::scanner::runtime_shim::{RuntimeShimGenerator, ShimInterceptionMode, RuntimeShimConfig};
     let shim = RuntimeShimGenerator::generate_linux_c_shim(&RuntimeShimConfig {
         mode: ShimInterceptionMode::ActiveEnforcementAndPqcUpgrade,
         ..Default::default()
     });
     assert!(shim.contains("Overriding groups") && shim.contains("X25519MLKEM768"));
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.1.2");
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.1.3");
 }
 
 #[test]
@@ -6315,7 +6315,7 @@ fn test_pass15_multitenant_fleet_persistence_acme_jws_and_standalone_lean4() {
                 node_id: "alpha-edge-1".to_string(),
                 medium: OperationalMedium::KubernetesDaemonSet,
                 label: "Alpha Edge K8s".to_string(),
-                version: "0.1.2".to_string(),
+                version: "0.1.3".to_string(),
                 endpoint: None,
                 status: MeshNodeStatus::Online,
                 registered_at_epoch: 0,

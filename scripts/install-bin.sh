@@ -77,14 +77,14 @@ fi
 VERSION="${PQCANARY_VERSION:-latest}"
 case "${VERSION}" in
     latest)
-        ASSET_VER="v0.1.2"
+        ASSET_VER="v0.1.3"
         info "Resolving latest release of PQCanary from ${GITHUB_REPO}..."
         DOWNLOAD_BASE_URL="https://github.com/${GITHUB_REPO}/releases/latest/download"
         FALLBACK_DIRECT_URL="https://github.com/${GITHUB_REPO}/releases/latest/download/pqcanary-linux-x64-cli"
         ;;
     v[0-9]*)
         if ! printf '%s' "${VERSION}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9._-]+)?$'; then
-            error "Invalid PQCANARY_VERSION '${VERSION}'. Expected 'latest' or semver tag like 'v0.1.2'."
+            error "Invalid PQCANARY_VERSION '${VERSION}'. Expected 'latest' or semver tag like 'v0.1.3'."
         fi
         ASSET_VER="${VERSION}"
         info "Resolving release ${VERSION} of PQCanary from ${GITHUB_REPO}..."
@@ -92,7 +92,7 @@ case "${VERSION}" in
         FALLBACK_DIRECT_URL="https://github.com/${GITHUB_REPO}/releases/download/${VERSION}/pqcanary-linux-x64-cli"
         ;;
     *)
-        error "Invalid PQCANARY_VERSION '${VERSION}'. Expected 'latest' or semver tag like 'v0.1.2'."
+        error "Invalid PQCANARY_VERSION '${VERSION}'. Expected 'latest' or semver tag like 'v0.1.3'."
         ;;
 esac
 
@@ -274,7 +274,7 @@ case ":${PATH}:" in
 esac
 
 if command -v "${BINARY_NAME}" >/dev/null 2>&1; then
-    INSTALLED_VER="$("${BINARY_NAME}" --version 2>/dev/null || echo "v0.1.2")"
+    INSTALLED_VER="$("${BINARY_NAME}" --version 2>/dev/null || echo "v0.1.3")"
     success "PQCanary core CLI installed successfully: ${INSTALLED_VER}"
 else
     success "PQCanary binary installed at ${TARGET_PATH}"

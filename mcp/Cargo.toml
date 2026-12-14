@@ -1,6 +1,6 @@
 [package]
 name = "pqcanary-mcp"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2021"
 description = "PQCanary Model Context Protocol (MCP) Server — exposes PQCanary engines to AI agents"
 authors = ["Matvei Igumnov"]

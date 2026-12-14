@@ -332,7 +332,7 @@ function M.sync_mesh(active_context)
     node_id = "node-neovim-wkst",
     medium = "neovim",
     label = "Neovim Editor",
-    version = "0.1.2",
+    version = "0.1.3",
     endpoint = "nvim://localhost",
     active_context = ctx,
     findings_count = total_findings,

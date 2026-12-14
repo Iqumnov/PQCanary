@@ -313,7 +313,7 @@ export async function exportCbom(findings: ComprehensiveFinding[], target?: stri
           {
             type: 'application',
             name: 'PQCanary Enterprise Scanner',
-            version: '0.1.2',
+            version: '0.1.3',
             description: 'Post-Quantum Cryptographic Bill of Materials (CBOM) Engine'
           }
         ]
@@ -321,7 +321,7 @@ export async function exportCbom(findings: ComprehensiveFinding[], target?: stri
       component: {
         type: 'application',
         name: target || 'Workspace',
-        version: '0.1.2'
+        version: '0.1.3'
       }
     },
     components: findings.map((f, i) => ({
@@ -363,7 +363,7 @@ export async function exportSarif(findings: ComprehensiveFinding[], repository?:
         tool: {
           driver: {
             name: 'PQCanary',
-            version: '0.1.2',
+            version: '0.1.3',
             informationUri: 'https://github.com/Iqumnov/PQCanary',
             rules: Array.from(new Set(findings.map(f => f.rule_id || f.vulnerability_class))).map(ruleId => ({
               id: ruleId,

@@ -66,7 +66,7 @@ export default function InstallationDoc() {
           For non-interactive CI/CD runners or restricted permission environments:
         </p>
         <DocCodeBlock
-          code={`# Install to custom directory without sudo\ncurl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/install-bin.sh | PQCANARY_INSTALL_DIR="$HOME/bin" PQCANARY_NO_SUDO=1 sh\n\n# Pin a specific release version\ncurl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/install-bin.sh | PQCANARY_VERSION="v0.1.2" sh`}
+          code={`# Install to custom directory without sudo\ncurl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/install-bin.sh | PQCANARY_INSTALL_DIR="$HOME/bin" PQCANARY_NO_SUDO=1 sh\n\n# Pin a specific release version\ncurl -sSf https://raw.githubusercontent.com/Iqumnov/PQCanary/main/scripts/install-bin.sh | PQCANARY_VERSION="v0.1.3" sh`}
           color="#D6D3D1"
           fontSize="0.85rem"
           label="Copy custom installer flags"
@@ -80,7 +80,7 @@ export default function InstallationDoc() {
           Install via Homebrew on Apple Silicon (M1/M2/M3/M4), Intel Macs, or Linux:
         </p>
         <DocCodeBlock
-          code={`# Install via the SHA-256-verified Homebrew formula attached to each GitHub Release\ncurl -LO https://github.com/Iqumnov/PQCanary/releases/download/v0.1.2/pqcanary.rb\nbrew install ./pqcanary.rb\n\n# Verify installation\npqcanary --version`}
+          code={`# Install via the SHA-256-verified Homebrew formula attached to each GitHub Release\ncurl -LO https://github.com/Iqumnov/PQCanary/releases/download/v0.1.3/pqcanary.rb\nbrew install ./pqcanary.rb\n\n# Verify installation\npqcanary --version`}
           color="#60A5FA"
           label="Copy Homebrew commands"
         />
@@ -106,7 +106,7 @@ export default function InstallationDoc() {
           PQCanary officially provides 100% static musl binaries compiled against <code>x86_64-unknown-linux-musl</code> and <code>aarch64-unknown-linux-musl</code> with zero dynamic runtime dependencies:
         </p>
         <DocCodeBlock
-          code={`# Direct static musl binary download with SHA-256 verification\ncurl -LO https://github.com/Iqumnov/PQCanary/releases/download/v0.1.2/pqcanary-v0.1.2-x86_64-unknown-linux-musl.tar.gz\ncurl -LO https://github.com/Iqumnov/PQCanary/releases/download/v0.1.2/SHA256SUMS.txt\nsha256sum -c --ignore-missing SHA256SUMS.txt\ntar -xzf pqcanary-v0.1.2-x86_64-unknown-linux-musl.tar.gz\nsudo install -m 755 pqcanary /usr/local/bin/`}
+          code={`# Direct static musl binary download with SHA-256 verification\ncurl -LO https://github.com/Iqumnov/PQCanary/releases/download/v0.1.3/pqcanary-v0.1.3-x86_64-unknown-linux-musl.tar.gz\ncurl -LO https://github.com/Iqumnov/PQCanary/releases/download/v0.1.3/SHA256SUMS.txt\nsha256sum -c --ignore-missing SHA256SUMS.txt\ntar -xzf pqcanary-v0.1.3-x86_64-unknown-linux-musl.tar.gz\nsudo install -m 755 pqcanary /usr/local/bin/`}
           color="#A7F3D0"
           label="Copy static musl installation commands"
         />
@@ -119,7 +119,7 @@ export default function InstallationDoc() {
           Run zero-installation containerized scans across any local directory:
         </p>
         <DocCodeBlock
-          code={`# Pull and scan current directory read-only in Docker\ndocker run --rm -v "$(pwd):/workspace:ro" ghcr.io/iqumnov/pqcanary:0.1.2 scan /workspace`}
+          code={`# Pull and scan current directory read-only in Docker\ndocker run --rm -v "$(pwd):/workspace:ro" ghcr.io/iqumnov/pqcanary:0.1.3 scan /workspace`}
           color="#38BDF8"
           label="Copy Docker command"
         />

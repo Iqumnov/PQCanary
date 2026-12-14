@@ -52,7 +52,7 @@ jobs:
 
       - name: Install PQCanary
         run: |
-          cargo install --git https://github.com/Iqumnov/PQCanary.git --tag v0.1.2 --bin pqcanary --locked
+          cargo install --git https://github.com/Iqumnov/PQCanary.git --tag v0.1.3 --bin pqcanary --locked
 
       - name: Run Cryptographic Audit
         run: |
@@ -120,7 +120,7 @@ stages:
 pqcanary_audit:
   stage: security
   image:
-    name: ghcr.io/iqumnov/pqcanary:0.1.2
+    name: ghcr.io/iqumnov/pqcanary:0.1.3
     entrypoint: [""]
   script:
     - pqcanary cbom . --format json --output cyclonedx-cbom-1.7.json
@@ -151,7 +151,7 @@ steps:
       rustVersion: 'stable'
 
   - script: |
-      cargo install --git https://github.com/Iqumnov/PQCanary.git --tag v0.1.2 --bin pqcanary --locked
+      cargo install --git https://github.com/Iqumnov/PQCanary.git --tag v0.1.3 --bin pqcanary --locked
       pqcanary scan . --format sarif --output $(Build.ArtifactStagingDirectory)/pqcanary.sarif --fail-on high
     displayName: 'Execute PQCanary Post-Quantum Audit'
 

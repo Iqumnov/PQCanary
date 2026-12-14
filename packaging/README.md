@@ -47,5 +47,5 @@ pqcanary --version
 ---
 
 > [!NOTE]
-> **Maintainer Checksum Verification:** Once release assets are published by GitHub Actions CI for tag `v0.1.2`, maintainers can update release archive SHA-256 digests in `PKGBUILD` via `updpkgsums`, in `homebrew/pqcanary.rb` via `shasum -a 256`, and in `void-linux/template` via `xgensum -f`.
+> **Maintainer Checksum Verification:** Once release assets are published by GitHub Actions CI for tag `v0.1.3`, maintainers can update release archive SHA-256 digests in `PKGBUILD` via `updpkgsums`, in `homebrew/pqcanary.rb` via `shasum -a 256`, and in `void-linux/template` via `xgensum -f`.
 

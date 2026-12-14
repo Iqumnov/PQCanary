@@ -222,7 +222,7 @@ Liveness check for Kubernetes probes and metadata. Exempt from Bearer authentica
 {
   "status": "ok",
   "service": "pqcanary-api",
-  "version": "0.1.2"
+  "version": "0.1.3"
 }
 ```
 

@@ -111,7 +111,7 @@ export function LandingPage(props: LandingPageProps) {
       {
         id: "installation",
         title: "Installation, Binaries & Installers",
-        badge: "v0.1.2",
+        badge: "v0.1.3",
         summary: "Pre-compiled desktop installers (MSI, EXE, DEB, AppImage, APK), Cargo package manager, and container deployments.",
         content: [
           {
@@ -124,7 +124,7 @@ export function LandingPage(props: LandingPageProps) {
                 ["Windows 10/11 x64", "Windows Installer / NSIS", "pqcanary-setup.msi / .exe", "Built in CI release matrix when Tauri bundles succeed"],
                 ["Linux (Debian / Ubuntu)", "Debian / AppImage Bundles", "*.deb / *.AppImage", "Built in CI release matrix for desktop Linux"],
                 ["Linux (glibc x86_64)", "Standalone CLI & MCP Archive", "pqcanary-linux-x86_64.tar.gz", "Extract pqcanary and pqcanary-mcp to /usr/local/bin"],
-                ["Linux (musl x86_64 / aarch64)", "Static Musl CLI Archive", "pqcanary-v0.1.2-<arch>-unknown-linux-musl.tar.gz", "Zero-dependency static binary (Alpine, Void, Distroless)"],
+                ["Linux (musl x86_64 / aarch64)", "Static Musl CLI Archive", "pqcanary-v0.1.3-<arch>-unknown-linux-musl.tar.gz", "Zero-dependency static binary (Alpine, Void, Distroless)"],
                 ["macOS (Apple Silicon arm64)", "Standalone CLI & MCP Archive", "pqcanary-darwin-arm64.tar.gz", "Extract or install via Homebrew formula"],
                 ["macOS (Intel x86_64)", "Standalone CLI & MCP Archive", "pqcanary-darwin-x86_64.tar.gz", "Extract or install via Homebrew formula"],
                 ["Android (Mobile / Tablet)", "Release APK", "*.apk", "Install via adb install or standard Android package installer"]
@@ -184,7 +184,7 @@ pqcanary --version`
 code --install-extension igumnov-matvei.pqcanary-vscode
 
 # Or install from local .vsix package
-code --install-extension extensions/vscode/pqcanary-vscode-0.1.2.vsix`
+code --install-extension extensions/vscode/pqcanary-vscode-0.1.3.vsix`
             }
           },
           {
@@ -222,10 +222,10 @@ wasm-pack build --target web --out-dir pkg`
             codeSnippet: {
               lang: "bash",
               code: `# Build minimal container image
-docker build -t ghcr.io/iqumnov/pqcanary:0.1.2 .
+docker build -t ghcr.io/iqumnov/pqcanary:0.1.3 .
 
 # Scan current directory with read-only local volume mount
-docker run --rm -v $(pwd):/workspace:ro ghcr.io/iqumnov/pqcanary:0.1.2 scan /workspace`
+docker run --rm -v $(pwd):/workspace:ro ghcr.io/iqumnov/pqcanary:0.1.3 scan /workspace`
             }
           }
         ]
@@ -396,7 +396,7 @@ spec:
     spec:
       containers:
         - name: node-auditor
-          image: ghcr.io/iqumnov/pqcanary:0.1.2
+          image: ghcr.io/iqumnov/pqcanary:0.1.3
           args: ["serve", "--port", "8080"]`
             }
           },
